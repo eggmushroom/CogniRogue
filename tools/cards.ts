@@ -34,6 +34,7 @@ ok(!invalid.length, `次数是正整数，效果都有合法数值${invalid.leng
 
 const seed = {
   ...EMPTY_LINK, block: 8, drawnThisTurn: 7, strikesThisTurn: 6, selfPaidThisTurn: 4,
+  drawnThisBattle: 20, selfPaidThisBattle: 8,
   cardPlays: Object.fromEntries(cards.map((c) => [c.id, 2])),
 };
 const flat = cards.filter((c) => {

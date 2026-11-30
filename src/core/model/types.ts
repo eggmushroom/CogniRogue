@@ -61,7 +61,7 @@ export type CardType = 'attack' | 'defense' | 'skill';
 /** 图标、配色与出牌演出。它不隐式添加打击、抽牌或穿透。 */
 export type Eff = 'strike' | 'pierce' | 'guard' | 'drain' | 'chain' | 'focus';
 
-export type CardResource = 'block' | 'drawn' | 'strikes' | 'selfPaid' | 'played';
+export type CardResource = 'block' | 'drawn' | 'strikes' | 'selfPaid' | 'played' | 'battleDrawn' | 'battleSelfPaid';
 
 /** 固定量，或「基础值 + 每 N 个资源增加 M」；资源不是消耗。 */
 export type CardAmount = number | {
@@ -353,6 +353,15 @@ export interface Feedback {
 
 export interface ReportRow { t: string; ok: number; bad: number; mast: number }
 
+export interface RunGrowth {
+  before: number;
+  total: number;
+  attempts: number;
+  accuracy: number;
+  exploration: number;
+  victory: number;
+}
+
 export interface ReportData {
   win: boolean;
   /** 死在第几层（1..100）。Boss 处死掉记的是 Boss 那一层 */
@@ -368,14 +377,10 @@ export interface ReportData {
   mode: string;
   runOk: number;
   runBad: number;
-  floors: number;
   deckSize: number;
-  /** 结算时牌组里有几种卡种 */
-  kinds: number;
   mastery: number;
   rows: ReportRow[];
-  /** 这一局靠答对额外抽到的张数 */
-  answerDraws: number;
+  growth: RunGrowth;
   /** 这一局拿到的增益 id；展示层按 id 查名字 / 颜色。 */
   powers: PowerId[];
   verdict: string;
@@ -458,6 +463,7 @@ export type Panel =
   | { k: 'deck' }
   | { k: 'pile'; kind: 'draw' | 'discard' }
   | { k: 'help'; fromSettings?: { msg: string; ok: boolean } }
+  | { k: 'growth'; from?: ReportData; level?: number }
   | { k: 'pack'; msg: string; ok: boolean; loading?: boolean;
     page?: BankPage;
     deletion?: { id: string; name: string; fromDocument: boolean; pending: boolean } }
@@ -618,6 +624,15 @@ export interface GameState {
   strikesThisTurn: number;
   /** 本回合因卡牌代价而实际失去的生命，不包括敌人的反伤。 */
   selfPaidThisTurn: number;
+  /** 本场实际抽到手的牌（含每回合起手）。 */
+  drawnThisBattle: number;
+  /** 本场因卡牌代价实际失去的生命，不包括敌人伤害。 */
+  selfPaidThisBattle: number;
+  /** 本场首次作答 / 首次答对的题号，按题号收经验凭据以支持结算恢复。 */
+  battleAttemptedQids: string[];
+  battleSolvedQids: string[];
+  /** 最近一场战斗结算实际发放的经验，仅用于结算界面展示。 */
+  lastBattleXp: number;
   /** 本回合后续每段伤害的固定加数。 */
   edge: number;
   /** 本回合真正生效的牌数（答错不计）。 */

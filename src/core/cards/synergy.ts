@@ -5,6 +5,8 @@ const steps: Record<CardResource, (n: number) => string> = {
   drawn: (n) => `本回合每抽到 ${n} 张牌`,
   strikes: (n) => `本回合已打击的次数每满 ${n} 次`,
   selfPaid: (n) => `本回合每因卡牌失去 ${n} 点生命`,
+  battleDrawn: (n) => `本场战斗每抽到 ${n} 张牌`,
+  battleSelfPaid: (n) => `本场战斗每因卡牌失去 ${n} 点生命`,
   played: (n) => `本场每已打出本牌 ${n} 次`,
 };
 

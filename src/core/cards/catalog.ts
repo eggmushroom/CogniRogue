@@ -121,4 +121,26 @@ export const CATALOG: CardDef[] = [
   card('c35', '反复刻深', 'pierce', { attack: hit(scale('played', 10, 4), 1, { pierce: true }) }, { damage: 4 }),
   card('c20', '百磨双刀', 'chain', { attack: hit(scale('played', 3, 2), 2) }, { count: 1 }),
   card('c77', '经年归息', 'drain', { attack: hit(scale('played', 6, 2), 1, { drain: 5 }), heal: 1 }, { drain: 2, heal: 1 }),
+
+  // 跨局解锁：过牌和自伤读整场累计；格挡仍读当前值。ID 保持兼容旧存档。
+  // 1 级：容易单拿，给盾、过牌或锋芒，作为后续的铺垫。
+  card('c101', '铆甲契印', 'guard', { block: scale('block', 9, 1, 2), prepare: { addDamage: 5 } }, { block: 5 }),
+  card('c104', '夹页备忘', 'focus', { block: 5, draw: 3 }, { block: 4 }),
+  card('c105', '朱笔点锋', 'pierce', { attack: hit(4, 3, { pierce: true }), edge: 1 }, { count: 1 }),
+  // 2 级：把抽牌转成多段伤害，或者让结算过的攻击继续给下一张蓄势。
+  card('c106', '回纹叠甲', 'guard', { block: scale('block', 11, 2, 3), draw: 1 }, { block: 5 }),
+  card('c102', '万页齐鸣', 'chain', { attack: hit(scale('battleDrawn', 4, 1, 4), 4) }, { count: 1 }),
+  card('c107', '回锋连缀', 'chain', { attack: hit(5, 3), prepare: { extraHits: 2 } }, { damage: 2 }),
+  // 3 级：既兑现战场资源，也给后续卡牌留选择。
+  card('c108', '金页合铸', 'guard', { block: scale('block', 12), prepare: { blockMultiplier: 2 } }, { block: 5 }),
+  card('c109', '翻卷洪流', 'chain', { attack: hit(scale('battleDrawn', 4, 1, 4), 5), draw: 2 }, { damage: 1 }),
+  card('c103', '赤墨裁决', 'pierce', { attack: hit(scale('battleSelfPaid', 7, 2, 2), 2, { pierce: true }), selfHp: 3 }, { damage: 2, selfHp: -1 }),
+  // 4 级：更高的倍率与爆发，保留护甲底数和生命的取舍。
+  card('c110', '铁卷攻城', 'guard', { block: scale('block', 14, 1, 2), prepare: { blockMultiplier: 3, addDamage: 6 } }, { prepare: { addDamage: 2 } }),
+  card('c111', '整架倾落', 'chain', { attack: hit(scale('battleDrawn', 5, 1, 3), 5), selfHp: 2 }, { selfHp: -1, damage: 1 }),
+  card('c112', '焚页点火', 'focus', { selfHp: 4, block: 10, prepare: { damageMultiplier: 2, addDamage: 5, extraHits: 1 } }, { selfHp: -2, block: 4 }),
+  // 5 级：终结牌。只读资源，不绑定任何一张前置牌。
+  card('c113', '永固封典', 'pierce', { block: scale('block', 14, 1, 2), attack: hit(scale('block', 6, 1, 2), 3, { pierce: true }) }, { block: 4, damage: 1 }),
+  card('c114', '万卷归一', 'chain', { attack: hit(scale('battleDrawn', 5, 1, 3), 6), draw: 2 }, { count: 1 }),
+  card('c115', '血墨终律', 'pierce', { attack: hit(scale('battleSelfPaid', 6, 3, 2), 3, { pierce: true }), selfHp: 3 }, { damage: 2, selfHp: -1 }),
 ];

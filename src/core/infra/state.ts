@@ -20,6 +20,7 @@ export function newRunState(): GameState {
     carryBlock: 0, upGrade: 0,
     answerDraws: 0, answerDrawsThisTurn: 0,
     drawnThisTurn: 0, strikesThisTurn: 0, selfPaidThisTurn: 0, edge: 0,
+    drawnThisBattle: 0, selfPaidThisBattle: 0, battleAttemptedQids: [], battleSolvedQids: [], lastBattleXp: 0,
     cardsThisTurn: 0, cardPlays: {}, nextBoost: null,
     drawCut: 0,
     runOk: 0, runBad: 0, stageOk: 0, stageBad: 0, floors: 0,
@@ -78,6 +79,10 @@ export function resetBattleFields() {
   G.hand = [];
   G.cardPlays = {};
   G.nextBoost = null;
+  G.drawnThisBattle = 0;
+  G.selfPaidThisBattle = 0;
+  G.battleAttemptedQids = [];
+  G.battleSolvedQids = [];
   resetTurnState();
   G.spentCards = [];
   G.drawCut = 0;

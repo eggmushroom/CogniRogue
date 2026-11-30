@@ -3,9 +3,12 @@ import { C, font, FONT_TITLE, FONT_UI, withAlpha } from '../gfx/theme';
 import { action, bar, panel, text } from '../gfx/ui';
 import { drawPowerIcon } from '../gfx/art/powers';
 import { POWER_BY_ID, stageOf } from '../core/model';
+import { GROWTH_TIERS, defOf, growthLevel } from '../core/cards';
+import { G } from '../core/infra/state';
 import { backToTitle, restart } from '../core/journey';
 import type { ReportData } from '../core/model';
 import { downloadStudySnapshot } from './studyio';
+import { drawGrowthMeter } from './growth';
 
 export function drawReport(d: ReportData) {
   const w = 1360;
@@ -63,7 +66,7 @@ export function drawReport(d: ReportData) {
   // 而"错得最多的是哪一章"恰恰是结算页最该回答的问题。
   const ly = y + 282;
   text('章节掌握', x + 48, ly, { size: 15, weight: 700, color: C.ink2 });
-  // 行距 31：左栏五行收在 ly+154，正好和右栏四行的最后一行同底边。
+  // 行距 31：左栏五行收在 ly+154，和右侧成长摘要对齐。
   d.rows.forEach((r, i) => {
     const ry = ly + 30 + i * 31;
     text(r.t, x + 48, ry, { size: 12, color: C.ink, maxW: 150 });
@@ -72,31 +75,7 @@ export function drawReport(d: ReportData) {
     text(`${Math.round(r.mast * 100)}%`, x + 430, ry, { size: 11, color: C.gold, weight: 700 });
   });
 
-  const cx = x + 636;
-  const total2 = d.runOk + d.runBad;
-  const acc = total2 ? Math.round((d.runOk / total2) * 100) : 0;
-  text('这一局怎么打的', cx, ly, { size: 15, weight: 700, color: C.ink2 });
-  const tail: Array<[string, string, string]> = [
-    ['答题出牌', `${total2} 次`, `正确 ${acc}%`],
-    ['答对抽牌', `${d.answerDraws} 张`, '来自双面镜'],
-    // 答错的价码全模式统一，不再按"学习期 / 复习期"分档
-    ['答错的牌', `${d.runBad} 次`, '这一手作废，牌进弃牌堆'],
-    ['牌组', `${d.deckSize} 张`, `${d.kinds} 种卡`],
-  ];
-  tail.forEach(([k, v, s], i) => {
-    const yy = ly + 40 + i * 38;
-    if (i % 2 === 0) {
-      roundRect(cx - 8, yy - 17, 470, 34, 6);
-      g.fillStyle = 'rgba(255,255,255,.028)';
-      g.fill();
-    }
-    text(k, cx, yy, { size: 14, color: C.ink2 });
-    text(v, cx + 140, yy, {
-      size: 15, weight: 800,
-      color: i === 1 && d.answerDraws > 0 ? C.gold : C.ink,
-    });
-    text(s, cx + 250, yy, { size: 12, color: C.dim });
-  });
+  drawRunGrowth(d, x + 570, ly - 22, w - 570 - 48);
 
   // 结论上提 100px：两栏数据止于 y+436，原来从那里空到 y+626 太散。
   const vy = y + 526;
@@ -118,4 +97,33 @@ export function drawReport(d: ReportData) {
   action(x + w - 584, y + h - 74, 170, 52, '导出错题', () => downloadStudySnapshot());
   action(x + w - 400, y + h - 74, 170, 52, '再来一局', () => restart(), 'primary');
   action(x + w - 216, y + h - 74, 170, 52, '回到首页', () => backToTitle());
+}
+
+function drawRunGrowth(d: ReportData, x: number, y: number, w: number) {
+  const { before, total, attempts, accuracy, exploration, victory } = d.growth;
+  const earned = total - before;
+  const progress = growthLevel(total);
+  const unlocked = GROWTH_TIERS.filter(tier => before < tier.xp && tier.xp <= total);
+  const count = unlocked.reduce((n, tier) => n + tier.ids.length, 0);
+  const next = progress.next;
+  const headline = count ? `升至 Lv. ${progress.level} · 解锁 ${count} 张卡牌`
+    : next ? `再获 ${next.xp - total} XP 解锁 Lv. ${next.level} 的 ${next.ids.length} 张卡牌` : '所有成长卡牌均已解锁';
+  const breakdown = [
+    ['作答', attempts], ['答对加成', accuracy], ['推进', exploration], ['通关', victory],
+  ] as const;
+
+  panel(x, y, w, 208, { fill: withAlpha(C.gold, 0.048), stroke: withAlpha(C.gold, 0.28) });
+  const left = x + 24;
+  const right = x + w - 24;
+  text('本局经验', left, y + 30, { size: 15, color: C.ink2 });
+  text(`+${earned} XP`, right, y + 32, { size: 29, color: C.gold, weight: 700, align: 'right' });
+  text(earned ? breakdown.filter(([, n]) => n > 0).map(([label, n]) => `${label} +${n}`).join('  ·  ')
+    : '作答或推进楼层，就能积累经验', left, y + 64, { size: 13, color: C.dim });
+  drawGrowthMeter(left, y + 108, w - 48, progress);
+  text(headline, left, y + (unlocked.length === 1 ? 155 : 167), { size: 15, color: count ? C.gold : C.ink2, maxW: w - 246 });
+  if (unlocked.length === 1) {
+    text(unlocked[0].ids.map(id => defOf(id).name).join('、'), left, y + 180,
+      { size: 13, color: C.dim, maxW: w - 246 });
+  }
+  action(right - 166, y + 146, 166, 42, '查看成长档案', () => { G.panel = { k: 'growth', from: d }; });
 }

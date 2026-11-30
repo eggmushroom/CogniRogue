@@ -599,6 +599,10 @@ export const BAL = {
   slimRemove: 2,
   /** 战后奖励的底数选项数，便签在这个数上加 `stickyChoice`。 */
   rewardPicks: 3,
+  /** 战后奖励给已解锁成长卡预留一个候选位的概率（1–100）。 */
+  growthRewardChance: 25,
+  /** 跨局 XP：每道题整局只计一次，节点推进给探索分，最终通关给一次额外奖励。 */
+  growthXp: { attempted: 1, correct: 2, floor: 2, victory: 60 },
   /** 每场战斗开局白送的格挡。 */
   startBlock: 4,
   /**

@@ -228,6 +228,7 @@ function readSnapshot(): Snapshot | null {
     || s.runQueue.some((qid, i) => qid !== s.runQuestions[i]?.qid)) return null;
   if (s.qAnswered !== undefined &&
     (!isRecord(s.qAnswered) || !Object.values(s.qAnswered).every((value) => value === true))) return null;
+  if (!isRecord(s.qSolved) || !Object.values(s.qSolved).every((value) => value === true)) return null;
   // 不认识的 id 直接判坏档，静默忽略会让那张牌读档后再可用
   for (const key of ['onceStage', 'onceRun'] as const) {
     const v = s[key];

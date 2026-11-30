@@ -2493,6 +2493,7 @@ C) 3
     G.powers = powers;
     G.block = 0;
     G.drawnThisTurn = 0;
+    G.drawnThisBattle = G.hand.length;
     G.hand = hand;
     G.draw = [];
     G.discard = [];
@@ -2637,13 +2638,49 @@ C) 3
     '以伤换页的 2 点实际自伤被血账清算转化为 6 伤');
   e = setup(['c91', 'c53'], ['ink']);
   play([0, 1]);
-  ok(G.selfPaidThisTurn === 0 && e.hp === 993, '自伤被墨水瓶免掉时不增长血账');
+  ok(G.selfPaidThisTurn === 0 && G.selfPaidThisBattle === 0 && e.hp === 993,
+    '自伤被墨水瓶免掉时，回合和整场都不增长血账');
 
   // 机制覆盖：source.drawn
   e = setup(['c92', 'c83']);
   G.draw = ['base:guard', 'base:guard'];
   play([0, 1]);
   ok(e.hp === 994 && G.drawnThisTurn === 2, '博览强记读取实际抽到的两张牌');
+
+  // 机制覆盖：source.battleDrawn, source.battleSelfPaid
+  e = setup(['c91', 'c114']);
+  e.dmg = 1;
+  e.moves = [{ k: 'atk' }];
+  G.draw = Array(8).fill('base:guard');
+  const battleHp = G.hp;
+  play([0]);
+  endTurn();
+  ok(G.turn === 2 && G.drawnThisTurn === 5 && G.drawnThisBattle === 13 && G.hp === battleHp - 3
+    && G.selfPaidThisTurn === 0 && G.selfPaidThisBattle === 2,
+    `增长跨回合保留：主动抽三张加起手五张；仅记录卡牌损失的两点生命（turn=${G.turn}, draw=${G.drawnThisTurn}/${G.drawnThisBattle}, hp=${G.hp}/${battleHp - 3}, paid=${G.selfPaidThisTurn}/${G.selfPaidThisBattle}）`);
+  ok(cardRuleOf(defOf('c114')).includes('本场战斗') && cardRuleOf(defOf('c103')).includes('本场战斗')
+    && cardRuleOf(defOf('c83')).includes('本回合'), '整场计数与旧的回合计数在卡面上清楚区分');
+  G.hand = ['c114', 'c103'];
+  G.draw = ['base:guard'];
+  G.discard = [];
+  e.mech = 'thorns';
+  e.mechV = 2;
+  play([0]);
+  const allBattleHits = lastFeedback()?.hits ?? [];
+  ok(allBattleHits.length === 6 && allBattleHits.every(n => n === 9)
+    && G.drawnThisBattle === 14 && G.selfPaidThisBattle === 2 && G.hp === battleHp - 5,
+    `万卷归一读取上一回合抽牌留下的整场累计；本牌结算后抽到的牌不追溯加进伤害（hits=${allBattleHits}, draw=${G.drawnThisBattle}, paid=${G.selfPaidThisBattle}, hp=${G.hp}/${battleHp - 5}）`);
+  play([0]);
+  ok(e.hp === 927 && expectHits(9, 2) && G.drawnThisBattle === 14 && G.selfPaidThisBattle === 5
+    && G.hp === battleHp - 10,
+    `高阶卡读取本场先前的实际卡牌自伤；敌方反伤与当前牌自伤在之后结算，不计入当前伤害（enemy=${e.hp}, hits=${lastFeedback()?.hits}, draw=${G.drawnThisBattle}, paid=${G.selfPaidThisBattle}, hp=${G.hp}/${battleHp - 10}）`);
+  G.hand = ['c91'];
+  play([0], [false]);
+  ok(G.drawnThisBattle === 14 && G.selfPaidThisBattle === 5,
+    `答错不增加整场抽牌或自伤（draw=${G.drawnThisBattle}, paid=${G.selfPaidThisBattle}）`);
+  startBattle(G.node!);
+  ok(G.drawnThisBattle === G.drawnThisTurn && G.drawnThisBattle > 0 && G.selfPaidThisBattle === 0,
+    '新战斗重置整场累计，从本场首轮实际抽牌开始');
 
   // 机制覆盖：source.played
   setup(['c86', 'c86']);

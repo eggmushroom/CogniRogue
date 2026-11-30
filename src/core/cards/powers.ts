@@ -4,7 +4,7 @@ import type { CardId, PowerId } from '../model/types';
 import { G, setDeathGuard } from '../infra/state';
 import { healHp, raiseMaxHp, reviveHp } from '../infra/write';
 import { shuffle } from '../infra/util';
-import { PACK } from './pack';
+import { availableRewardCards } from './pack';
 import { isBasicId } from './basics';
 import { baseIdOf, deckCopies, defOf, hasPower, isUpgraded, upgradedId } from './registry';
 
@@ -54,7 +54,8 @@ interface RulesCtx {
  * 静态层回答的是「这条规则是什么」，不是「此刻生不生效」——例如 `startBlock`
  * 在非首回合也是满值，要不要清零由 `rulesOf()` 决定。
  */
-export function rulesStatic(): Rules {
+export function rulesStatic(powers: readonly PowerId[] = G.powers): Rules {
+  const hasPower = (id: PowerId) => powers.includes(id);
   return {
     draw: BAL.drawPerTurn + (hasPower('board') ? BAL.boardDraw : 0),
     turnBlock: hasPower('lamp') ? BAL.lampBlock : 0,
@@ -219,7 +220,7 @@ export function applyInstant(id: PowerId): InstantOut {
 function grantKnowledge(n: number): CardId[] {
   const cap = rulesOf().maxCopies;
   const copies = deckCopies();
-  const pool = shuffle(PACK.cards.filter((c) => (copies[c.id] || 0) < cap));
+  const pool = shuffle(availableRewardCards().filter((c) => (copies[c.id] || 0) < cap));
   const got: CardId[] = [];
   for (const c of pool) {
     if (got.length >= n) break;

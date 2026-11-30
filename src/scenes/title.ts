@@ -6,6 +6,7 @@ import { hover, onClick } from '../input';
 import { G } from '../core/infra';
 import { resumeRun, runSaveInfo } from '../core/journey';
 import { bankProgress, countQuestions, sourceBank } from '../core/library';
+import { growthLevel } from '../core/cards/pack';
 
 // Visual polish informed by Unslop by Damir Sokolovsky (CC BY 4.0).
 
@@ -68,6 +69,10 @@ export function drawTitle(
 
   // 进度条的位置两种版式一致：多了一个断点，它不该跟着往下跳
   drawProgress(664);
+  const progress = growthLevel();
+  action(bx, 736, bw, 60, '成长档案', () => { G.panel = { k: 'growth' }; }, 'ghost', {
+    size: 18, sub: `${progress.level ? `Lv. ${progress.level}` : '初始'} · ${progress.xp} XP`,
+  });
 
   // 版本和许可合成右下角一行。技术栈对玩家没有意义，读源码的人看 README。
   text('v0.4 · MIT License', VW - 40, VH - 28, { size: 12, color: C.faint, align: 'right' });

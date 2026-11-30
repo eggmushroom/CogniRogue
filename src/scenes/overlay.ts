@@ -31,6 +31,7 @@ import type { ModeId, PowerDef, Question, QView } from '../core/model';
 import { drawPackPanel, drawPlanPanel, drawSettingsPanel } from './overlay/library';
 import { box, heading, overflowAffordance, resetScroll, scrollArea } from './overlay/common';
 import { drawReport } from './report';
+import { drawGrowth } from './growth';
 import { questionCard, type QuizFlipCard } from './battle';
 
 export function drawOverlay(t: number, entry: QuestionMotion | null = null, age = 0) {
@@ -54,6 +55,7 @@ export function drawOverlay(t: number, entry: QuestionMotion | null = null, age 
     case 'settings': return drawSettingsPanel(t);
     case 'plan': return drawPlanPanel(p.data);
     case 'report': return drawReport(p.data);
+    case 'growth': return drawGrowth(p);
     default: return;
   }
 }
@@ -225,6 +227,10 @@ function drawReward(age: number) {
     isElite ? '精英倒下了。挑一张卡，之后还会掉一个增益。'
       : p.ledger ? '账本翻开了：这一屏多一个选项，选中的牌直接精炼。'
         : '挑一张放进牌组。');
+  if (G.lastBattleXp > 0) {
+    text('本场经验 +' + G.lastBattleXp + ' XP', x + w - 44, y + 68,
+      { size: 17, color: C.gold, weight: 700, align: 'right' });
+  }
 
   // 张数是活的；四张时按可用宽度等比缩放，保留面板左右两侧的留白。
   const n = p.cards.length;
@@ -296,6 +302,7 @@ function drawPowerDrop(age: number) {
   const effect = wrapText(pw.card, width);
   g.font = font(14);
   const details = pw.desc ? wrapText(pw.desc, width) : [];
+  if (G.lastBattleXp > 0) details.push('本场战斗经验 +' + G.lastBattleXp + ' XP');
   const rowTop = 99;
   const effectTop = 42;
   const detailTop = effectTop + effect.length * 24 + 4;
@@ -312,7 +319,9 @@ function drawPowerDrop(age: number) {
   drawPowerIcon(x + pad, ty, size, pw.id);
   text(pw.name, tx, ty + 12, { size: 24, weight: 700, family: FONT_TITLE, color: pw.color });
   effect.forEach((ln, i) => text(ln, tx, ty + effectTop + i * 24, { size: 17 }));
-  details.forEach((ln, i) => text(ln, tx, ty + detailTop + i * 21, { size: 14, color: C.dim }));
+  details.forEach((ln, i) => text(ln, tx, ty + detailTop + i * 21, {
+    size: 14, color: G.lastBattleXp > 0 && i === details.length - 1 ? C.gold : C.dim,
+  }));
   action(x + w / 2 - 92, y + h - 62, 184, 44, '知道了', () => ackPower());
 }
 

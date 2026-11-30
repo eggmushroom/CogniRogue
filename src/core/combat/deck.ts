@@ -75,6 +75,7 @@ export function drawCards(n: number) {
     }
     G.hand.push(G.draw.pop()!);
     G.drawnThisTurn += 1;
+    G.drawnThisBattle += 1;
     got += 1;
   }
   return got;

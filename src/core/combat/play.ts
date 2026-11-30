@@ -26,6 +26,7 @@ export function startBattle(nd: MapNode) {
 
   G.screen = 'battle';
   resetBattleFields();
+  G.lastBattleXp = 0;
   G.enemy = e;
   G.draw = shuffle(G.deck);
   // 第一场就能试出两种牌序；之后仍按普通抽牌规则。旧存档没有的牌不凭空补。

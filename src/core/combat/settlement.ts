@@ -321,6 +321,7 @@ export function settle(s: Settlement, opts: SettleOpts = {}) {
       const lost = loseHp(s.budget.hurt);
       s.budget.selfHp = Math.min(s.budget.selfHp, lost);
       G.selfPaidThisTurn += s.budget.selfHp;
+      G.selfPaidThisBattle += s.budget.selfHp;
       emit({ t: 'hurt', n: s.budget.hurt, fromCard });
     }
     // 所有写入都落地后才判胜负；无头模拟的同步调度器下这就是最后一次。

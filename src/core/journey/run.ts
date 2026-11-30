@@ -13,6 +13,7 @@ import { setSettleHandler, startBattle } from '../combat';
 import { drawEvent } from './events';
 import { openReward, openPowerDrop } from './rewards';
 import { endRun } from './report';
+import { settleBattleGrowth } from './growth';
 import { clearRun } from './save';
 
 // combat 只标出 G.pending，结算由这里接管
@@ -71,11 +72,18 @@ export function enterNode(key: string) {
 
 /** 把待处理的胜负推进一步，所有战斗结束路径都必须走这里 */
 export function settlePending() {
-  if (G.pending === 'clear') openReward();
+  if (G.pending === 'clear') {
+    settleBattleGrowth('clear');
+    openReward();
+  }
   else if (G.pending === 'win') {
+    settleBattleGrowth('win');
     if (G.stage < STAGES.length) nextStage();
     else endRun(true);
-  } else if (G.pending === 'dead') endRun(false);
+  } else if (G.pending === 'dead') {
+    settleBattleGrowth('dead');
+    endRun(false);
+  }
 }
 
 /** 过幕三件事：换图并清走过的标记；上限 +stageMaxHp 且回满；再掉一个增益。 */

@@ -2,18 +2,20 @@ import type { ReportRow } from '../model/types';
 import { MODE_BY_ID } from '../model/data';
 import { G } from '../infra/state';
 import { stageDigest } from '../library/stagemem';
-import { baseIdOf } from '../cards/registry';
 import { curFloor } from '../map/gen';
 import { clearRun } from './save';
+import { settleRunGrowth } from './growth';
 
 /**
- * 一局的结算：只读统计，不改规则、不驱动战斗。
+ * 一局的结算：保存跨局经验并生成报告，不驱动战斗。
  * 掌握度按主题算，不按卡牌；报的是**这一局选中的**那几个主题，
  * 不是固定的五章 —— 幕不再绑定主题，五章固定行会报出这局没碰过的主题。
  */
-export function endRun(win: boolean) {
-  // 一局结束就没有断点了
-  clearRun();
+export function endRun(win: boolean, { preview = false } = {}) {
+  if (G.screen === 'report') return;
+  const growth = settleRunGrowth(win, preview);
+  // 先把经验和本局的领取凭据一起落盘，再清除断点。
+  if (!preview) clearRun();
   const rows: ReportRow[] = G.topics.map((topic) => {
     const d = stageDigest(topic);
     return { t: topic, ok: d.ok, bad: d.bad, mast: d.mastery };
@@ -58,12 +60,9 @@ export function endRun(win: boolean) {
       stageOk: G.stageOk,
       stageBad: G.stageBad,
       floor: curFloor(),
-      runOk: G.runOk, runBad: G.runBad, floors: G.floors, deckSize: G.deck.length,
-      // 牌组的"卡种"就是剥掉精炼后缀之后的种类数：同一张牌的普通版和精炼版
-      // 是两种 id，但只是一种卡。增益不进牌组，所以这里不必再排除什么。
-      kinds: new Set(G.deck.map(baseIdOf)).size,
-      mastery: total, rows, answerDraws: G.answerDraws,
-      verdict, powers: G.powers,
+      runOk: G.runOk, runBad: G.runBad, deckSize: G.deck.length,
+      mastery: total, rows,
+      verdict, powers: G.powers, growth,
     },
   };
 }

@@ -2,8 +2,8 @@ import { BAL, POWERS } from '../model/data';
 import type { CardDef, CardId, PowerId } from '../model/types';
 import { G } from '../infra/state';
 import { emit } from '../infra/events';
-import { shuffle } from '../infra/util';
-import { PACK } from '../cards/pack';
+import { roll, shuffle } from '../infra/util';
+import { availableRewardCards, isGrowthCard } from '../cards/pack';
 import { deckCopies, UP_MARK } from '../cards/registry';
 import { applyInstant, onceThisStage, rulesStatic } from '../cards/powers';
 import { finishNode } from './nodes';
@@ -16,12 +16,18 @@ function rewardPool(n: number): CardDef[] {
   const copies = deckCopies();
   // 上限读规则表：书挡会抬高每种卡的上限，奖励池必须跟着变宽。
   const cap = rulesStatic().maxCopies;
-  const fresh = PACK.cards.filter((c) => !copies[c.id]);
-  const room = PACK.cards.filter((c) => (copies[c.id] || 0) < cap);
+  const room = availableRewardCards().filter((c) => (copies[c.id] || 0) < cap);
+  const fresh = room.filter((c) => !copies[c.id]);
   // 只去重“同一张卡”（同 id）；强弱、取舍、同名换皮都摆在玩家面前自己选。
   const pool = shuffle(fresh).concat(shuffle(room));
   const out: CardDef[] = [];
   const seen = new Set<string>();
+  // 大牌池里仅靠均匀抽样很难遇见新解锁；约四分之一的奖励预留一个候选位。
+  const growth = pool.find(c => isGrowthCard(c.id));
+  if (n > 0 && growth && roll() <= BAL.growthRewardChance) {
+    out.push(growth);
+    seen.add(growth.id);
+  }
   for (const c of pool) {
     if (out.length >= n) break;
     if (seen.has(c.id)) continue;

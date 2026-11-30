@@ -29,6 +29,11 @@ export function panelExit(): ExitAction | null {
     case 'boon':
     case 'deck':
     case 'pile': return close(cancelPanel);
+    case 'growth': {
+      const from = p.from;
+      return from ? back(() => { G.panel = { k: 'report', data: from }; })
+        : close(() => { G.panel = { k: 'none' }; });
+    }
     case 'cardget': return close(ackCardGet);
     default: return null;
   }

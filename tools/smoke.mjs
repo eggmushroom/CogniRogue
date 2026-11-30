@@ -3102,6 +3102,16 @@ await step('长代码题 → 选项可滚动到并作答，自动播放结算', 
 }, async () => (await S('cog.lastAnswer()?.right')) === false);
 
 await boot(URL_ + '?dev=report');
+await step('结算 → 查看成长档案 → 切换五档预览 → 返回结算', async () => {
+  await clickLabel('查看成长档案');
+  if (!await waitFor('返回') || await S('cog.state.panel.k') !== 'growth') throw new Error('未打开成长档案');
+  if (await S('cog.hots().filter(h => h.label?.startsWith("Lv. ")).length') !== 5) throw new Error('成长档案没有五个等级');
+  for (const level of [5, 1, 3]) {
+    await clickLabel(`Lv. ${level}`);
+    if (await S('cog.state.panel.level') !== level) throw new Error(`没有切换到 Lv. ${level}`);
+  }
+  await clickLabel('返回');
+}, async () => await waitFor('再来一局'));
 await step('结算 → 再来一局 → 重新选模式', async () => {
   globalThis.__floorBefore = await S('cog.state.floors');
   await clickLabel('再来一局');

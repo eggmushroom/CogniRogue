@@ -10,6 +10,8 @@ export interface LinkState {
   drawnThisTurn: number;
   strikesThisTurn: number;
   selfPaidThisTurn: number;
+  drawnThisBattle: number;
+  selfPaidThisBattle: number;
   edge: number;
   cardPlays: Readonly<Record<string, number>>;
   nextBoost: StrikeBoost | null;
@@ -17,7 +19,7 @@ export interface LinkState {
 
 export const EMPTY_LINK: LinkState = {
   block: 0, drawnThisTurn: 0, strikesThisTurn: 0, selfPaidThisTurn: 0, edge: 0,
-  cardPlays: {}, nextBoost: null,
+  drawnThisBattle: 0, selfPaidThisBattle: 0, cardPlays: {}, nextBoost: null,
 };
 export const BOOST_CAP = { mul: 16, hits: 5 } as const;
 
@@ -27,6 +29,8 @@ function resourceValue(source: CardResource, id: CardId, state: LinkState) {
     case 'drawn': return state.drawnThisTurn;
     case 'strikes': return state.strikesThisTurn;
     case 'selfPaid': return state.selfPaidThisTurn;
+    case 'battleDrawn': return state.drawnThisBattle;
+    case 'battleSelfPaid': return state.selfPaidThisBattle;
     case 'played': return state.cardPlays[baseIdOf(id)] ?? 0;
   }
 }

@@ -4,7 +4,7 @@ import { G } from '../infra/state';
 import { healHp, loseHp, raiseMaxHp } from '../infra/write';
 import { emit } from '../infra/events';
 import { pick, roll } from '../infra/util';
-import { PACK } from '../cards/pack';
+import { availableRewardCards } from '../cards/pack';
 import { baseIdOf, deckCopies, defOf, isUpgraded, upgradedId } from '../cards/registry';
 import { canOnceStage, onceThisStage, rulesStatic } from '../cards/powers';
 import { finishNode } from './nodes';
@@ -55,7 +55,8 @@ const FX = {
 function grantCard(up: boolean): CardDef | null {
   const copies = deckCopies();
   // 上限读规则表，书挡把它 +1。事件面板是战斗外的界面，读静态层。
-  const pool = PACK.cards.filter((c) => (copies[c.id] || 0) < rulesStatic().maxCopies);
+  const cap = rulesStatic().maxCopies;
+  const pool = availableRewardCards().filter((c) => (copies[c.id] || 0) < cap);
   if (!pool.length) return null;
   const c = pick(pool);
   const id = up ? upgradedId(c.id) : c.id;

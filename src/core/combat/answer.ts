@@ -136,10 +136,14 @@ export function answer(choice: number) {
   const right = choice === view.answer;
   card.result = right ? 'right' : 'wrong';
   card.response = { choice, q, view };
+  const firstAttempt = !G.qAnswered[qid];
+  const firstSolve = right && !G.qSolved[qid];
   G.qAnswered[qid] = true;
+  if (firstAttempt) G.battleAttemptedQids.push(qid);
   if (right) {
     G.runOk += 1;
     G.stageOk += 1;
+    if (firstSolve) G.battleSolvedQids.push(qid);
     G.qSolved[qid] = true;
   } else {
     G.runBad += 1;

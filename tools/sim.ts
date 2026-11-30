@@ -162,7 +162,9 @@ function bestNode(): string | null {
  * 穿透 / 回血 / 抽牌加分。只用于模拟玩家的取卡选择，不是游戏规则。
  */
 function cardScore(c: CardDef): number {
-  const { out, grant, edge } = planCardStrike(c.id, {}, { ...EMPTY_LINK, block: 8, drawnThisTurn: 5, strikesThisTurn: 3 });
+  const { out, grant, edge } = planCardStrike(c.id, {}, {
+    ...EMPTY_LINK, block: 8, drawnThisTurn: 5, drawnThisBattle: 15, selfPaidThisBattle: 4, strikesThisTurn: 3,
+  });
   return out.hits.reduce((n, h) => n + h, 0) + out.blk * 0.8 + (out.pierce ? 2 : 0)
     + out.heal * 2 + Math.min(3, out.healPer) * out.hits.length + out.draw * 4
     - out.selfHp * 5 + edge * 6
