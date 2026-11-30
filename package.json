@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "把间隔复习做成一场 Roguelike 牌局",
+  "description": "将文档学习和章节复习融入 Roguelike 卡牌战斗",
   "scripts": {
     "start": "node tools/start.mjs",
     "start:check": "node tools/startcheck.mjs",

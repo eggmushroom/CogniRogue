@@ -23,3 +23,8 @@ data/service/
 .venv/
 __pycache__/
 .playwright-cli/
+# 本地截图与命令行出题产物；内置英语题库仍随仓库分发。
+/output/playwright/
+/packs/generated.md
+/packs/rust-cn.md
+/packs/*.checkpoint.json
