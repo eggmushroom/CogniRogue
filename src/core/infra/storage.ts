@@ -22,10 +22,15 @@ export function readStore(key: string): string | null {
   }
 }
 
-export function writeStore(key: string, value: string): void {
+export function writeStore(key: string, value: string): boolean {
   try {
     localStorage.setItem(key, value);
+    return true;
   } catch {
-    /* 写不进去就当这局没存，不影响当前牌局 */
+    return false; // 不影响当前牌局，由调用方决定如何处理写入失败。
   }
+}
+
+export function removeStore(key: string): void {
+  try { localStorage.removeItem(key); } catch { /* 存储不可用 */ }
 }

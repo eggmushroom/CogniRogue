@@ -1,6 +1,6 @@
 import { pendingAnswerEvents, markAnswersUploaded } from './stagemem';
 
-export interface AnswerEvent {
+interface AnswerEvent {
   id: string;
   type: 'answer' | 'reset' | 'archive';
   topic: string;

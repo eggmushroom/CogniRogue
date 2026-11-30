@@ -120,6 +120,13 @@ const RULES = [
     ban: /\b(?:document|window|localStorage|sessionStorage|requestAnimationFrame|navigator)\b/g,
   },
   {
+    id: 'core/study-storage',
+    why: '浏览器答题数据库只有一个适配层，规则与模拟只读同步内存',
+    applies: (rel) => core(rel) && ts(rel),
+    owners: ['src/core/infra/study-store.ts'],
+    ban: /\bindexedDB\b/g,
+  },
+  {
     id: 'settlement/single-plan',
     why: '出牌与答题只构造 Settlement；可见状态（hp/block/抽牌）与事件只能由 combat/settlement.ts 的执行器写，否则一手牌又会分成两个时相、两份读数',
     applies: (rel) => /^src\/core\/combat\/(?:play|answer|foe)\.ts$/.test(rel),

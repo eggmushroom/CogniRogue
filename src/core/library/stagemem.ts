@@ -1,32 +1,13 @@
 import type { StageDigest } from '../model/types';
-import { readStore, storeAvailable, writeStore } from '../infra/storage';
+import { readStore, removeStore, storeAvailable, writeStore } from '../infra/storage';
+import { openStudyStore } from '../infra/study-store';
+import type { AnswerRecord, AnswerRecordBase, StageMemEntry, StudyRecovery, StudyStore } from '../infra/study-store';
 import { G } from '../infra/state';
 import { activeBankId } from './bank';
 
 const ANSWERS_KEY = 'cognirogue.answers.pending.v2';
 const MEMORY_KEY = 'cognirogue.stage-memory.v2';
-
-interface QStat { ok: number; bad: number; attempts: number[] }
-interface StageMemEntry {
-  ok: number;
-  bad: number;
-  q: Record<string, QStat>;
-}
-
-export interface AnswerRecordBase {
-  id: string;
-  bankId: string;
-  runId?: string;
-  topic: string;
-  qid: string;
-  archived: boolean;
-}
-
-export type AnswerRecord = AnswerRecordBase & (
-  | { type: 'answer'; right: boolean; choice: number }
-  | { type: 'reset' }
-  | { type: 'archive' }
-);
+const RECOVERY_KEY = 'cognirogue.study-recovery.v3';
 
 type NewAnswerRecord = Omit<AnswerRecordBase, 'id' | 'archived'> & (
   | { type: 'answer'; right: boolean; choice: number }
@@ -34,8 +15,51 @@ type NewAnswerRecord = Omit<AnswerRecordBase, 'id' | 'archived'> & (
   | { type: 'archive' }
 );
 
-let history: AnswerRecord[] = loadAnswerHistory();
-export let STAGE_MEM: Record<string, StageMemEntry> = loadStageMemory();
+let history: AnswerRecord[] = [];
+export let STAGE_MEM: Record<string, StageMemEntry> = Object.create(null);
+let disk: StudyStore | undefined;
+let loading: Promise<void> | undefined;
+let loadedFromDb = false;
+
+/** 开局前读完迁移/恢复，之后规则和界面一律同步读内存。 */
+export function initStudyMemory(): Promise<void> {
+  return loading ??= (async () => {
+    const recovery = loadRecovery();
+    const legacy = () => ({ pending: loadAnswerHistory(), memory: loadStageMemory() });
+    const opened = await openStudyStore(legacy, recovery).catch(() => null);
+    const { pending, memory } = opened?.saved ?? recovery ?? legacy();
+    history = pending;
+    STAGE_MEM = memory;
+    disk = opened?.store;
+    loadedFromDb = !!opened || !!recovery?.fromDb;
+    if (opened?.usedRecovery) removeStore(RECOVERY_KEY);
+  })();
+}
+
+function loadRecovery(): StudyRecovery | null {
+  try {
+    const saved: StudyRecovery | null = JSON.parse(readStore(RECOVERY_KEY) ?? 'null');
+    return saved && Array.isArray(saved.pending) && saved.memory ? saved : null;
+  } catch { return null; }
+}
+
+function saveRecovery() {
+  if (!storeAvailable()) return;
+  const snapshot: StudyRecovery = { pending: history, memory: STAGE_MEM, fromDb: loadedFromDb };
+  if (!writeStore(RECOVERY_KEY, JSON.stringify(snapshot))) console.warn('答题存储不可用，本次变更只保留在内存中');
+}
+
+function persist(change: Parameters<StudyStore['update']>[0]) {
+  const store = disk;
+  if (!store) { saveRecovery(); return; }
+  void store.update(change).catch(() => {
+    if (disk !== store) return;
+    store.close();
+    disk = undefined;
+    // 事务不可用时保留完整当前状态，让下一次启动可以补写，而不是默默漏掉这题。
+    saveRecovery();
+  });
+}
 
 function applyRecord(record: AnswerRecord) {
   if (record.type === 'archive') return;
@@ -58,9 +82,8 @@ export function stageMemOf(topic: string): StageMemEntry {
 
 export function resetStageMemory() {
   history = [];
-  STAGE_MEM = {};
-  saveAnswerHistory();
-  saveStageMemory();
+  STAGE_MEM = Object.create(null);
+  persist({ clear: true });
 }
 
 function loadAnswerHistory(): AnswerRecord[] {
@@ -72,10 +95,6 @@ function loadAnswerHistory(): AnswerRecord[] {
   }
 }
 
-function saveAnswerHistory() {
-  if (storeAvailable()) writeStore(ANSWERS_KEY, JSON.stringify(history));
-}
-
 function loadStageMemory(): Record<string, StageMemEntry> {
   try {
     const value: unknown = JSON.parse(readStore(MEMORY_KEY) ?? '{}');
@@ -85,17 +104,12 @@ function loadStageMemory(): Record<string, StageMemEntry> {
   }
 }
 
-function saveStageMemory() {
-  if (storeAvailable()) writeStore(MEMORY_KEY, JSON.stringify(STAGE_MEM));
-}
-
 function appendRecord(record: NewAnswerRecord) {
   const id = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
   const entry: AnswerRecord = { ...record, id, archived: record.type === 'archive' };
   history.push(entry);
   applyRecord(entry);
-  saveAnswerHistory();
-  saveStageMemory();
+  persist({ put: [entry], progress: { topic: record.topic, qid: record.qid, entry: stageMemOf(record.topic) } });
 }
 
 export function answerHistory(): Exclude<AnswerRecord, { type: 'archive' }>[] {
@@ -109,28 +123,34 @@ export function pendingAnswerEvents(): AnswerRecord[] {
 
 export function archiveAnswerRun(runId: string, bankId?: string) {
   const bank = bankId ?? history.find((record) => record.runId === runId)?.bankId ?? activeBankId();
-  let changed = false;
+  const changed: AnswerRecord[] = [];
   for (const record of history) {
     if (record.runId === runId && record.bankId === bank && record.type !== 'archive' && !record.archived) {
       record.archived = true;
-      changed = true;
+      changed.push(record);
     }
   }
   if (!history.some((record) => record.type === 'archive' && record.runId === runId && record.bankId === bank)) {
     const id = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
-    history.push({ id, bankId: bank,
-      runId, type: 'archive', topic: '', qid: '', archived: true });
-    changed = true;
+    const event: AnswerRecord = { id, bankId: bank,
+      runId, type: 'archive', topic: '', qid: '', archived: true };
+    history.push(event);
+    changed.push(event);
   }
-  if (changed) saveAnswerHistory();
+  if (changed.length) persist({ put: changed });
 }
 
 export function markAnswersUploaded(events: Array<{ id: string; archived: boolean }>) {
   const sent = new Map(events.map((event) => [event.id, event.archived]));
-  const next = history.filter((record) => sent.get(record.id) !== record.archived);
-  if (next.length === history.length) return;
+  const remove: string[] = [];
+  const next = history.filter((record) => {
+    if (sent.get(record.id) !== record.archived) return true;
+    remove.push(record.id);
+    return false;
+  });
+  if (!remove.length) return;
   history = next;
-  saveAnswerHistory();
+  persist({ remove });
 }
 
 /** 每次作答都更新掌握统计，并记录归档与同步状态。 */

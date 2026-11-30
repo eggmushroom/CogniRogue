@@ -57,7 +57,7 @@ const chrome = spawn(bin, [
   '--window-size=1600,900',
   `--remote-debugging-port=${PORT}`,
   `--user-data-dir=${profile}`,
-  URL_,
+  'about:blank',
 ], { stdio: 'ignore' });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -439,6 +439,72 @@ if (CPU_RATE > 0) {
   await send('Emulation.setCPUThrottlingRate', { rate: CPU_RATE });
   console.log(`· 渲染节流 ×${CPU_RATE}`);
 }
+
+await step('答题存档：旧版与离线回退可迁移，增量事件和归档重载不丢', async () => {
+  const { identifier } = await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+    const mode = new URLSearchParams(location.search).get('study-smoke');
+    if (!mode) return;
+    const fetchLive = window.fetch;
+    window.fetch = (url, ...args) => new URL(url, location.href).pathname === '/api/answers'
+      ? Promise.reject(new Error('离线测试')) : fetchLive(url, ...args);
+    if (mode !== 'legacy') return;
+    Object.defineProperty(window, 'indexedDB', { value: undefined });
+    localStorage.setItem('cognirogue.answers.pending.v2', JSON.stringify([{
+      type: 'answer', id: 'old-answer', bankId: 'words', runId: 'legacy-run', topic: '测试章', qid: 'old',
+      right: true, choice: 1, archived: false,
+    }]));
+    localStorage.setItem('cognirogue.stage-memory.v2', JSON.stringify({
+      测试章: { ok: 1, bad: 0, q: { old: { ok: 1, bad: 0, attempts: [1] } } },
+    }));
+  })()` });
+  const topic = '测试章';
+  const check = (source) => evalJs(`(async () => {
+    const mem = await import('/src/core/library/stagemem.ts');
+    const topic = ${JSON.stringify(topic)};
+    const want = (ok, why) => { if (!ok) throw new Error(why); };
+    ${source}
+  })()`);
+  try {
+    await boot(URL_ + '?study-smoke=legacy');
+    await check(`
+      want(mem.rightCount(topic, 'old') === 1, '旧掌握数据没有加载');
+      mem.recordAnswer({ stageTopic: topic, qid: 'new', right: false, choice: 2 });
+      want(!!localStorage.getItem('cognirogue.study-recovery.v3'), '禁用数据库后没有写回退档');
+    `);
+    await boot(URL_ + '?study-smoke=reload');
+    await check(`
+      want(mem.pendingAnswerEvents().map(r => r.qid).join() === 'old,new', '迁移后事件顺序错误');
+      want(mem.rightCount(topic, 'old') === 1 && mem.wrongCount(topic, 'new') === 1, '迁移后掌握数据不全');
+      want(!localStorage.getItem('cognirogue.study-recovery.v3'), '成功迁移后未清理回退档');
+      mem.archiveAnswerRun('legacy-run', 'words');
+      mem.markAnswersUploaded([{ id: 'old-answer', archived: false }]);
+      want(mem.pendingAnswerEvents().some(r => r.id === 'old-answer' && r.archived), '过期确认删掉了归档中的事件');
+      const sent = mem.pendingAnswerEvents().find(r => r.qid === 'new');
+      mem.markAnswersUploaded([{ id: sent.id, archived: false }]);
+      mem.clearQuestionMemory('words', topic, 'old');
+      mem.recordAnswer({ stageTopic: topic, qid: 'new', right: true, choice: 3 });
+    `);
+    await boot(URL_ + '?study-smoke=reload');
+    await check(`
+      const events = mem.pendingAnswerEvents();
+      want(events.map(r => r.type).join() === 'answer,archive,reset,answer' && events[0].archived, '重载后事件缺失、未删或乱序');
+      want(mem.rightCount(topic, 'old') === 0, '重置后的旧记录复活');
+      const entry = mem.stageMemOf(topic);
+      want(entry.ok === 2 && entry.bad === 1 && entry.q.new.attempts.join() === '2,3', '重载后增量掌握数据不正确');
+      mem.resetStageMemory();
+    `);
+    await boot(URL_ + '?study-smoke=reload');
+    await check(`
+      want(mem.pendingAnswerEvents().length === 0 && mem.rightCount(topic, 'old') === 0, '清空后旧版档案再度迁移');
+    `);
+  } finally {
+    await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+    await check(`
+      for (const key of ['cognirogue.answers.pending.v2', 'cognirogue.stage-memory.v2', 'cognirogue.study-recovery.v3']) localStorage.removeItem(key);
+      mem.resetStageMemory();
+    `);
+  }
+}, async () => true);
 
 await boot();
 
@@ -2735,24 +2801,28 @@ await step('结束回合 → 上一轮没打出的牌飞进弃牌堆（同名牌
     G.draw = ['base:strike', 'base:guard', 'base:guard', 'base:guard', 'base:guard', 'base:guard'];
   })()`);
   if (!await waitHand()) throw new Error('手牌没有落位');
-  // 逐帧收集"正在飞的牌各去哪"。弃牌动画只有 0.3 秒，点完再读会正好错过。
-  await evalJs(`(() => {
-    window.__modes = [];
-    window.__stop = false;
+  // 观察同一条绘制轨迹：不能用恒等于「弃牌堆」的调试标签验证飞行方向。
+  const flight = await evalJs(`new Promise((resolve) => {
+    const { discard, draw } = cog.battleLayout().hud.controls;
+    const distance = (p, pile) => Math.hypot(p.x - pile.x - pile.w / 2, p.y - pile.y - pile.h / 2);
+    const deadline = performance.now() + 5000;
+    let first = null, last = null;
     const tick = () => {
-      for (const m of cog.fx().discardModes) if (!window.__modes.includes(m)) window.__modes.push(m);
-      if (!window.__stop) requestAnimationFrame(tick);
+      const [p] = cog.fx().discardCards;
+      if (p) { first ??= p; last = p; }
+      if ((!p && last) || performance.now() >= deadline) {
+        resolve(last && { start: distance(first, discard), end: distance(last, discard), draw: distance(last, draw) });
+      } else requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
     cog.endTurn();
-  })()`);
-  await nextFrames(8);
-  globalThis.__turnModes = await evalJs('(window.__stop = true, window.__modes)');
+  })`);
+  if (!flight || flight.end >= flight.start * 0.4 || flight.end >= flight.draw) {
+    throw new Error('结束回合后，牌没有向弃牌堆落下：' + JSON.stringify(flight));
+  }
 }, async () => {
-  const m = globalThis.__turnModes ?? [];
-  if (!m.includes('discard')) throw new Error('结束回合后一张牌都没飞进弃牌堆：' + m.join(','));
-  if (m.some((x) => x !== 'discard' && x !== 'junk')) {
-    throw new Error('有牌被画成不该有的方向：' + m.join(','));
+  if (!await S('cog.state.discard.includes("base:strike") && cog.state.draw.includes("base:strike")')) {
+    throw new Error('斩击的两个副本应分别留在弃牌堆和抽牌堆');
   }
   return true;
 });

@@ -14,7 +14,8 @@ import { drawEnemy as drawCreatureEnemy, drawHero as drawCreatureHero, enemyWeap
 import { BAL, POWER_BY_ID, mechAmt, mechNote } from '../core/model';
 import type { EffOut } from '../core/model';
 import { G, panelOf } from '../core/infra';
-import { planStrike } from '../core/combat/strike';
+import { planCardStrike, planStrike } from '../core/combat/strike';
+import { rulesOf } from '../core/cards/powers';
 import { BOOST_CAP } from '../core/combat/link';
 import { boostText } from '../core/cards/synergy';
 import { cardKind, defOf, isUpgraded } from '../core/cards';
@@ -94,14 +95,7 @@ export function syncBattle() {
   if (key !== lastEnemyKey) {
     lastEnemyKey = key;
     // 记录跨战斗复用；不清的话，新手牌会带着上一场的坐标出现。
-    prevHand = [];
-    prevFx = [];
-    handFx = [];
-    sweptCombo = stampCombo = null;
-    questionOrigin = null;
-    prevTurn = G.turn;
-    cardHandChange = false;
-    discardFx.length = 0;
+    resetHandFx();
   }
 }
 
@@ -533,11 +527,10 @@ interface DiscardFx extends CardPose {
   age: number;
 }
 
-/** 与 `prevFx` / `prevHand` 平行；每帧先用 `alignHand()` 把记录挪到新下标。 */
+/** 与上一份手牌快照平行；只有牌序/回合变化时才重排飞行记录。 */
 let handFx: DrawFx[] = [];
 const discardFx: DiscardFx[] = [];
 let prevHand: string[] = [];
-let prevFx: DrawFx[] = [];
 /** 上一帧的回合号：跨回合时整手牌换人，同 id 的副本也不能当「同一张」认。 */
 let prevTurn = G.turn;
 /** 同步出牌产生的手牌变化已在结算时选过音效，飞行只负责画面。 */
@@ -565,20 +558,23 @@ export function animateQuestion(age: number) {
 }
 let discardPulse = 0;
 
-function layoutHand(): Slot[] {
-  const queued = new Set(activeSlots());
-  const n = G.hand.length - queued.size;
+function layoutHand(size: number, queued: ReadonlyMap<number, number>): Slot[] {
+  const n = size - queued.size;
   // 已排队的槽位仍保留原索引，但不占据底部位置。
   const spread = n <= 1 ? 0 : Math.min(HAND.spread, HAND.span / (n - 1));
   const totalW = (n - 1) * spread;
   let rank = 0;
-  return G.hand.map((_, i) => {
+  return Array.from({ length: size }, (_, i) => {
     if (queued.has(i)) return { x: HAND.cx, y: HAND.cy, rot: 0, i };
     const x = HAND.cx - totalW / 2 + rank++ * spread;
     const off = (x - HAND.cx) / (HAND.span / 2);
     return { x, y: HAND.cy + off * off * 62, rot: off * 0.24, i };
   });
 }
+
+const queueOrders = (queue: readonly number[]) => new Map(queue.map((slot, i) => [slot, i]));
+const sameHand = (hand: readonly string[]) => hand.length === prevHand.length
+  && hand.every((id, i) => id === prevHand[i]);
 
 /**
  * 对齐上一帧与这一帧的同一张牌，返回 `keep[j] = 上一帧下标`（-1 = 新抽到）。
@@ -721,45 +717,35 @@ function drawQueueSlot() {
   }
 }
 
-function drawHand(dt: number) {
-  const slots = layoutHand();
-  const foeActing = FX.enemyBusy();
-  const asked = G.panel.k === 'question' ? G.panel.idx : -1;
-  const line = G.combo;
-  const playing = line?.phase === 'stamp' || line?.phase === 'effect';
-  if (playing && (stampCombo !== line || stampIndex !== line.at)) {
-    stampCombo = line;
-    stampIndex = line.at;
-    stampAge = 0;
-  } else if (playing) stampAge += dt;
-  if (questionOrigin?.panel !== G.panel) questionOrigin = null;
-  const inQuestion = questionCard();
+function syncHandFx(hand: string[], turn: number, line: Combo | null) {
   /**
    * 回合边界：上一回合的整手牌都要飞进弃牌堆，新手牌全部从抽牌堆飞进来。
    * 不能走 alignHand —— 它按 id 找最长公共子序列，新抽到的同名副本会被认成
    * 「这张牌没动过」，玩家看到的就是「有的牌没回弃牌堆」。
    */
-  const turnChanged = G.turn !== prevTurn;
+  const turnChanged = turn !== prevTurn;
   const withCard = cardHandChange && !turnChanged;
   cardHandChange = false;
 
   const sweep = line?.phase === 'discard' && line !== sweptCombo ? line : null;
-  const removed = sweep ? new Map(sweep.slots.map((slot, i) => [slot, i])) : undefined;
   sweptCombo = line?.phase === 'discard' ? line : null;
+  if (!turnChanged && !sweep && sameHand(hand)) return;
+
+  const removed = sweep ? queueOrders(sweep.slots) : undefined;
   const keep = turnChanged
-    ? new Array<number>(G.hand.length).fill(-1)
-    : alignHand(prevHand, G.hand, removed);
+    ? new Array<number>(hand.length).fill(-1)
+    : alignHand(prevHand, hand, removed);
   const kept = new Set(keep.filter((i) => i >= 0));
-  const nextFx: DrawFx[] = new Array(G.hand.length);
-  keep.forEach((pi, j) => { if (pi >= 0) nextFx[j] = prevFx[pi]; });
+  const nextFx: DrawFx[] = new Array(hand.length);
+  keep.forEach((pi, j) => { if (pi >= 0) nextFx[j] = handFx[pi]; });
 
   // 离手的牌从最后画到的位置起飞；弃牌堆是唯一去处，杂念也一样飞过去。
   let laneOut = 0;
-  const clearingHand = turnChanged || G.hand.length === 0;
+  const clearingHand = turnChanged || hand.length === 0;
   const leavingSlots = sweep?.slots ?? prevHand.map((_, i) => i);
   for (const pi of leavingSlots) {
     if (kept.has(pi)) continue;
-    const fx = prevFx[pi];
+    const fx = handFx[pi];
     const id = prevHand[pi];
     if (!fx || !id) continue;
     const order = removed?.get(pi);
@@ -787,7 +773,7 @@ function drawHand(dt: number) {
   }
 
   let lane = 0;
-  for (let j = 0; j < G.hand.length; j++) {
+  for (let j = 0; j < hand.length; j++) {
     if (nextFx[j]) continue;
     nextFx[j] = {
       age: -lane * DRAW_GAP,
@@ -798,15 +784,24 @@ function drawHand(dt: number) {
     lane += 1;
   }
   handFx = nextFx;
+  prevHand = hand.slice();
+  prevTurn = turn;
+}
+
+interface HandCard { idx: number; id: string; fx: DrawFx; out: EffOut }
+interface FanCard extends HandCard { last: CardPose; flying: boolean; alpha: number }
+interface QueuedCard extends HandCard { order: number; moving: boolean; applied: boolean }
+
+function advanceHandCards(dt: number, orders: ReadonlyMap<number, number>, gap: number, replay: Combo | null) {
+  const slots = layoutHand(G.hand.length, orders);
+  const hidden = G.panel.k === 'question' && questionCard() ? G.panel.idx : -1;
   // 就算敌人这回合没出手，也先让弃牌碰到牌堆，再让抽牌飞出并发声。
-  const holdDraw = foeActing || discardFx.some((f) => f.cue);
-  const queue = activeSlots();
-  const orders = new Map(queue.map((slot, i) => [slot, i]));
-  const gap = queueGap(queue.length);
-  const canPick = G.panel.k === 'none' && !G.busy && !G.combo && !G.pending && G.stamina > 0;
-  const staged: { idx: number; order: number; id: string; fx: DrawFx; moving: boolean; out: EffOut }[] = [];
-  const fan: { idx: number; id: string; fx: DrawFx; last: CardPose; flying: boolean; out: EffOut; alpha: number }[] = [];
-  if (canPick && !queue.length && G.hand.some(canAsk)) drawQueueSlot();
+  const holdDraw = FX.enemyBusy() || discardFx.some((f) => f.cue);
+  const staged: QueuedCard[] = [];
+  const fan: FanCard[] = [];
+  const handValues = new Map<string, EffOut>();
+  const queueValues = new Map<string, EffOut>();
+  let rules: ReturnType<typeof rulesOf> | undefined;
 
   for (const s of slots) {
     const id = G.hand[s.i];
@@ -822,52 +817,63 @@ function drawHand(dt: number) {
     }
     // 等实际结算才替换基础卡面，之后不能用已消费掉蓄势的战场状态重算。
     const order = orders.get(s.i) ?? -1;
-    const applied = playing && order >= 0 ? line.cards[order].applied : undefined;
-    const out = applied ?? planStrike(id, order < 0 ? {} : { noBoost: true });
+    const applied = order >= 0 ? replay?.cards[order].applied : undefined;
+    const values = order < 0 ? handValues : queueValues;
+    let out = applied ?? values.get(id);
+    if (!out) {
+      // 预览仅在同一帧、同一模式内复用；实际结算快照不进入预览缓存。
+      out = planCardStrike(id, { noBoost: order >= 0 }, G, rules ??= rulesOf()).out;
+      values.set(id, out);
+    }
     fx.out = out;
 
-    const flying = fx.age < DRAW_DUR;
-    let px: number;
-    let py: number;
-    let rot = s.rot;
-    let scale = 1;
-    let alpha = 1;
-
-    if (flying) {
-      const p = clamp01(Math.max(0, fx.age) / DRAW_DUR);
-      const e = easeOut(p);
-      // 抛物线才有抽牌的重量；弧高错开，连抽不会叠成一条线。
-      const cx = (DRAW_FROM.x + s.x) / 2;
-      const cy = Math.min(DRAW_FROM.y, s.y) - (92 + (s.i % 3) * 24);
-      const iu = 1 - e;
-      px = iu * iu * DRAW_FROM.x + 2 * iu * e * cx + e * e * s.x;
-      py = iu * iu * DRAW_FROM.y + 2 * iu * e * cy + e * e * s.y;
-      rot = -0.42 + (s.rot + 0.42) * e;
-      scale = 0.6 + 0.4 * e + 0.05 * Math.sin(p * Math.PI);
-      alpha = 0.3 + 0.7 * Math.min(1, p * 2.6);
-    } else {
-      const k = reduceMotion() ? 1 : 1 - Math.exp(-dt * 18);
-      px = fx.px + (s.x - fx.px) * k;
-      py = fx.py + (s.y - fx.py) * k;
-      // 收敛到实际落点，避免静止后窄牌边的热区仍在亚像素漂移。
-      if (Math.abs(px - s.x) <= 1) px = s.x;
-      if (Math.abs(py - s.y) <= 1) py = s.y;
-    }
-    // 存归位位置而不是含悬停抬升的位置，否则一直悬停会把基准点越推越高。
-    fx.px = px;
-    fx.py = py;
+    const { pose, flying, alpha } = advanceDrawPose(fx, s, dt);
     const offHand = !!fx.queueMove || order >= 0;
-    const target = order >= 0 ? queuePose(order, queue.length, gap) : null;
+    const target = order >= 0 ? queuePose(order, orders.size, gap) : null;
     const last = fx.shown;
-    fx.shown = moveViaQueue(fx, target, { x: px, y: py, scale, rot }, dt);
-    if (s.i === asked && inQuestion) continue;
-    if (offHand) {
-      staged.push({ idx: s.i, order, id, fx, moving: isQueueMoving(fx), out });
-      continue;
-    }
-    fan.push({ idx: s.i, id, fx, last, flying, out, alpha });
+    fx.shown = moveViaQueue(fx, target, pose, dt);
+    if (s.i === hidden) continue;
+    if (offHand) staged.push({ idx: s.i, order, id, fx, moving: isQueueMoving(fx), out, applied: !!applied });
+    else fan.push({ idx: s.i, id, fx, last, flying, out, alpha });
   }
+  return { fan, staged };
+}
 
+function advanceDrawPose(fx: DrawFx, s: Slot, dt: number) {
+  const flying = fx.age < DRAW_DUR;
+  let px: number;
+  let py: number;
+  let rot = s.rot;
+  let scale = 1;
+  let alpha = 1;
+
+  if (flying) {
+    const p = clamp01(Math.max(0, fx.age) / DRAW_DUR);
+    const e = easeOut(p);
+    // 抛物线才有抽牌的重量；弧高错开，连抽不会叠成一条线。
+    const cx = (DRAW_FROM.x + s.x) / 2;
+    const cy = Math.min(DRAW_FROM.y, s.y) - (92 + (s.i % 3) * 24);
+    const iu = 1 - e;
+    px = iu * iu * DRAW_FROM.x + 2 * iu * e * cx + e * e * s.x;
+    py = iu * iu * DRAW_FROM.y + 2 * iu * e * cy + e * e * s.y;
+    rot = -0.42 + (s.rot + 0.42) * e;
+    scale = 0.6 + 0.4 * e + 0.05 * Math.sin(p * Math.PI);
+    alpha = 0.3 + 0.7 * Math.min(1, p * 2.6);
+  } else {
+    const k = reduceMotion() ? 1 : 1 - Math.exp(-dt * 18);
+    px = fx.px + (s.x - fx.px) * k;
+    py = fx.py + (s.y - fx.py) * k;
+    // 收敛到实际落点，避免静止后窄牌边的热区仍在亚像素漂移。
+    if (Math.abs(px - s.x) <= 1) px = s.x;
+    if (Math.abs(py - s.y) <= 1) py = s.y;
+  }
+  // 存归位位置而不是含悬停抬升的位置，否则一直悬停会把基准点越推越高。
+  fx.px = px;
+  fx.py = py;
+  return { pose: { x: px, y: py, scale, rot }, flying, alpha };
+}
+
+function drawFanCards(fan: FanCard[], canPick: boolean) {
   // 先按扇面覆盖顺序找露出的那张；移到抬起的牌上方仍可读整张牌。
   const topFirst = canPick ? fan.slice().reverse() : [];
   const lifted = topFirst.find(({ fx, flying }) => !flying && hoverCard(fx.shown))
@@ -883,7 +889,9 @@ function drawHand(dt: number) {
     drawBattleCard(pose, lifted.id, lifted.out, true, lifted.alpha);
     bindHandCard(pose, lifted.id, lifted.idx, lifted.fx, false);
   }
+}
 
+function drawQueuedCards(staged: QueuedCard[], canPick: boolean, replay: Combo | null, count: number, gap: number) {
   // 自左向右覆盖；撤回的牌在叠牌下方飞，已落位的牌才接收点击。
   staged.sort((a, b) => a.order - b.order);
   const pointed = canPick ? [...staged].reverse().find(({ order, fx, moving }) => {
@@ -891,14 +899,13 @@ function drawHand(dt: number) {
     return hoverCard(fx.shown);
   }) : undefined;
   for (const s of staged) {
-    const result = playing && s.order >= 0 && s.order <= line.at ? line.cards[s.order].result : undefined;
-    const current = result !== undefined && s.order === line?.at;
-    const p = current && !reduceMotion() && line.phase === 'stamp' ? clamp01(stampAge * 1000 / COMBO_STAMP_MS) : 1;
+    const result = replay && s.order >= 0 && s.order <= replay.at ? replay.cards[s.order].result : undefined;
+    const current = result !== undefined && s.order === replay?.at;
+    const p = current && !reduceMotion() && replay?.phase === 'stamp' ? clamp01(stampAge * 1000 / COMBO_STAMP_MS) : 1;
     const shake = result === 'wrong' && current ? Math.sin(p * Math.PI * 6) * (1 - p) * 8 : 0;
     const pose = shake ? { ...s.fx.shown, x: s.fx.shown.x + shake, rot: s.fx.shown.rot + shake * 0.005 } : s.fx.shown;
-    const exposed = s.order >= 0 && s.order < queue.length - 1 ? gap : undefined;
-    const applied = playing && s.order >= 0 ? line.cards[s.order].applied : undefined;
-    drawBattleCard(pose, s.id, s.out, s === pointed || current, 1, !!applied);
+    const exposed = s.order >= 0 && s.order < count - 1 ? gap : undefined;
+    drawBattleCard(pose, s.id, s.out, s === pointed || current, 1, s.applied);
     if (result === 'right' || result === 'wrong') {
       const { x, y, w, h } = boundsOf(pose);
       drawCardStamp(x, y, w, h, result, p, exposed ?? w);
@@ -916,12 +923,27 @@ function drawHand(dt: number) {
     };
   }
 
-  // 存画出去的坐标（含悬停抬升），牌离手时才不向下跳。
-  prevHand = G.hand.slice();
-  prevFx = handFx.slice();
-  prevTurn = G.turn;
 }
 
+function drawHand(dt: number) {
+  const line = G.combo;
+  const replay = line?.phase === 'stamp' || line?.phase === 'effect' ? line : null;
+  if (replay && (stampCombo !== replay || stampIndex !== replay.at)) {
+    stampCombo = replay;
+    stampIndex = replay.at;
+    stampAge = 0;
+  } else if (replay) stampAge += dt;
+  if (questionOrigin?.panel !== G.panel) questionOrigin = null;
+
+  syncHandFx(G.hand, G.turn, line);
+  const queue = activeSlots();
+  const gap = queueGap(queue.length);
+  const { fan, staged } = advanceHandCards(dt, queueOrders(queue), gap, replay);
+  const canPick = G.panel.k === 'none' && !G.busy && !line && !G.pending && G.stamina > 0;
+  if (canPick && !queue.length && G.hand.some(canAsk)) drawQueueSlot();
+  drawFanCards(fan, canPick);
+  drawQueuedCards(staged, canPick, replay, queue.length, gap);
+}
 
 const isQueueMoving = (fx: DrawFx) => !reduceMotion() && !!fx.queueMove && fx.queueMove.age < QUEUE_TRAVEL;
 
@@ -939,7 +961,7 @@ function drawHandFace(scale: number, card: CardDef, out: EffOut, up: boolean, hi
   g.save();
   g.scale(scale, scale);
   drawCard(-HAND.w / 2, -HAND.h / 2, HAND.w, HAND.h, card, out, {
-    up, hovered: highlighted, applied,
+    up, highlighted, applied,
   });
   g.restore();
 }
@@ -1001,21 +1023,29 @@ function drawDiscards(dt: number) {
   for (const f of discardFx) drawDiscardCard(f);
 }
 
-function drawDiscardCard(f: DiscardFx) {
-  const p = clamp01(f.age / DISCARD_DUR);
-  const e = p * p;
+function discardPosition(f: DiscardFx, e: number) {
   const cx = (f.x + DISCARD_TO.x) / 2;
   const cy = Math.min(f.y, DISCARD_TO.y) + 46;
   const iu = 1 - e;
-  const px = iu * iu * f.x + 2 * iu * e * cx + e * e * DISCARD_TO.x;
-  const py = iu * iu * f.y + 2 * iu * e * cy + e * e * DISCARD_TO.y;
+  return {
+    x: iu * iu * f.x + 2 * iu * e * cx + e * e * DISCARD_TO.x,
+    y: iu * iu * f.y + 2 * iu * e * cy + e * e * DISCARD_TO.y,
+  };
+}
+
+const discardProgress = (f: DiscardFx) => clamp01(f.age / DISCARD_DUR);
+
+function drawDiscardCard(f: DiscardFx) {
+  const p = discardProgress(f);
+  const e = p * p;
+  const { x, y } = discardPosition(f, e);
   const scale = f.scale + (0.38 - f.scale) * e;
   const alpha = 1 - Math.max(0, (p - 0.74) / 0.26) * 0.9;
   const w = HAND.w * scale;
   const h = HAND.h * scale;
   g.save();
   g.globalAlpha *= alpha;
-  g.translate(px, py);
+  g.translate(x, y);
   g.rotate(f.rot - 0.5 * e);
   const exposed = (f.stampExposure ?? HAND.w * f.scale) * scale / f.scale;
   drawHandFace(scale, f.card, f.out, f.up, false, f.applied);
@@ -1025,14 +1055,12 @@ function drawDiscardCard(f: DiscardFx) {
   g.restore();
 }
 
-/** 调试/冒烟用：在飞的牌数量；飞不完的单元会在屏幕上永远留一张牌。 */
+/** 调试/冒烟用：在飞的牌数量和弃牌动画的实际轨迹。 */
 export function fxCount() {
-  const active = discardFx;
   return {
     hand: handFx.length,
-    discard: active.length,
-    /** 调试/冒烟用：每张飞出去的牌去了哪；离手的牌一律进弃牌堆。 */
-    discardModes: active.map(() => 'discard'),
+    discard: discardFx.length,
+    discardCards: discardFx.map((f) => discardPosition(f, discardProgress(f) ** 2)),
   };
 }
 
@@ -1041,9 +1069,9 @@ export function fxCount() {
  * 慢机器会点到半空中的牌。
  */
 export function handSettled() {
-  const slots = layoutHand();
+  const slots = layoutHand(G.hand.length, queueOrders(activeSlots()));
   // 调试工具会原位换牌；旧牌的坐标即使已经对齐，也不能当作新牌的热区。
-  if (slots.length !== handFx.length || G.hand.some((id, i) => id !== prevHand[i])) return false;
+  if (G.turn !== prevTurn || slots.length !== handFx.length || !sameHand(G.hand)) return false;
   for (const s of slots) {
     const fx = handFx[s.i];
     if (!fx || fx.age < DRAW_DUR) return false;
@@ -1073,10 +1101,8 @@ export function battleLayout() {
   };
 }
 
-export function resetBattleView() {
-  lastEnemyKey = '';
+function resetHandFx() {
   prevHand = [];
-  prevFx = [];
   handFx = [];
   prevTurn = G.turn;
   // 换场时清掉被点走的那格；下标和 id 都是旧的。
@@ -1084,6 +1110,11 @@ export function resetBattleView() {
   sweptCombo = stampCombo = null;
   questionOrigin = null;
   discardFx.length = 0;
+}
+
+export function resetBattleView() {
+  lastEnemyKey = '';
+  resetHandFx();
   discardPulse = 0;
   FX.clearFx();
 }

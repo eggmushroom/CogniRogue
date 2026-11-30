@@ -252,7 +252,7 @@ function drawReward(age: number) {
     g.save();
     g.globalAlpha = 0.66 + 0.34 * settle;
     drawCard(px, cy + lift - 10 * (1 - settle), cw, ch, face, planStrike(id, { noBoost: true }), {
-      glow: hv, up: p.ledger,
+      highlighted: hv, up: p.ledger,
     });
     g.restore();
     onClick(px, cy, cw, ch, () => {
@@ -351,7 +351,7 @@ function drawCardGet() {
     const cy = y + top;
     const hv = hover(cx, cy, cw, chh);
     drawCard(cx, cy, cw, chh, defOf(id), planStrike(id, { noBoost: true }), {
-      up: isUpgraded(id), glow: hv,
+      up: isUpgraded(id), highlighted: hv,
     });
     onClick(cx, cy, cw, chh, () => ackCardGet(), `cardget:${i}`);
   });
@@ -478,7 +478,7 @@ function drawCardPick(mode: 'up' | 'rm') {
     const hv = hover(px, py, cw, ch);
     // 列表里一律画原样：这里是"还没精炼的牌"，画强化后的样子会先把答案说掉。
     drawCard(px, py, cw, ch, o.d, planStrike(o.id, { noBoost: true }), {
-      glow: hv,
+      highlighted: hv,
     });
     // 热区只登记当前露在列表里的那一段；按整卡登记会点到被裁掉的牌。
     const top = Math.max(py, area.y0);
@@ -528,7 +528,7 @@ function drawUpPreview(i: number) {
 
   drawCard(lx, cy, cw, chh, before, planStrike(id, { noBoost: true }));
   drawCard(rx, cy, cw, chh, after, planStrike(upgradedId(id), { noBoost: true }),
-    { up: true, glow: true });
+    { up: true, highlighted: true });
 
   // 中间的箭头：两列之间的空隙就是它。
   text('→', x + w / 2, cy + chh / 2, { size: 40, align: 'center', color: C.gold, weight: 700 });

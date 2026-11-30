@@ -3,6 +3,7 @@ import { ART } from './assets';
 import { C, PRESS, withAlpha } from './theme';
 
 let print: HTMLCanvasElement | undefined;
+const composedPrints = new Map<number, HTMLCanvasElement>();
 
 function archivePrint() {
   if (print) return print;
@@ -37,28 +38,47 @@ function archivePrint() {
   return (print = surface);
 }
 
-export function drawBackdrop(dim = 0.5) {
-  const surface = archivePrint();
-  if (surface) g.drawImage(surface, 0, 0, VW, VH);
+function composeBackdrop(ctx: CanvasRenderingContext2D, surface: HTMLCanvasElement | undefined, dim: number) {
+  if (surface) ctx.drawImage(surface, 0, 0, VW, VH);
   else {
-    g.fillStyle = C.void;
-    g.fillRect(0, 0, VW, VH);
+    ctx.fillStyle = C.void;
+    ctx.fillRect(0, 0, VW, VH);
   }
 
   // 压暗：中部只吃 dim 的七成，让砖缝和柱子能被看见；底部压重，手牌才压得住。
-  const lg = g.createLinearGradient(0, 0, 0, VH);
+  const lg = ctx.createLinearGradient(0, 0, 0, VH);
   lg.addColorStop(0, withAlpha(C.void, Math.min(0.92, dim + 0.06)));
   lg.addColorStop(0.42, withAlpha(C.void, dim * 0.76));
   lg.addColorStop(1, withAlpha(C.void, Math.min(0.94, dim + 0.26)));
-  g.fillStyle = lg;
-  g.fillRect(0, 0, VW, VH);
+  ctx.fillStyle = lg;
+  ctx.fillRect(0, 0, VW, VH);
 
   // 暗角：只收边，不把中央一起吃掉
-  const rg = g.createRadialGradient(VW / 2, VH * 0.44, VH * 0.34, VW / 2, VH * 0.44, VW * 0.8);
+  const rg = ctx.createRadialGradient(VW / 2, VH * 0.44, VH * 0.34, VW / 2, VH * 0.44, VW * 0.8);
   rg.addColorStop(0, 'rgba(0,0,0,0)');
   rg.addColorStop(1, 'rgba(0,0,0,.6)');
-  g.fillStyle = rg;
-  g.fillRect(0, 0, VW, VH);
+  ctx.fillStyle = rg;
+  ctx.fillRect(0, 0, VW, VH);
+}
+
+/** 书架、压暗和暗角是静态的；每帧只合成一次，浮尘仍单独动画。 */
+export function drawBackdrop(dim: number) {
+  let composed = composedPrints.get(dim);
+  if (!composed) {
+    const surface = archivePrint();
+    if (surface) {
+      const canvas = document.createElement('canvas');
+      canvas.width = VW;
+      canvas.height = VH;
+      const ctx = canvas.getContext('2d', { alpha: false });
+      if (ctx) {
+        composeBackdrop(ctx, surface, dim);
+        composedPrints.set(dim, composed = canvas);
+      }
+    }
+    if (!composed) { composeBackdrop(g, surface, dim); return; }
+  }
+  g.drawImage(composed, 0, 0, VW, VH);
 }
 
 /**

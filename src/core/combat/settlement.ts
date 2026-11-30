@@ -230,7 +230,7 @@ export function addNote(s: Settlement, msg: string) {
   s.notes.push(msg);
 }
 
-export interface SettleOpts {
+interface SettleOpts {
   /** 抽牌等即时预算已确定，在第一段命中前公开本次牌面。 */
   onCommit?: () => void;
   /** 全部段与尾部资源都落地之后才调用（解锁输入、推进胜负）。 */

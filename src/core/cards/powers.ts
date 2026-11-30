@@ -38,7 +38,7 @@ export interface Rules {
 }
 
 /** 回合开始时的上一手牌数；默认读当前手牌，那个时机不准。 */
-export interface RulesCtx {
+interface RulesCtx {
   handLeft?: number;
   hard?: boolean;
 }
@@ -175,7 +175,7 @@ export function clearRunOnce() {
  * `cards` 是「这一下往牌组里塞了哪些牌」—— 表现层要把它们的牌面摆出来，
  * 只报一句名字玩家仍然不知道那张牌打出来是几点。`note` 是给人看的一句话。
  */
-export interface InstantOut {
+interface InstantOut {
   note: string;
   cards?: CardId[];
 }

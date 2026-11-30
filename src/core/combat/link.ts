@@ -21,7 +21,7 @@ export const EMPTY_LINK: LinkState = {
 };
 export const BOOST_CAP = { mul: 16, hits: 5 } as const;
 
-export function resourceValue(source: CardResource, id: CardId, state: LinkState) {
+function resourceValue(source: CardResource, id: CardId, state: LinkState) {
   switch (source) {
     case 'block': return state.block;
     case 'drawn': return state.drawnThisTurn;

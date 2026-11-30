@@ -11,7 +11,7 @@ import { C } from './gfx/theme';
 import { G, onFx } from './core/infra';
 import type { Foe, Panel } from './core/model';
 import { after } from './core/infra/schedule';
-import { finishAnswerUpload, initBank, refreshDocuments, refreshRemoteBanks, sendAnswers, setServiceBase, takeAnswerUpload } from './core/library';
+import { finishAnswerUpload, initBank, initStudyMemory, refreshDocuments, refreshRemoteBanks, sendAnswers, setServiceBase, takeAnswerUpload } from './core/library';
 import { answer, endTurn, setSettleHandler } from './core/combat';
 import { ackCardGet, ackPower, settlePending } from './core/journey';
 import {
@@ -328,6 +328,7 @@ async function boot() {
   // 页面由开发 / 发布服务提供时同源调 /api；双击文件时不访问本机服务。
   setServiceBase(standalone ? 'file://' : '');
 
+  await initStudyMemory();
   // 卡面在 cards/catalog.ts 里，启动时只把英语内置题库灌进 BANK。
   initBank(SHIPPED_PACK.id, SHIPPED_PACK.md);
   if (!standalone) void refreshRemoteBanks();

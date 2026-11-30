@@ -32,11 +32,6 @@ export function isRetired(q: Question): boolean {
   return rightCount(q.topic, q.qid) >= BAL.retireAt;
 }
 
-/** 一个主题里还没退役的题。 */
-export function liveQuestionsOf(topic: string): Question[] {
-  return allQuestions().filter((q) => q.topic === topic && !isRetired(q));
-}
-
 /**
  * 题库有多少题、其中多少道已经答对满 `BAL.retireAt` 次、
  * 累计答过多少次、对了多少次。
