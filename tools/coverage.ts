@@ -8,8 +8,7 @@
  * 三份库存**从源码推出来**，不是手抄的名单：
  *
  *   1. 增益：`POWERS` 表里的每一条（`.powers` / `.scope` 都从运行时读）；
- *   2. 效果：`EFFS` 的每个 key（六种形状）；
- *   3. 签名改动：卡表里真正被用到的 `mods` 字段。
+ *   2. 卡表实际使用的机制字段及资源来源。美术样式不算战斗机制。
  *
  * 证据的取法有一个硬约定：**卡面文案断言不算证据**。`10e2` 那一段逐条比对
  * 「哪个数字该出现在哪句话里」，它证明文案抄得对，不证明那件事会发生 ——
@@ -21,13 +20,12 @@
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { EFFS, POWERS, PACK, BASICS } from '../src/core';
+import { POWERS, PACK, BASICS } from '../src/core';
 
 // 打包后 `import.meta.dirname` 指向 `.cache/`，所以按 npm 脚本的运行目录取根。
 const here = join(process.cwd(), 'tools');
 const read = (rel: string) => readFileSync(join(here, rel), 'utf8');
 const stage = read('stagecheck.ts').split('\n');
-const cards = read('cards.ts');
 const smoke = read('smoke.mjs');
 
 /** 卡面文案断言区：这一整段不算「行为证据」。 */
@@ -80,9 +78,8 @@ interface Row {
 const rows: Row[] = [];
 let fails = 0;
 
-function audit(kind: string, id: string, name: string, pool: [string, string][], quoted = true) {
-  // 签名改动在代码里写作 `mods?.times`，不是字符串字面量，所以取证据的方式不一样。
-  const pattern = quoted ? `['"\`]${id}['"\`]` : `mods\\??\\.${id}\\b`;
+function audit(kind: string, id: string, name: string, pool: [string, string][]) {
+  const pattern = `['"\`]${id}['"\`]`;
   for (const [where, text] of pool) {
     const at = text.search(new RegExp(pattern));
     if (at >= 0) {
@@ -97,22 +94,27 @@ function audit(kind: string, id: string, name: string, pool: [string, string][],
 for (const p of POWERS) {
   audit('增益', p.id, p.name, [['stage', behaviour], ['smoke', smoke]]);
 }
-for (const key of Object.keys(EFFS)) {
-  audit('效果', key, EFFS[key as keyof typeof EFFS].name, [['stage', behaviour], ['cards', cards]]);
-}
-const modsKeys = new Set<string>();
+const mechanicKeys = new Set<string>();
 for (const c of [...PACK.cards, ...BASICS]) {
-  for (const k of Object.keys(c.mods ?? {})) modsKeys.add(k);
+  const e = c.effects;
+  for (const k of Object.keys(e)) if (k !== 'attack' && k !== 'prepare') mechanicKeys.add(k);
+  for (const k of Object.keys(e.attack ?? {})) mechanicKeys.add(`attack.${k}`);
+  for (const k of Object.keys(e.prepare ?? {})) mechanicKeys.add(`prepare.${k}`);
+  for (const a of [e.attack?.damage, e.block]) if (typeof a === 'object') mechanicKeys.add(`source.${a.from}`);
 }
-for (const k of [...modsKeys].sort()) {
-  audit('签名改动', k, k, [['stage', behaviour], ['cards', cards]], false);
+const marked = new Set(behaviour.split('\n')
+  .flatMap((l) => l.trim().startsWith('// 机制覆盖：') ? l.trim().slice('// 机制覆盖：'.length).split(',').map((k) => k.trim()) : []));
+for (const id of [...mechanicKeys].sort()) {
+  const ok = marked.has(id);
+  rows.push({ kind: '牌效', id, name: id, where: ok ? 'stage' : '—', sample: '', ok });
+  if (!ok) fails += 1;
 }
 
 console.log('\n机制覆盖清点');
-console.log(`  库存：增益 ${POWERS.length} / 效果 ${Object.keys(EFFS).length} / 签名改动 ${modsKeys.size}`
+console.log(`  库存：增益 ${POWERS.length} / 牌效 ${mechanicKeys.size}`
   + `　（卡面文案区不算证据：${copyTo - copyFrom} 行被排除）\n`);
 
-for (const kind of ['增益', '效果', '签名改动']) {
+for (const kind of ['增益', '牌效']) {
   const mine = rows.filter((r) => r.kind === kind);
   const bad = mine.filter((r) => !r.ok);
   console.log(`── ${kind}：${mine.length - bad.length}/${mine.length} 有断言`

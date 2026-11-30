@@ -93,10 +93,17 @@ const RULES = [
   },
   {
     id: 'state/single-writer',
-    why: '玩家资源只有 infra/write.ts 一个写入口，血量/格挡/行动力的上下限与日志才不会各写一遍',
+    why: '玩家资源只有 infra/write.ts 一个写入口，血量/格挡的上下限与日志才不会各写一遍',
     applies: (rel) => core(rel) && ts(rel),
     owners: ['src/core/infra/write.ts'],
-    ban: /\bG\.(?:hp|block|ap|maxHp|apMax)\s*(?:[+\-*/]?=|\+\+|--)(?!=)/g,
+    ban: /\bG\.(?:hp|block|maxHp)\s*(?:[+\-*/]?=|\+\+|--)(?!=)/g,
+  },
+  {
+    id: 'state/stamina-writer',
+    why: '体力只在回合或战斗初始化时重置，并由唯一的扣减函数处理答错',
+    applies: (rel) => core(rel) && ts(rel),
+    owners: ['src/core/infra/state.ts', 'src/core/infra/write.ts'],
+    ban: /\bG\.stamina\s*(?:[+\-*/]?=|\+\+|--)(?!=)/g,
   },
   {
     id: 'numeric/single-entry',
@@ -114,10 +121,10 @@ const RULES = [
   },
   {
     id: 'settlement/single-plan',
-    why: '出牌与答题只构造 Settlement；可见状态（hp/block/ap/抽牌）与事件只能由 combat/settlement.ts 的执行器写，否则一手牌又会分成两个时相、两份读数',
+    why: '出牌与答题只构造 Settlement；可见状态（hp/block/抽牌）与事件只能由 combat/settlement.ts 的执行器写，否则一手牌又会分成两个时相、两份读数',
     applies: (rel) => /^src\/core\/combat\/(?:play|answer|foe)\.ts$/.test(rel),
     owners: [],
-    ban: /\b(?:emit|drawCards|grantBlock|healHp|loseHp|spendAp|gainAp|applyHit)\s*\(/g,
+    ban: /\b(?:emit|drawCards|grantBlock|healHp|loseHp|applyHit)\s*\(/g,
   },
   {
     id: 'event/single-emitter',

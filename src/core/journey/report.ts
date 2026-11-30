@@ -35,9 +35,9 @@ export function endRun(win: boolean) {
   const weak = rows.reduce<ReportRow | null>((w, r) => (r.bad > (w?.bad ?? 0) ? r : w), null);
   let verdict: string;
   if (!asks) {
-    verdict = '这一局一道题都没答。点开知识卡才会出题；基础牌不出题，也不退行动力。';
+    verdict = '这一局一道题都没答。选牌并提交连招后，每张牌对应一道题。';
   } else if (acc >= 80) {
-    verdict = `你答对了 ${acc}%。知识卡每次答对才结算。`;
+    verdict = `你答对了 ${acc}%。答对的牌才会生效。`;
   } else if (acc >= 60) {
     verdict = `你答对了 ${acc}%。`
       + (weak ? `错得最多的是「${weak.t}」，下一局先把它连着答两轮。` : '');

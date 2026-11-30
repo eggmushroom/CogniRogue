@@ -1,10 +1,9 @@
 /**
- * cards 工具包：卡面、答题要求、费用、身份、能力都在这里。
+ * cards 工具包：卡面、题量、身份、能力都在这里。
  */
 export * from './ask';
 export * from './basics';
 export * from './catalog';
-export * from './cost';
 export * from './kinds';
 export * from './pack';
 export * from './powers';

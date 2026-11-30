@@ -212,15 +212,8 @@ async function waitHand(ms = 15000) {
 }
 
 /**
- * 确保手牌里至少有一张知识卡，返回它的下标。
- *
- * 起手 10 张里只有 2 张随机知识卡，其余 8 张是基础牌 —— 抽 5 张时完全可能
- * 一张知识卡都没摸到。下面这些用例测的是"答题 / 答错"的规则，不是抽牌运气，
- * 所以缺牌时直接塞一张 1 费知识卡进手牌（替换第 0 张，手牌数不变）。
- */
-/**
  * 确保手牌里有一张**需要答题**的知识卡，返回它的下标。
- * 起手 10 张里只有 2 张随机知识卡，抽 5 张可能一张都没有。
+ * 后续回合不保证抽到知识卡；这些用例不测抽牌，找不到就替换第 0 张。
  */
 async function ensureKnowledge() {
   await ensureQuestions();
@@ -234,7 +227,7 @@ async function ensureKnowledge() {
   })()`);
   if (idx >= 0) return idx;
   await evalJs(`(() => {
-    const id = cog.pack.cards.find((c) => c.kind === 'knowledge' && c.cost === 1).id;
+    const id = cog.pack.cards.find((c) => c.kind === 'knowledge').id;
     cog.state.hand[0] = id;
   })()`);
   return 0;
@@ -263,15 +256,15 @@ async function ensureQuestions(n = 12) {
  * 不能拿"第 nth 个 card 热区"当下标（还在飞的牌不注册热区），
  * 也不能点矩形中心（牌多时相邻牌会盖住）。先按 idx 找矩形，再在内部找一个 probe 确认属于自己的点。
  */
-async function clickCard(idx) {
+async function selectCard(idx) {
   if (!await waitReady()) throw new Error('战斗指令还没法落地（输入锁 / 忙碌 / 面板挡着）');
   if (!await waitHand()) throw new Error('手牌没有停稳');
 
   /**
    * 在当前帧的热区里找一个 probe 确认属于 idx 的点，同时返回逻辑坐标和屏幕坐标。
    *
-   * 每轮都重新读 `hots()`：悬停会把牌抬高 44px，热区跟着变，上一轮算出的点
-   * 可能已经落进邻居的矩形。用当前帧的矩形重新挑点，下一次移动才会落在正确的地方。
+   * 每轮重新读 `hots()`：扇形牌悬停时会抬高，上一轮的位置可能已被邻牌覆盖。
+   * 坐标也要避开倾斜边缘，不能恰好用浏览器缩放后可能被舍入到边外的点。
    */
   const findPoint = () => evalJs(`(() => {
     const h = window.cog.hots().find((h) => h.label === 'card' && h.idx === ${idx});
@@ -280,8 +273,10 @@ async function clickCard(idx) {
       for (let k = 0; k <= 24; k++) {
         const x = h.x + 4 + (h.w - 8) * (k / 24);
         const y = h.y + h.h * fy;
-        const t = window.cog.probe(x, y);
-        if (t && t.label === 'card' && t.idx === ${idx}) {
+        if ([[0, 0], [-2, 0], [2, 0], [0, -2], [0, 2]].every(([dx, dy]) => {
+          const t = window.cog.probe(x + dx, y + dy);
+          return t?.label === 'card' && t.idx === ${idx};
+        })) {
           const s = window.cog.toScreen(x, y);
           return { x: s.x, y: s.y, lx: x, ly: y };
         }
@@ -294,7 +289,12 @@ async function clickCard(idx) {
   // 先把指针移过去，等悬停抬起后再 probe 一次。通常一轮就稳；不稳就按当前热区
   // 重新挑点再移，最多三轮 —— 悬停是幂等的，第二轮之后位置不会再变。
   for (let attempt = 0; attempt < 3; attempt++) {
+    const deadline = Date.now() + 3000;
     p = await findPoint();
+    while (!p && Date.now() < deadline) {
+      await nextFrames();
+      p = await findPoint();
+    }
     if (!p) throw new Error(`手牌里第 ${idx} 张找不到能点到的位置`);
     await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y });
     await nextFrames(2);
@@ -314,9 +314,21 @@ async function clickCard(idx) {
   }
 }
 
+async function clickCard(idx) {
+  await selectCard(idx);
+  if (!await waitFor('submit-combo')) throw new Error('选牌之后不能提交');
+  await clickLabel('submit-combo');
+}
+
+async function answerCardCorrectly(idx) {
+  await clickCard(idx);
+  if (!await waitFor('opt')) throw new Error('提交后没有出题');
+  await clickLabel('opt', await S('cog.state.panel.view.answer'));
+}
+
 /**
  * 等输入解锁。演出期间按下会被直接丢掉。
- * 只等 locked 不等 busy：反馈面板开着时 busy 恒为 true，但面板上的「继续」正该这时点。
+ * 只等 locked 不等 busy：这个助手也用于非战斗面板。
  */
 async function waitUnlocked(ms = 15000) {
   const t0 = Date.now();
@@ -348,21 +360,8 @@ async function clickReport() {
     busy: cog.state.busy,
     locked: cog.locked(),
     panel: cog.state.panel.k,
-    ap: cog.state.ap,
+    stamina: cog.state.stamina,
   }))()`);
-}
-
-/** 等反馈面板出现。等不到时要把现场一并报出来 —— 光说"没出现"没法定位。 */
-async function expectFeedback(what) {
-  if (await waitFor('继续')) return;
-  const st = await evalJs(`({
-    panel: cog.state.panel.k,
-    busy: cog.state.busy,
-    locked: cog.locked(),
-    last: cog.lastClick(),
-    ap: cog.state.ap,
-  })`);
-  throw new Error(`${what} 反馈面板没出现：` + JSON.stringify(st));
 }
 
 const results = [];
@@ -377,13 +376,7 @@ async function step(name, fn, verify) {
 }
 
 /**
- * 等某个按钮真的画在屏幕上。
- * 答对之后反馈面板会推迟到打击动画演完才出现，这期间它不在命中表里 ——
- * 直接找坐标会扑空，所以要先等它画出来。
- */
-/**
- * 等某个按钮真的画在屏幕上。反馈面板会推迟到打击演完才出现，这期间它不在命中表里。
- * 上限给得宽：状态一出现就立刻返回。
+ * 等按钮进入实际命中表：入场演出期间直接找坐标会扑空。
  */
 async function waitFor(label, ms = 20000) {
   const t0 = Date.now();
@@ -1360,8 +1353,6 @@ await step('标题 → 选模式 → 选两个主题 → 开局', async () => {
   await clickLabel(label);
   globalThis.__mode = label.slice('mode:'.length);
   await pickTopicsThenStart();
-  // 退款现在是借书证给的，不再人人有；后面那条经济断言按这一局实际有没有它来算。
-  globalThis.__refund = await evalJs('cog.state.powers.includes("librarycard") ? 1 : 0');
 }, async () => {
   const st = await evalJs(`({
     screen: cog.state.screen, mode: cog.state.mode, powers: cog.state.powers,
@@ -1374,18 +1365,14 @@ await step('标题 → 选模式 → 选两个主题 → 开局', async () => {
     && st.topics.length === 2 && st.queue > 0;
 });
 await step('地图 → 进节点', () => clickLabel('node'), async () => (await S('cog.state.screen')) === 'battle');
-// 点牌就是出题：中间不该再有任何浮层。这一步挂了就说明又退回了"先选档再看题"
-// 手牌里现在混着初始牌组（base:*），要挑一张知识卡点 —— 基础牌点下去不出题。
-await step('点一张知识卡 → 直接翻成题面，落位后可作答', async () => {
+// 提交后第一张牌翻成题面。
+await step('选择一张知识卡并提交 → 翻成题面，落位后可作答', async () => {
   // 开局的手牌是从牌堆飞进来的，飞行途中没有热区（点它等于点空气），必须等它落地
   if (!await waitHand()) throw new Error('手牌一直没落位');
-  globalThis.__apBeforeAsk = await S('cog.state.ap');
-  // 固定一张会触发冲刺的 1 费知识卡，避免随机起手绕过答对后的攻击演出。
+  globalThis.__staminaBeforeAsk = await S('cog.state.stamina');
+  // 固定一张会触发冲刺的 知识卡，避免随机起手绕过答对后的攻击演出。
   await ensureQuestions();
-  globalThis.__askIdx = 0;
   await evalJs('cog.state.hand[0] = "c02"');
-  globalThis.__askId = await evalJs(`cog.state.hand[${globalThis.__askIdx}]`);
-  globalThis.__askCost = await evalJs(`cog.costOf(cog.state.hand[${globalThis.__askIdx}])`);
   const entryFrames = evalJs(`new Promise((resolve) => {
     const values = [];
     const deadline = performance.now() + 12000;
@@ -1403,7 +1390,7 @@ await step('点一张知识卡 → 直接翻成题面，落位后可作答', asy
     };
     requestAnimationFrame(frame);
   })`);
-  await clickCard(globalThis.__askIdx);
+  await clickCard(0);
   globalThis.__questionEntryFrames = await entryFrames;
 }, async () => {
   const p = await S('cog.state.panel');
@@ -1423,38 +1410,12 @@ await step('答题面板里没有档位按钮', async () => {
   if (n !== 0) throw new Error(`还剩 ${n} 个档位按钮`);
 }, async () => true);
 
-await step('取消答题：关闭按钮与 Esc 都翻回原牌，退场期间不接收作答或回合输入', async () => {
-  const snapshot = () => S('JSON.stringify({ hand: cog.state.hand, ap: cog.state.ap, turn: cog.state.turn })');
-  const before = await snapshot();
-  for (const exit of [() => clickLabel('×'), () => pressKey('Escape', 'Escape', 27)]) {
-    const frames = evalJs(`new Promise(resolve => {
-      const deadline = performance.now() + 12000;
-      const seen = [];
-      const frame = () => {
-        if (cog.state.panel.k !== 'question' || performance.now() >= deadline) { resolve(seen); return; }
-        const phase = cog.quiz().entry;
-        if (phase !== 'ready') {
-          const blocked = cog.locked() && !cog.hots().some(h => ['opt', 'card', 'endturn'].includes(h.label));
-          seen.push({ phase, blocked });
-          if (seen.length === 1) for (const key of ['1', 'Enter', 'Escape']) {
-            window.dispatchEvent(new KeyboardEvent('keydown', { key }));
-          }
-        }
-        requestAnimationFrame(frame);
-      };
-      requestAnimationFrame(frame);
-    })`);
-    await exit();
-    const samples = await frames;
-    const phases = [...new Set(samples.map(sample => sample.phase))];
-    if (phases.join() !== 'question,front' || samples.some(sample => !sample.blocked)) {
-      throw new Error('取消翻牌顺序或退场热区异常：' + JSON.stringify(samples));
-    }
-    if (await snapshot() !== before || !await waitHand()) throw new Error('取消后原手牌或行动力改变');
-    await clickCard(globalThis.__askIdx);
-    if (!await waitFor('opt')) throw new Error('归位后原牌不能重新打开题面');
-  }
-}, async () => await S('cog.state.panel.k === "question"'));
+await step('队列锁定：Esc 不会跳过当前题', async () => {
+  const before = await S('cog.state.panel.qid');
+  await pressKey('Escape', 'Escape', 27);
+  await nextFrames();
+  if (await S('cog.state.panel.qid') !== before) throw new Error('Esc 跳过了题目');
+}, async () => await S('cog.state.panel.k === "question" && !cog.hots().some(h => h.label === "×")'));
 
 // 答对才会触发打击动画，所以这里点「正确答案」而不是第一个选项
 await step('选对 → 判定面板一帧都不画出来', async () => {
@@ -1465,13 +1426,10 @@ await step('选对 → 判定面板一帧都不画出来', async () => {
   await nextFrames(2);
   const st = await evalJs(`({
     drawn: cog.quiz().drawn,
-    cont: cog.hots().filter((h) => h.label === '继续').length,
+    cont: cog.hots().filter((h) => h.label === '返回手牌').length,
     panel: cog.state.panel.k,
   })`);
-  // 答对当场结算：屏幕上只有战场本身，没有面板、也没有「继续」按钮。
-  // feedback 那一小段只是给打击演出锁输入用的，它不该被画出来。
-  return st.drawn === false && st.cont === 0
-    && (st.panel === 'feedback' || st.panel === 'none');
+  return st.drawn === false && st.cont === 0 && st.panel === 'none';
 });
 
 // 答对之后不该再要一次确认：演出演完，面板自己收掉，手牌立刻能继续打。
@@ -1479,27 +1437,16 @@ await step('答对 → 不用点「继续」，自己回到可以出牌的状态
   if (!await waitReady(15000)) throw new Error('答对之后一直没回到可出牌的状态');
 }, async () => (await S('cog.state.panel.k')) === 'none');
 
-// 经济规则：有借书证时答对退回 1 点，没有就不退。它要是坏了，整套节奏就塌了
-// （1 费牌的免费出手是"会的人一回合能打完手牌"的唯一来源），所以单独钉一条。
-await step('答对 → 按借书证退回行动力', async () => {},
-  async () => {
-    const back = Math.min(globalThis.__askCost, globalThis.__refund);
-    const actual = await S('cog.state.ap');
-    const expected = globalThis.__apBeforeAsk - globalThis.__askCost + back;
-    if (actual !== expected) throw new Error(JSON.stringify({
-      card: globalThis.__askId, before: globalThis.__apBeforeAsk, cost: globalThis.__askCost,
-      refund: back, expected, actual, powers: await S('cog.state.powers'),
-    }));
-    return true;
-  });
+await step('答对不消耗体力', async () => {},
+  async () => await S('cog.state.stamina') === globalThis.__staminaBeforeAsk);
 
-await step('结束回合 → 回合数前进，敌人真的演了动作且输入被锁', async () => {
+await step('结束回合 → 敌人行动期间锁住输入，随后回合前进', async () => {
   if (!await waitReady()) throw new Error('上一步一直没结算完');
+  // 固定一招来消除随机敌人和先手招式的差异。
+  await evalJs("cog.state.enemy.moves = [{ k: 'def', v: 4 }]; cog.state.enemy.mv = 0");
+  globalThis.__battleTurnBefore = await S('cog.state.turn');
   await clickLabel('endturn');
-}, async () =>
-  (await S('cog.state.turn')) > 1
-  && (await S('cog.fx().enemy')) > 0
-  && (await S('cog.locked()')));
+}, async () => await S('cog.fx().enemy > 0 && cog.locked()'));
 
 // 敌人回合以前是静默的：只有真掉血才发 hurt，被全挡下、举盾、塞杂念、变强、观察
 // 全都是"数字变了但画面没动"。现在每个分支都发 enemyAct，这里盯两件事：
@@ -1518,7 +1465,8 @@ await step('敌人演完 → 输入解锁、演出单元清空、新回合手牌
 }, async () => {
   const st = await S('({ enemy: cog.fx().enemy, locked: cog.locked(), ready: cog.handReady(), hand: cog.state.hand.length })');
   if (!st.ready) throw new Error('手牌没有归位：' + JSON.stringify(st));
-  return st.enemy === 0 && !st.locked;
+  return st.enemy === 0 && !st.locked && st.hand > 0
+    && await S('cog.state.turn') === globalThis.__battleTurnBefore + 1;
 });
 
 await step('五种敌人意图各演一次 → 每种都产生演出单元', async () => {
@@ -1533,6 +1481,41 @@ await step('五种敌人意图各演一次 → 每种都产生演出单元', asy
   const c = globalThis.__enemyCounts;
   return c.length === 5 && c.every((n) => n > 0);
 });
+
+await boot(URL_ + '?dev=battle');
+await step('战斗飘字：伤害与格挡采用不同字号，全挡不额外重复显示吸收总数', async () => {
+  await evalJs(`(() => {
+    const ctx = document.querySelector('#game').getContext('2d');
+    const stroke = ctx.strokeText;
+    window.__combatLabels = {};
+    ctx.strokeText = function (value, ...args) {
+      if (['9', '-7', '全挡下 · 12', '吸收 12'].includes(value)) {
+        __combatLabels[value] = Number(/([0-9]+)px/.exec(this.font)?.[1]);
+      }
+      return stroke.call(this, value, ...args);
+    };
+    cog.strike();
+    cog.enemyAct('atk', 7);
+  })()`);
+  const until = async (label) => {
+    const end = Date.now() + 5000;
+    while (Date.now() < end) {
+      if (await S(`__combatLabels[${JSON.stringify(label)}] > 0`)) return;
+      await sleep(40);
+    }
+    throw new Error('没有绘制战斗飘字：' + label);
+  };
+  await until('9');
+  await until('-7');
+  await evalJs("cog.enemyAct('atk', 0)");
+  await until('全挡下 · 12');
+  const labels = await S('__combatLabels');
+  if (!(labels['9'] <= 34 && labels['-7'] === labels['9']
+    && labels['全挡下 · 12'] <= 24 && labels['全挡下 · 12'] < labels['9']
+    && !('吸收 12' in labels))) {
+    throw new Error('飘字字号或全挡提示不正确：' + JSON.stringify(labels));
+  }
+}, async () => true);
 
 async function watchBattleSounds(card = 'base:strike') {
   await evalJs(`cog.state.hand[0] = ${JSON.stringify(card)};
@@ -1569,7 +1552,7 @@ async function selectAudioQuizCard() {
   await clickCard(0);
   if (!await waitFor('opt')) throw new Error('音效测试的卡牌没有出题');
   await expectOnlyBattleSounds(84); // select.wav
-  await evalJs('__battleSamples.length = 0');
+  await evalJs('__battleSamples.length = 0; __blockWhenSoundStarted.length = 0');
 }
 
 async function playAudioQuizCard() {
@@ -1582,14 +1565,14 @@ await boot(URL_ + '?dev=battle');
 await step('战斗音效：玩家出手只播放穿刺，怪物接住攻击不发声', async () => {
   await watchBattleSounds();
   await evalJs('cog.state.enemy.block = 99');
-  await clickCard(0);
+  await playAudioQuizCard();
   await waitBattleSamples(96); // thrust.wav
   const deadline = Date.now() + 12000;
   while (await S('cog.victory().striking')) {
     if (Date.now() > deadline) throw new Error('玩家攻击未结束');
     await nextFrames();
   }
-  await expectOnlyBattleSounds(96);
+  await expectOnlyBattleSounds(96, 168);
 }, async () => true);
 
 await step('战斗音效：怪物出手无挥刃声，只反馈玩家受伤或盾被击中', async () => {
@@ -1607,7 +1590,7 @@ await step('战斗音效：怪物架盾、塞牌、强化、回血都静默', as
 }, async () => await S('__battleSamples.length === 0'));
 
 await boot(URL_ + '?dev=battle');
-await step('卡牌音效：悬停和无力支付时静音，选中知识牌才响一次', async () => {
+await step('卡牌音效：悬停静音，选中知识牌只响一次', async () => {
   await ensureQuestions();
   await watchBattleSounds('c02');
   const point = await S(`(() => {
@@ -1617,14 +1600,8 @@ await step('卡牌音效：悬停和无力支付时静音，选中知识牌才�
   await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
   await nextFrames(3);
   await expectOnlyBattleSounds();
-  const ap = await S('cog.state.ap');
-  await evalJs('cog.state.ap = 0');
-  await clickCard(0);
-  await expectOnlyBattleSounds();
-  await evalJs(`cog.state.ap = ${ap}`);
   await selectAudioQuizCard();
   await pressKey('Escape', 'Escape', 27);
-  if (!await waitReady()) throw new Error('取消选牌未回战场');
   await expectOnlyBattleSounds();
 }, async () => true);
 
@@ -1632,17 +1609,17 @@ await boot(URL_ + '?dev=battle');
 await step('战斗音效：盾牌生成时播放光晕，不抢播也不播碰盾声', async () => {
   await watchBattleSounds('base:guard');
   const block = await S('cog.state.block');
-  await clickCard(0);
+  await playAudioQuizCard();
   await waitBattleSamples(520); // guard.wav
   if (await S('__blockWhenSoundStarted[0]') <= block) throw new Error('格挡生成音在盾牌亮起前抢播');
-  await expectOnlyBattleSounds(520);
+  await expectOnlyBattleSounds(520, 168);
 }, async () => true);
 
 await step('战斗音效：同一手攻击并生成格挡，只播穿刺，攻势被挡也一样', async () => {
   for (const enemyBlock of [0, 99]) {
     await boot(URL_ + '?dev=battle');
     await ensureQuestions();
-    await watchBattleSounds('c02');
+    await watchBattleSounds('c05');
     await evalJs(`cog.state.enemy.block = ${enemyBlock}`);
     const before = await S('({ block: cog.state.block, hp: cog.state.enemy.hp, enemyBlock: cog.state.enemy.block })');
     await playAudioQuizCard();
@@ -1652,7 +1629,7 @@ await step('战斗音效：同一手攻击并生成格挡，只播穿刺，攻�
     if (enemyBlock === 0 ? after.hp >= before.hp : (after.hp !== before.hp || after.enemyBlock >= before.enemyBlock)) {
       throw new Error('攻击未按预期命中或被挡');
     }
-    await expectOnlyBattleSounds(96);
+    await expectOnlyBattleSounds(96, 168);
   }
 }, async () => true);
 
@@ -1668,7 +1645,7 @@ await step('战斗音效：攻击叠加回血、自伤、抽牌，效果照算�
   if (after.hp !== before.hp + 6 - 2 || after.drawn !== before.drawn + 1) {
     throw new Error('回血、自伤或抽牌没有实际结算');
   }
-  await expectOnlyBattleSounds(96);
+  await expectOnlyBattleSounds(96, 168);
 }, async () => true);
 
 await boot(URL_ + '?dev=battle');
@@ -1677,18 +1654,19 @@ await step('战斗音效：多段攻击保留每一段穿刺，附带抽牌静�
   await watchBattleSounds('c17');
   await evalJs(`cog.state.powers = ['mirrorcard']; cog.state.draw.push('base:guard')`);
   await playAudioQuizCard();
-  await expectOnlyBattleSounds(96, 96);
+  await expectOnlyBattleSounds(96, 96, 168);
 }, async () => true);
 
 await boot(URL_ + '?dev=battle');
 await step('卡牌音效：格挡压过同一手抽牌，回合末先弃牌落堆、再抽牌', async () => {
   await ensureQuestions();
-  await watchBattleSounds('c96');
+  await watchBattleSounds('c93');
   await evalJs(`cog.state.powers = ['mirrorcard']; cog.state.draw.push('base:guard')`);
   await playAudioQuizCard();
-  await expectOnlyBattleSounds(520);
+  await expectOnlyBattleSounds(520, 168);
   await evalJs(`__battleSamples.length = 0;
     cog.state.enemy.moves = [{ k: 'def', v: 4 }]; cog.state.enemy.mv = 0`);
+  if (!await waitFor('endturn')) throw new Error('卡牌结算后未恢复结束回合按钮');
   await clickLabel('endturn');
   await waitBattleSamples(168, 152); // discard.wav, draw.wav
   if (!await waitHand()) throw new Error('新回合发牌未结束');
@@ -1697,6 +1675,7 @@ await step('卡牌音效：格挡压过同一手抽牌，回合末先弃牌落�
   // 0 伤敌招没有动作占位，也不能让新回合抽牌抢在弃牌触底之前。
   await evalJs(`__battleSamples.length = 0;
     Object.assign(cog.state.enemy, { dmg: 0, moves: [{ k: 'atk' }], mv: 0 })`);
+  if (!await waitFor('endturn')) throw new Error('新回合未恢复结束回合按钮');
   await clickLabel('endturn');
   await waitBattleSamples(168, 152);
   if (!await waitHand()) throw new Error('无敌方演出时发牌未结束');
@@ -1711,10 +1690,10 @@ await step('战斗音效：答错保留焰灭声，不叠加补救格挡和抽�
   const before = await S('({ block: cog.state.block, drawn: cog.state.drawnThisTurn })');
   await selectAudioQuizCard();
   await clickLabel('opt', await S('(cog.state.panel.view.answer + 1) % cog.state.panel.view.options.length'));
-  if (!await waitHand()) throw new Error('答错补抽的手牌没有停稳');
+  if (!await waitReady() || !await waitHand()) throw new Error('答错补抽的手牌没有停稳');
   const after = await S('({ block: cog.state.block, drawn: cog.state.drawnThisTurn })');
   if (after.block <= before.block || after.drawn !== before.drawn + 1) throw new Error('答错补救未结算');
-  await expectOnlyBattleSounds(146); // fizzle.wav
+  await expectOnlyBattleSounds(146, 168); // fizzle.wav
 }, async () => true);
 
 await boot(URL_ + '?dev=reward');
@@ -1762,9 +1741,7 @@ await step('战斗音效：从设置关闭，刷新后仍静音', async () => {
     await clickCard(0);
     if (!await waitFor('opt')) throw new Error('静音时卡牌没有出题');
     await clickLabel('opt', await S('cog.state.panel.view.answer'));
-    const deadline = Date.now() + 12000;
-    while (await S('cog.victory().striking') && Date.now() < deadline) await nextFrames();
-    if (await S('cog.victory().striking || __battleSamples.length !== 0')) {
+    if (!await waitReady() || await S('cog.victory().striking || __battleSamples.length !== 0')) {
       throw new Error('打击未结束，或关闭后仍播放音效');
     }
   } finally {
@@ -1786,7 +1763,7 @@ await step('基础格挡与敌人防御 → 抬盾、合甲后恢复操作', asy
     };
     requestAnimationFrame(tick);
   })`);
-  await clickCard(0);
+  await answerCardCorrectly(0);
   if (!await motion) throw new Error('Hero did not raise the book after gaining block');
   await evalJs('cog.enemyAct("def")');
   const deadline = Date.now() + 3500;
@@ -1828,7 +1805,7 @@ await step('双方护盾：等命中后逐帧淡出，回合清除也不瞬间�
       throw new Error(side + ' 护盾没有保留到命中并逐帧淡出：' + JSON.stringify(values));
     }
   }
-  await verifyRelease('enemy', () => clickCard(0));
+  await verifyRelease('enemy', () => answerCardCorrectly(0));
   if (!await waitReady()) throw new Error('打击演出没有结束');
   await verifyRelease('hero', () => clickLabel('endturn'));
   if (!await waitReady()) throw new Error('敌人演出没有结束');
@@ -1885,19 +1862,16 @@ await step('藏书 → 关掉增益后摆出拿到的牌', async () => {
   return true;
 });
 
-// 答错的规则：这一手作废、不扣行动力；不补格挡、不补抽，牌进弃牌堆。
-// 题不是答错才扣的：点开牌时 `takeQuestion` 就扣了，答对答错都一样，
-// 所以下面那条 `q -1` 断言验的是"点开时扣过"，不是"答错扣一道"。
+// 答错作废当前牌，消耗一点体力，但不补格挡或抽牌。
 await boot(URL_ + '?dev=battle');
-await step('答错 → 不扣行动力、不补格挡、不补抽，牌进弃牌堆', async () => {
+await step('答错 → 失去一点体力，当前牌不生效', async () => {
   if (!await waitHand()) throw new Error('手牌一直没落位');
-  // 起手只带 2 张随机知识卡，抽 5 张时可能一张都没摸到；这条测的是答错规则，不是抽牌。
   const pick = await ensureKnowledge();
   globalThis.__missHand = await evalJs('cog.state.hand.length');
-  globalThis.__missAp = await S('cog.state.ap');
+  globalThis.__missStamina = await S('cog.state.stamina');
   globalThis.__missQ = await S('cog.state.qLeft.length');
   globalThis.__missBlk = await S('cog.state.block');
-  globalThis.__missDc = await S('cog.state.discard.length');
+  globalThis.__missDc = await S('cog.state.spentCards.length');
   await clickCard(pick);
   if (!await waitFor('opt')) throw new Error('点牌之后没有出题');
   const wrong = await evalJs(`(() => {
@@ -1906,20 +1880,20 @@ await step('答错 → 不扣行动力、不补格挡、不补抽，牌进弃牌
   })()`);
   globalThis.__badBefore = await evalJs('cog.state.runBad');
   await clickLabel('opt', wrong.wrong);
-  await expectFeedback('答错后');
+  if (!await waitReady()) throw new Error('答错后没有自动结算');
 }, async () => {
   const st = await evalJs(`({
     hand: cog.state.hand.length,
-    ap: cog.state.ap,
+    stamina: cog.state.stamina,
     bad: cog.state.runBad,
     q: cog.state.qLeft.length,
     blk: cog.state.block,
-    dc: cog.state.discard.length,
+    dc: cog.state.spentCards.length,
   })`);
   // 手牌少一张 = 打出去那手作废了，而且**没有补位** —— 这是这版规则的核心取舍。
   // 弃牌堆 +1 可以断言了：不补抽，就不会出现"抽到同一种把计数冲掉"的飘移。
   const ok = st.hand === globalThis.__missHand - 1
-    && st.ap === globalThis.__missAp
+    && st.stamina === globalThis.__missStamina - 1
     && st.bad === globalThis.__badBefore + 1
     && st.q === globalThis.__missQ - 1
     && st.blk === globalThis.__missBlk
@@ -1928,168 +1902,515 @@ await step('答错 → 不扣行动力、不补格挡、不补抽，牌进弃牌
   return true;
 });
 
-// 初始牌组：点基础牌不弹题，直接结算，并且扣 1 点行动力。
-// 它是这一局的"地板"——答错之后至少还有牌能打。
-// 10 张起手里 8 张是基础牌，抽 5 张时通常就有；这里直接塞一张进手牌，
-// 测的是"点基础牌不走答题"，不是抽牌概率。
 await boot(URL_ + '?dev=battle');
-await step('基础牌 → 不出题，直接造成伤害并扣 1 点行动力', async () => {
-  if (!await waitHand()) throw new Error('手牌一直没落位');
-  await evalJs('cog.state.hand[0] = "base:strike"');
-  if (await S('cog.state.hand[0]') !== 'base:strike') throw new Error('基础牌没塞进手牌');
-  globalThis.__baseHp = await S('cog.state.enemy.hp');
-  globalThis.__baseAp = await S('cog.state.ap');
-  await clickCard(0);
-}, async () => {
-  const st = await S('({ hp: cog.state.enemy.hp, ap: cog.state.ap, panel: cog.state.panel.k })');
-  // 基础斩击是 4 点伤害：不出题、敌人掉血、行动力 -1
-  return st.panel === 'none' && st.hp === globalThis.__baseHp - 4 && st.ap === globalThis.__baseAp - 1;
-});
+await step('战斗操作区：顶栏牌组、左右牌堆和右侧回合按钮可用', async () => {
+  if (!await waitReady() || !await waitHand()) throw new Error('战斗未就绪');
+  const checkControls = (queued) => S(`(() => {
+    const { topbar, controls } = cog.battleLayout().hud;
+    const find = label => cog.hots().find(h => h.label === label);
+    const matches = (label, box) => {
+      const h = find(label);
+      return h && ['x', 'y', 'w', 'h'].every(k => h[k] === box[k]);
+    };
+    const { draw, discard, deck, stamina, end, submit } = controls;
+    return matches('draw-pile', draw) && matches('discard-pile', discard) && matches('endturn', end)
+      && matches('deck', deck) && deck.y + deck.h <= topbar.h && deck.x > topbar.w / 2
+      && draw.x < topbar.w / 4 && discard.x > 3 * topbar.w / 4 && draw.y === discard.y
+      && stamina.y + stamina.r < draw.y && end.y + end.h < discard.y
+      && (${queued} ? matches('submit-combo', submit) && submit.y + submit.h <= end.y : !find('submit-combo'));
+  })()`);
+  if (!await checkControls(false)) throw new Error('战斗进场时四角操作区未按新布局呈现');
+  await selectCard(0);
+  if (!await waitFor('submit-combo') || !await checkControls(true)) throw new Error('选牌后提交连招热区错误');
+  await clickLabel('draw-pile');
+  if (!await S('cog.state.panel.k === "pile" && cog.state.panel.kind === "draw"')) throw new Error('抽牌堆按钮没有打开牌堆');
+  await pressKey('Escape', 'Escape', 27);
+  if (!await waitFor('discard-pile')) throw new Error('关闭抽牌堆后未回到战斗');
+  await clickLabel('discard-pile');
+  if (!await S('cog.state.panel.k === "pile" && cog.state.panel.kind === "discard"')) throw new Error('右侧弃牌堆未打开');
+  await pressKey('Escape', 'Escape', 27);
+  if (!await waitFor('deck')) throw new Error('关闭弃牌堆后顶栏牌组未恢复');
+  await clickLabel('deck');
+  if (!await S('cog.state.panel.k === "deck"')) throw new Error('顶栏牌组按钮未打开');
+}, async () => true);
 
-// ── 费用 ───────────────────────────────────────────────────
-// 费用是这一版新增的经济维度。三条边界都得钉住：2 费答对只退 1 点、付不起的牌
-// 连题都弹不出来、X 费牌按耗掉的点数结算。任何一条翻了，费用就退化成了装饰。
-await boot(URL_ + '?dev=battle');
-await step('2 费牌答对 → 只退回 1 点，净花 1 点', async () => {
-  if (!await waitHand()) throw new Error('手牌一直没落位');
+// 同一对牌换序：格挡转伤害，而不是按类别领奖励。
+await step('叠盾联动：同一手牌先叠盾多伤，倒序仍正常生效', async () => {
+  for (const [ids, dmg] of [
+    [['c93', 'c84'], 8],
+    [['c84', 'c93'], 0],
+  ]) {
+    await boot(URL_ + '?dev=battle');
+    await ensureQuestions();
+    await evalJs(`cog.state.block = 0; cog.state.draw = []; cog.state.discard = [];
+      Object.assign(cog.state.enemy, { hp: 999, maxHp: 999, block: 0, mech: undefined });`);
+    for (const id of ids) {
+      const i = await S(`cog.state.hand.indexOf(${JSON.stringify(id)})`);
+      if (i < 0) throw new Error('第一手漏抽联动牌 ' + id);
+      await selectCard(i);
+    }
+    if (!await waitHand()) throw new Error('队列没有落位');
+    const card = await S('cog.battleLayout().cards.find(c => c.order === 1)');
+    const point = await S(`cog.toScreen(${card.x}, ${card.y})`);
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+    await nextFrames(2);
+    const hover = await S('cog.battleLayout().hud.tooltip');
+    if (hover?.detail !== '点击撤回到手牌') {
+      throw new Error('排队牌不应显示组合预估或重复牌面说明：' + JSON.stringify(hover));
+    }
+    await clickLabel('submit-combo');
+    for (const _ of ids) {
+      if (!await waitFor('opt')) throw new Error('队列有牌没有出题');
+      if (!await S('cog.state.enemy.hp === 999 && cog.state.block === 0')) {
+        throw new Error('尚未答完整组，牌提前结算了');
+      }
+      await clickLabel('opt', await S('cog.state.panel.view.answer'));
+    }
+    if (!await waitReady() || !await S(`cog.state.enemy.hp === ${999 - dmg} && cog.state.block === 8`)) {
+      throw new Error('没有按实际牌序结算：' + ids.join(' → '));
+    }
+  }
+}, async () => true);
+
+await boot(URL_ + '?dev=synergy');
+await step('卡面数字：多段、倍率和追加次数独立高亮', async () => {
+  await evalJs("cog.state.hand = ['c94', 'c85', 'c97', 'c93', 'c89', 'c22']");
+  if (!await waitHand()) throw new Error('手牌未落位');
+  const observed = await evalJs(`(async () => {
+    const { C } = await import('/src/gfx/theme.ts');
+    const ctx = document.querySelector('#game').getContext('2d');
+    const fillText = ctx.fillText;
+    const text = [];
+    ctx.fillText = function (value, ...args) {
+      text.push([value, this.fillStyle, this.font]);
+      return fillText.call(this, value, ...args);
+    };
+    try {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    } finally {
+      ctx.fillText = fillText;
+    }
+    const want = [
+      ['3×5', C.numDmg], ['×2', C.numRule], ['+1', C.numRule], ['+2', C.numRule],
+      ['8', C.numBlk], ['1', C.numDraw], ['6', C.numHeal], ['2', C.numCost],
+    ];
+    return want.filter(([value, color]) => !text.some(([v, c, f]) =>
+      v === value && c === color && (f.startsWith('bold ') || f.startsWith('700 '))))
+      .map(([v]) => v);
+  })()`);
+  if (observed.length) throw new Error('数值缺少高亮：' + observed.join('、'));
+}, async () => true);
+
+await boot(URL_ + '?dev=synergy');
+await step('蓄势联动：五页飞刃实际发动时显示 6×6，排队时不揭示', async () => {
   await ensureQuestions();
-  const id = await evalJs('cog.pack.cards.find((c) => c.cost === 2).id');
-  // 固定 2 费知识卡测试答题退款。
-  await evalJs(`(() => { const G = cog.state; G.powers = ['librarycard']; G.hand[0] = ${JSON.stringify(id)}; G.ap = 3; })()`);
-  await clickCard(0);
-  if (!await waitFor('opt')) throw new Error('付得起的 2 费牌没有弹题');
-  const right = await evalJs('cog.state.panel.view.answer');
-  await clickLabel('opt', right);
-}, async () => (await S('cog.state.ap')) === 2);   // 3 - 2 + 1
+  const ids = ['c85', 'c97', 'c93', 'c94'];
+  for (const id of ids) await selectCard(await S(`cog.state.hand.indexOf('${id}')`));
+  if (!await waitHand()) throw new Error('队列未落位');
+  const card = await S('cog.battleLayout().cards.find(c => c.order === 3)');
+  const point = await S(`cog.toScreen(${card.x}, ${card.y})`);
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+  await nextFrames(2);
+  const hover = await S('cog.battleLayout().hud.tooltip');
+  if (hover?.detail !== '点击撤回到手牌') {
+    throw new Error('队列悬停不应显示倍率、段数预估：' + JSON.stringify(hover));
+  }
+  const face = await captureComboFace('c94', async () => {
+    await clickLabel('submit-combo');
+    for (const _ of ids) {
+      if (!await waitFor('opt')) throw new Error('连招中缺题');
+      if (!await S('cog.state.block === 0 && cog.state.enemy.hp === 999 && cog.state.combo.cards.every(c => !c.applied)')) {
+        throw new Error('尚在答题就显示或结算了联动');
+      }
+      await clickLabel('opt', await S('cog.state.panel.view.answer'));
+    }
+    if (!await waitReady() || !await S('cog.state.enemy.hp === 963 && cog.state.block === 8 && !cog.state.nextBoost')) {
+      throw new Error('叠加联动错误，没有打出 36 点或结算状态不正确');
+    }
+  });
+  if (!face.includes('6×6') || face.includes('3×5')) {
+    throw new Error('发动时卡面没有显示实际数值：' + face.join('、'));
+  }
+}, async () => true);
 
-await boot(URL_ + '?dev=battle');
-await step('付不起的 3 费牌 → 点不出题、行动力不动', async () => {
-  if (!await waitHand()) throw new Error('手牌一直没落位');
-  const id = await evalJs('cog.pack.cards.find((c) => c.cost === 3).id');
-  await evalJs(`(() => { const G = cog.state; G.hand[0] = ${JSON.stringify(id)}; G.ap = 2; })()`);
-  await clickCard(0);
-}, async () => {
-  const st = await S('({ ap: cog.state.ap, panel: cog.state.panel.k })');
-  return st.ap === 2 && st.panel === 'none';
-});
+/** 记录目标牌发动期间实际画出的文字，而不只检查核心状态。 */
+async function captureComboFace(id, run) {
+  await evalJs(`(() => {
+    const ctx = document.querySelector('#game').getContext('2d');
+    const original = ctx.fillText;
+    const seen = new Set();
+    ctx.fillText = function (value, ...args) {
+      const line = cog.state.combo;
+      if (line?.phase === 'effect' && line.cards[line.at].id === ${JSON.stringify(id)}) seen.add(value);
+      return original.call(this, value, ...args);
+    };
+    window.__finishComboFace = () => { ctx.fillText = original; return [...seen]; };
+  })()`);
+  let text;
+  try { await run(); }
+  finally { text = await S('window.__finishComboFace()'); }
+  return text;
+}
 
-await boot(URL_ + '?dev=battle');
-await step('X 费牌 → 吃光行动力，按点数结算 3 次', async () => {
-  if (!await waitHand()) throw new Error('手牌一直没落位');
+await boot(URL_ + '?dev=synergy');
+await step('发动数值：续火答错时，五页飞刃实战显示 3×6', async () => {
   await ensureQuestions();
-  // 试答之刺：X 费 + 洞察 + 单段 —— 3 点行动力就该打 3 段
-  const id = await evalJs('cog.pack.cards.find((c) => c.cost === "x" && c.eff === "pierce").id');
-  await evalJs(`(() => { const G = cog.state; G.powers = ['librarycard']; G.hand[0] = ${JSON.stringify(id)}; G.ap = 3; })()`);
-  await clickCard(0);
-  if (!await waitFor('opt')) throw new Error('X 费牌没有弹题');
-  const right = await evalJs('cog.state.panel.view.answer');
-  await clickLabel('opt', right);
-  if (!await waitReady(15000)) throw new Error('X 费牌答对之后没有结算完');
-}, async () => {
-  // 答对不再弹面板：段数从「最近一次判定」读，那里记着这一手完整的结算结果。
-  const st = await S('({ ap: cog.state.ap, hits: cog.lastAnswer() ? cog.lastAnswer().hits.length : -1 })');
-  return st.ap === 1 && st.hits === 3;   // 3 点全花，退回 1 点；效果结算 3 次
-});
+  const ids = ['c85', 'c97', 'c94'];
+  for (const id of ids) await selectCard(await S(`cog.state.hand.indexOf('${id}')`));
+  const face = await captureComboFace('c94', async () => {
+    await clickLabel('submit-combo');
+    for (const [i] of ids.entries()) {
+      if (!await waitFor('opt')) throw new Error('连招中缺题');
+      const view = await S('cog.state.panel.view');
+      await clickLabel('opt', i === 0 ? (view.answer + 1) % view.options.length : view.answer);
+    }
+    if (!await waitReady() || await S('cog.state.enemy.hp') !== 981) throw new Error('答错的续火仍然增伤');
+  });
+  if (!face.includes('3×6') || face.includes('6×6') || face.includes('3×5')) {
+    throw new Error('发动牌还在用基础值或全对预估：' + face.join('、'));
+  }
+}, async () => true);
 
-// 回归：手牌打空、行动力归零时，「结束回合」必须仍然可点。
-// 这里曾经用「还有没有牌可打」决定要不要注册热区，于是唯一还能前进的局面被彻底锁死 ——
-// 按钮画在屏幕上，点下去却没有任何反应。战斗里没有任何东西能替代这个按钮，必须守住。
-await step('手牌与行动力都归零 → 结束回合仍然生效', async () => {
-  // 上一手答对之后面板会自己收掉，这里只要等它真的闲下来。
-  if (!await waitReady()) throw new Error('上一手一直没闲下来');
-  // X 费牌 3 段可能已经把敌人打死（pending=clear），那样 endTurn 本来就该被挡住 ——
-  // 这里测的是"手牌空 + 行动力 0 时按钮还能按"，所以先把战斗恢复成进行中。
+await boot(URL_ + '?dev=links');
+await step('架盾联动：格挡和攻击分别兑现，攻击不吃掉格挡倍率', async () => {
+  await ensureQuestions();
+  const ids = ['c00', 'c85', 'c02', 'c96'];
+  await evalJs(`cog.state.hand = ${JSON.stringify(ids)}; cog.state.powers = [];
+    cog.state.block = 0; Object.assign(cog.state.enemy, { hp: 999, maxHp: 999, block: 5, mech: undefined });`);
+  for (const id of ids) await selectCard(await S(`cog.state.hand.indexOf('${id}')`));
+  if (!await waitHand()) throw new Error('队列未落位');
+  const face = await captureComboFace('c96', async () => {
+    await clickLabel('submit-combo');
+    for (const _ of ids) {
+      if (!await waitFor('opt')) throw new Error('连招中缺题');
+      await clickLabel('opt', await S('cog.state.panel.view.answer'));
+    }
+    if (!await waitReady() || !await S('cog.state.enemy.hp === 984 && cog.state.enemy.block === 0 && cog.state.block === 32 && !cog.state.nextBoost')) {
+      throw new Error('攻击应造成 20 伤（5 挡抵消），格挡应翻倍为 32');
+    }
+  });
+  if (!face.includes('32') || face.includes('16')) {
+    throw new Error('发动时格挡仍显示基础值：' + face.join('、'));
+  }
+}, async () => true);
+
+await boot(URL_ + '?dev=links');
+await step('战斗说明只在悬停时显示，待出牌不挡点击，排队后可直接撤回或答题', async () => {
+  const move = async (x, y) => {
+    const point = await S(`cog.toScreen(${x}, ${y})`);
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+    await nextFrames(2);
+    return S('cog.battleLayout().hud.tooltip');
+  };
+  if (!await waitHand() || !await waitReady()) throw new Error('战斗未就绪');
+  const { controls, queue } = (await S('cog.battleLayout()')).hud;
+  if (await move(queue.x, 440)) throw new Error('没有悬停仍显示说明');
+  const slot = await move(queue.x, queue.y);
+  if (slot?.title !== '出牌顺序' || slot.detail !== '按结算顺序点选手牌。' || await S(`cog.probe(${queue.x}, ${queue.y})`)) {
+    throw new Error('待出牌提示没有解释顺序，或显示为可点击');
+  }
+  const pile = await move(controls.draw.x + 20, controls.draw.y + 20);
+  const stamina = await move(controls.stamina.x, controls.stamina.y);
+  if (pile?.title !== '抽牌堆' || stamina?.title !== '体力' || await move(queue.x, 440)) {
+    throw new Error('牌堆、体力说明没有按悬停出现和消失');
+  }
+  const first = await S('cog.battleLayout().cards[0]');
+  const handHint = await move(first.x - first.w / 2 + 24, first.y - first.h / 2 + 42);
+  if (handHint) throw new Error('手牌上不应出现重复牌面说明：' + JSON.stringify(handHint));
+  await selectCard(0);
+  if (!await waitHand() || !await waitFor('submit-combo')) throw new Error('选牌后缺少答题入口');
+  const queued = await move(queue.x, queue.y);
+  if (queued?.title !== '博览强记' || queued.detail !== '点击撤回到手牌') throw new Error('排队卡悬停应该只说明如何撤回');
+  await clickLogical(queue.x, queue.y);
+  if (!await waitGone('submit-combo') || !await S('cog.state.selected.length === 0')) throw new Error('点击队列卡没有撤回');
+  await selectCard(0);
+  await clickLabel('submit-combo');
+  if (!await waitFor('opt') || !await S('cog.state.panel.k === "question" && !cog.battleLayout().hud.tooltip')) {
+    throw new Error('无法进入答题，或答题时仍残留战斗提示');
+  }
+}, async () => true);
+
+await boot(URL_ + '?dev=battle');
+await step('八张手牌：底部扇形、悬停抬起，倾斜外侧牌仍能点击', async () => {
+  await evalJs(`cog.state.hand = Array(8).fill('base:guard')`);
+  const move = async (x, y) => {
+    const p = await S(`cog.toScreen(${x}, ${y})`);
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...p });
+    await nextFrames(2);
+  };
+  await move(800, 400);
+  if (!await waitReady() || !await waitHand()) throw new Error('八张手牌尚未就绪');
+  const cards = await S('cog.battleLayout().cards');
+  const left = cards[0], middle = cards[3], right = cards.at(-1);
+  if (cards.length !== 8 || !(left.rotation < -0.1 && right.rotation > 0.1)
+      || Math.abs(left.y - right.y) > 1 || left.y - middle.y < 25 || middle.y < 760) {
+    throw new Error('手牌没有在底部对称扇开：' + JSON.stringify(cards));
+  }
+  if (!await S('cog.hots().filter(h => h.label === "card").every(h => h.y + h.h <= 900.01)')) {
+    throw new Error('手牌热区溢出了底部画幅');
+  }
+  // 右侧牌位于叠放顶端，直接用它的中心触发抬升。
+  await move(right.x, right.y - 32);
+  const lifted = await S('cog.battleLayout().cards.at(-1)');
+  if (lifted.y > right.y - 40 || lifted.y + lifted.h / 2 >= 900) throw new Error('悬停没有把外侧牌抬进画幅');
+  await selectCard(0);
+  await selectCard(7);
+  if (!await S('cog.state.selected.join() === "0,7"')) throw new Error('两侧手牌的实际选中顺序错误');
+}, async () => true);
+
+await boot(URL_ + '?dev=battle');
+await step('战斗 HUD：左上增益、护盾蓝边、状态层数随值更新，悬停才显示说明', async () => {
+  if (!await waitReady()) throw new Error('战斗画面没有解锁');
+  const layout = await S('cog.battleLayout()');
+  const { power, status, hpY, hpTop, topbar } = layout.hud;
+  const move = async (x, y) => {
+    const point = await S(`cog.toScreen(${x}, ${y})`);
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+    await nextFrames(2);
+    return S('cog.battleLayout().hud.tooltip');
+  };
+  if (!await S("cog.state.mode === 'study' && cog.state.powers.join() === 'syllabus,paperweight'")
+      || (await move(power.x, power.y))?.title !== '课表') {
+    throw new Error('默认战斗预览未展示学习模式的初始增益');
+  }
+  await evalJs(`Object.assign(cog.state, { block: 10, powers: ['lamp'] });
+    Object.assign(cog.state.enemy, { block: 7, mech: 'thorns', dmg: cog.state.enemy.baseDmg + 4 })`);
+  await nextFrames(2);
+  const blueFrame = (cx) => S(`(() => {
+    const canvas = document.querySelector('#game');
+    const ctx = canvas.getContext('2d');
+    const box = canvas.getBoundingClientRect();
+    const p = cog.toScreen(${cx}, ${hpTop - 2});
+    const x = Math.floor((p.x - box.left) * canvas.width / box.width);
+    const y = Math.floor((p.y - box.top) * canvas.height / box.height);
+    const pixels = ctx.getImageData(x, y - 2, 1, 5).data;
+    return [0, 4, 8, 12, 16].some(i => pixels[i + 2] > 170 && pixels[i + 2] > pixels[i] + 32);
+  })()`);
+  if (power.x >= 100 || power.y <= topbar.h || power.y >= topbar.h + 60
+      || (await move(power.x, power.y))?.title !== '长明灯') {
+    throw new Error('增益没有在左上角正常悬停');
+  }
+  if (status.y <= hpY || !await blueFrame(layout.heroX) || !await blueFrame(layout.enemyX)) {
+    throw new Error('有格挡时双方血量条没有蓝色外圈，或图标不在血条下方');
+  }
+  const player = await move(layout.heroX + status.dx, status.y);
+  const enemy = await move(layout.enemyX + status.dx, status.y);
+  const thorns = await move(layout.enemyX + status.dx + status.step, status.y);
+  const buff = await move(layout.enemyX + status.dx + status.step * 2, status.y);
+  if (player?.title !== '护盾' || player.layers !== 10 || enemy?.title !== '护盾' || enemy.layers !== 7
+      || thorns?.title !== '反伤' || buff?.title !== '强化' || buff.layers !== 4) {
+    throw new Error('状态图标或层数错误：' + JSON.stringify({ player, enemy, thorns, buff }));
+  }
+  await evalJs('cog.state.block = 0; cog.state.enemy.block = 0');
+  await nextFrames(2);
+  if (await blueFrame(layout.heroX) || await blueFrame(layout.enemyX)
+      || await move(layout.heroX + status.dx, status.y)
+      || (await move(layout.enemyX + status.dx, status.y))?.title !== '反伤'
+      || await move(layout.axis, hpY)) {
+    throw new Error('护盾耗尽后边框或图标未消失，或说明不是仅悬停显示');
+  }
+}, async () => true);
+
+await boot(URL_ + '?dev=battle');
+await step('战斗顶栏：楼层准确，首次提交才计入题目覆盖进度，重答不重复计数', async () => {
   await evalJs(`(() => {
     const G = cog.state;
-    G.pending = null;
-    if (G.enemy) G.enemy.hp = Math.max(1, G.enemy.maxHp);
-    G.screen = 'battle';
-    G.hand.length = 0; G.ap = 0;
+    const [a, b] = G.runQuestions;
+    G.qLeft = [a, b, a];
+    G.hand = ['base:guard', 'base:guard', 'base:guard'];
   })()`);
+  const assertTopbar = async () => {
+    if (!await S(`(() => {
+      const { topbar, power } = cog.battleLayout().hud;
+      const canvas = document.querySelector('#game');
+      const ctx = canvas.getContext('2d');
+      const box = canvas.getBoundingClientRect();
+      return topbar.x === 0 && topbar.y === 0 && power.y > topbar.h
+        && [10, topbar.w / 2, topbar.w - 10].every(cx => {
+          const p = cog.toScreen(cx, 8);
+          const x = Math.floor((p.x - box.left) * canvas.width / box.width);
+          const y = Math.floor((p.y - box.top) * canvas.height / box.height);
+          return ctx.getImageData(x, y, 1, 1).data.slice(0, 3).join() === '25,29,25';
+        });
+    })()`)) throw new Error('进度栏没有贴住战斗画幅顶部并延伸至两侧');
+  };
+  const assertProgress = async (answered) => {
+    const { total, progress } = await S('({ total: cog.state.runQueue.length, progress: cog.battleLayout().hud.progress })');
+    if (total < 2 || progress.floor !== 1 || progress.answered !== answered || progress.unanswered !== total - answered) {
+      throw new Error('战斗进度统计错误：' + JSON.stringify({ total, progress, expected: answered }));
+    }
+  };
+  await assertProgress(0);
+  await assertTopbar();
+  for (const idx of [0, 1, 2]) await selectCard(idx);
+  await clickLabel('submit-combo');
+  for (const [right, before, after] of [[false, 0, 1], [true, 1, 2], [true, 2, 2]]) {
+    if (!await waitFor('opt')) throw new Error('没有显示进度测试题');
+    await assertTopbar();
+    if (!await S("cog.quiz().geom.y > cog.battleLayout().hud.topbar.h && !cog.hots().some(h => ['draw-pile', 'discard-pile', 'deck', 'endturn', 'submit-combo'].includes(h.label))")) {
+      throw new Error('答题面板覆盖顶栏，或答题期间仍可操作底栏');
+    }
+    await assertProgress(before);
+    const answer = await S('cog.state.panel.view.answer');
+    await clickLabel('opt', right ? answer : (answer + 1) % await S('cog.state.panel.view.options.length'));
+    await assertProgress(after);
+  }
+  if (!await waitReady()) throw new Error('进度测试后战斗没有解锁');
+}, async () => true);
+
+await boot(URL_ + '?dev=battle');
+await step('连招叠牌：卡牌飞到上方时缩小，双方立绘尺寸固定，点露边撤回', async () => {
+  await ensureQuestions();
+  await evalJs("cog.state.hand = ['base:strike', 'base:guard', 'base:strike']");
+  const sampleMove = async (idx, picked) => {
+    await evalJs(`(() => {
+      const frames = window.__queueFrames = [];
+      const tick = () => {
+        const layout = cog.battleLayout();
+        const card = layout.cards[${idx}];
+        const selected = cog.state.selected.includes(${idx});
+        frames.push({ ...card, creatureScale: layout.creatureScale });
+        if (frames.length < 240 && (selected !== ${picked} || card.moving)) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    })()`);
+    await selectCard(idx);
+    if (!await waitHand()) throw new Error('叠牌动画没有结束');
+    return S('window.__queueFrames');
+  };
+  if (!await waitHand()) throw new Error('手牌没有停稳');
+  const frames = await sampleMove(2, true);
+  const start = frames.findLast((f) => f.order < 0);
+  const end = frames.at(-1);
+  if (!start || end.y >= 250 || start.y < 600
+      || end.w > start.w * 0.6 || end.h > start.h * 0.6
+      || Math.abs(end.w / end.h - start.w / start.h) > 0.001
+      || !frames.some((f) => f.moving && f.y < start.y && f.y > end.y && f.w < start.w && f.w > end.w)
+      || start.creatureScale > 0.6 || frames.some((f) => f.creatureScale !== start.creatureScale)) {
+    throw new Error('没有边缩小边飞到上方出牌区，或人物立绘在变大变小');
+  }
+  const hand = await S('cog.battleLayout()');
+  const rest = hand.cards.filter((f) => f.order < 0);
+  if (rest.length !== 2 || Math.abs((rest[0].x + rest[1].x) / 2 - hand.axis) > 1) {
+    throw new Error('点选后剩余手牌没有在下方重新居中');
+  }
+  await selectCard(0);
+  await selectCard(1);
+  if (!await waitHand()) throw new Error('叠牌没有停稳');
+  const stack = await S('cog.battleLayout().cards.toSorted((a, b) => a.order - b.order)');
+  if (stack.map((f) => f.idx).join() !== '2,0,1' || stack.some((f, i) =>
+    i > 0 && !(f.x > stack[i - 1].x && f.x - stack[i - 1].x < f.w))) {
+    throw new Error('实体牌没有按点击顺序叠放：' + JSON.stringify(stack));
+  }
+  const back = await sampleMove(2, false);
+  if (!back.some((f) => f.moving && f.y > 400 && f.y < 600 && f.w > end.w)
+      || back.at(-1).y < 600 || !await S('cog.state.selected.join() === "0,1"')) {
+    throw new Error('没有从露边撤回正确的副本，或剩余顺序被打乱');
+  }
+}, () => true);
+
+await boot(URL_ + '?dev=battle');
+await step('五牌连招：先答完对、对、错、对、错，再逐张盖章和结算，整组最后弃置', async () => {
+  await ensureQuestions();
+  await evalJs(`Object.assign(cog.state, {
+    hand: ['base:guard', 'base:strike', 'base:guard', 'base:strike', 'base:strike'],
+    powers: [],
+  }); Object.assign(cog.state.enemy, { hp: 999, block: 0 })`);
+  const slots = [3, 1, 0, 2, 4];
+  for (const idx of slots) await selectCard(idx);
+  if (!await waitHand()) throw new Error('叠牌没有停稳');
+  const layout = await S('cog.battleLayout()');
+  const stack = layout.cards.toSorted((a, b) => a.order - b.order);
+  if (Math.abs((stack[0].x + stack.at(-1).x) / 2 - layout.axis) > 1
+      || (layout.heroX + layout.enemyX) / 2 !== layout.axis
+      || stack.some((c) => c.y !== stack[0].y)) {
+    throw new Error('队列与双方立绘没有沿中轴对齐：' + JSON.stringify(layout));
+  }
+  if (await S('cog.state.panel.k') !== 'none') throw new Error('确认前不应出题');
+  const snapshot = `({ hp: cog.state.enemy.hp, block: cog.state.block, stamina: cog.state.stamina,
+    hand: cog.state.hand, spent: cog.state.spentCards.length })`;
+  const before = await S(snapshot);
+  await clickLabel('submit-combo');
+
+  const expected = ['right', 'right', 'wrong', 'right', 'wrong'];
+  for (let i = 0; i < expected.length; i++) {
+    if (!await waitFor('opt')) throw new Error('没有显示题目 ' + i);
+    const q = await S('({ idx: cog.state.panel.idx, phase: cog.state.combo.phase, flip: cog.quiz().flipAt })');
+    if (q.phase !== 'answer' || q.idx !== slots[i] || (i > 0 && q.flip)) {
+      throw new Error('题目顺序不对，或后续题重复翻牌：' + JSON.stringify(q));
+    }
+    if (JSON.stringify(await S(snapshot)) !== JSON.stringify(before) || await S('cog.fx().discard > 0')) {
+      throw new Error('答题期间提前执行了卡牌效果或弃牌');
+    }
+    if (i === expected.length - 1) await evalJs(`(() => {
+      const trace = window.__comboReplay = [];
+      const deadline = performance.now() + 14000;
+      const tick = () => {
+        const line = cog.state.combo;
+        if (!line || performance.now() >= deadline) return;
+        if (line.phase !== 'answer') {
+          const play = { ...${snapshot}, phase: line.phase, at: line.at, locked: cog.locked(),
+            fx: cog.fx().discard, result: line.cards[line.at]?.result };
+          trace.push(play);
+        }
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    })()`);
+    const v = await S('cog.state.panel.view');
+    await clickLabel('opt', expected[i] === 'right' ? v.answer : (v.answer + 1) % v.options.length);
+  }
+
+  if (!await waitReady()) throw new Error('连招没有自动结算完');
+  const frames = await S('window.__comboReplay');
+  const verdicts = frames.filter((f, i) => f.phase === 'stamp'
+    && (i === 0 || frames[i - 1].at !== f.at || frames[i - 1].phase !== f.phase));
+  const resolved = expected.map((_, i) => frames.findLast((f) => f.phase === 'effect' && f.at === i));
+  const sweep = frames.filter((f) => f.phase === 'discard');
+  if (verdicts.map((f) => f.result).join() !== expected.join()
+      || resolved.some((f) => !f)
+      || frames.some((f) => !f.locked || (f.phase !== 'discard'
+        && (f.hand.length !== 5 || f.spent !== before.spent || f.fx > 0)))
+      || !sweep.some((f) => f.fx === 5 && f.hand.length === 0 && f.spent === before.spent + 5)) {
+    throw new Error('盖章、结算和整组弃牌的次序不符：' + JSON.stringify({ verdicts, resolved, sweep: sweep[0] }));
+  }
+  if (verdicts[0].hp !== before.hp
+      || resolved[0].hp >= before.hp || resolved[1].hp >= resolved[0].hp
+      || resolved[2].hp !== resolved[1].hp || resolved[2].block !== before.block
+      || resolved[3].block <= before.block || resolved[4].hp !== resolved[3].hp
+      || resolved[4].stamina !== before.stamina - 2) {
+    throw new Error('有错牌发动，或正确的牌没有按顺序生效：' + JSON.stringify(resolved));
+  }
+}, async () => await S('cog.state.hand.length === 0 && !cog.state.combo'));
+
+await step('手牌打空 → 可以结束回合', async () => {
   globalThis.__turnBefore = await S('cog.state.turn');
+  if (!await waitFor('endturn')) throw new Error('连招收尾后没有恢复结束回合');
   await clickLabel('endturn');
-  // 多段攻击会跨 tick 结算；点击被接受不代表下一回合已经开始。
   if (!await waitReady()) throw new Error('敌方回合未结算完');
 }, async () => (await S('cog.state.turn')) === globalThis.__turnBefore + 1);
 
-// 答错也要有演出，但**不能是攻击**：提灯焰一暗、屑在原地散掉，没有任何东西飞向敌人。
-// 这一步盯两件事：敌人一滴血不掉（不该有 dmg），以及"推迟"没把面板吞掉
-// —— 一旦 panelHold 卡住不归零，玩家就再也看不到解析。
 await boot(URL_ + '?dev=battle');
-await step('答错 → 没有攻击、敌人不掉血，反馈面板迟到但一定会来', async () => {
-  if (!await waitHand()) throw new Error('手牌一直没落位');
-  globalThis.__foeHp = await S('cog.state.enemy.hp');
-  // 记住这张牌是谁：下一步要查它到底回了牌堆还是进了弃牌堆。
-  // 必须挑知识卡 —— 基础牌不出题。
-  globalThis.__missIdx = await ensureKnowledge();
-  globalThis.__missId = await S(`cog.state.hand[${globalThis.__missIdx}]`);
-  globalThis.__learnMissHand = await evalJs('cog.state.hand.length');
-  await clickCard(globalThis.__missIdx);
-  // 先确认题目真的出来了，再去读选项 —— 否则读到的是上一屏的 undefined
-  if (!await waitFor('opt')) throw new Error('点牌之后没有出题');
-  // 挑一个「本次视图里」的错误选项：题库里的原始答案位置已经被打乱了
-  const pick = await evalJs(`(() => {
-    const v = cog.state.panel.view;
-    return { wrong: (v.answer + 1) % v.options.length };
-  })()`);
-  // 从选错前开始采样，避免错过解析出现前误播的飞行。
-  await evalJs(`(() => {
-    const { x, y, w, h } = cog.quiz().geom;
-    const center = { x: x + w / 2, y: y + h / 2 };
-    const before = cog.state.discard.length;
-    window.__missFlight = new Promise((resolve) => {
-      const frames = [];
-      let early = false;
-      let gap = false;
-      const deadline = performance.now() + 10000;
-      const tick = () => {
-        const quiz = cog.quiz();
-        const closed = cog.state.panel.k === 'none';
-        if (cog.fx().discard > 0 && cog.lastClick()?.label !== '继续') early = true;
-        if (!closed && quiz.flipAt) {
-          frames.push({ at: quiz.flipAt, face: quiz.entry, locked: cog.locked(), buttons: cog.hots().some(h => h.label === '继续') });
-        } else if (frames.length && !closed) {
-          gap = true;
-        }
-        if (closed || performance.now() >= deadline) resolve({ center, frames, before, early, gap });
-        else requestAnimationFrame(tick);
-      };
-      requestAnimationFrame(tick);
-    });
-  })()`);
-  await clickLabel('opt', pick.wrong);
-}, async () => {
-  // 面板此刻还没画出来（在等演出），但必须在两秒半之内出现
-  await expectFeedback('答错后');
-  const hp = await S('cog.state.enemy.hp');
-  return (await S('cog.state.panel.k')) === 'feedback'
-    && (await S('cog.state.panel.fb.right')) === false
-    && hp === globalThis.__foeHp;
-});
-
-await step('继续 → 解析框连续翻成牌面，落入弃牌堆', async () => {
-  if (await S('cog.state.panel.k') !== 'feedback') throw new Error('解析已被提前关闭');
-  await clickLabel('继续');
-  const { center, frames, before, early, gap } = await evalJs('window.__missFlight');
-  if (early) throw new Error('还在显示解析时就播放了弃牌飞行');
-  const first = frames[0];
-  const last = frames.at(-1);
-  if (gap || !first || first.face !== 'question' || last.face !== 'front'
-    || first.at.x !== center.x || first.at.y !== center.y
-    || frames.some((f, i) => !f.locked || f.buttons
-      || (i > 0 && (f.at.x > frames[i - 1].at.x || f.at.y < frames[i - 1].at.y)))) {
-    throw new Error('解析退场没有连续翻成牌面：' + JSON.stringify({ center, frames, gap }));
+await step('体力耗尽 → 跳过剩余题，整组弃置后自动进入敌方回合', async () => {
+  await ensureQuestions();
+  await evalJs("cog.state.hand = ['base:guard', 'base:strike']; cog.state.enemy.moves = [{ k: 'def', v: 0 }]; cog.state.stamina = 1");
+  await selectCard(0);
+  await selectCard(1);
+  if (!await waitFor('submit-combo')) throw new Error('没有提交按钮');
+  await clickLabel('submit-combo');
+  if (!await waitFor('opt')) throw new Error('提交后没有出题');
+  const before = await S('({ picked: JSON.stringify(cog.state.qPicked), bad: cog.state.runBad, turn: cog.state.turn })');
+  await clickLabel('opt', await S('(cog.state.panel.view.answer + 1) % cog.state.panel.view.options.length'));
+  if (!await S('cog.state.combo?.cards[1].result === "skipped" && cog.state.panel.k === "none"')) {
+    throw new Error('体力不足时没有跳过剩余牌');
   }
-  globalThis.__missDiscardBefore = before;
-}, async () => {
-  const st = await evalJs(`({
-    fx: cog.fx().discard,
-    added: cog.state.discard.slice(${globalThis.__missDiscardBefore}),
-    hand: cog.state.hand.length,
-  })`);
-  return st.fx === 0 && st.added.length === 1 && st.added[0] === globalThis.__missId
-    && st.hand === globalThis.__learnMissHand - 1;
-});
+  if (!await waitReady()) throw new Error('敌方回合没有结束');
+  const after = await S('({ picked: JSON.stringify(cog.state.qPicked), bad: cog.state.runBad, turn: cog.state.turn, stamina: cog.state.stamina, combo: cog.state.combo })');
+  if (after.picked !== before.picked || after.bad !== before.bad + 1
+      || after.turn !== before.turn + 1 || after.stamina !== 5 || after.combo) {
+    throw new Error('耗尽后多发了题或回合未正确恢复：' + JSON.stringify(after));
+  }
+}, async () => true);
 
 // ── 第二阶段：三个弹层各自点一次，确认按钮真的能按 ──
 await boot(URL_ + '?dev=rest');
@@ -2372,32 +2693,31 @@ await boot(URL_ + '?dev=battle');
 await step('三张同名卡：点第 3 张，被拿走的就是第 3 张', async () => {
   await evalJs(`(() => {
     cog.state.hand = ['base:strike', 'base:strike', 'base:strike', 'base:guard'];
-    cog.state.ap = 3;
-    window.__splices = [];
+    window.__removedSlots = [];
   })()`);
   if (!await waitHand()) throw new Error('手牌没有落位');
   // 手牌只存 id，三张基础斩击在规则上完全等价 ——「拿走的是第几份」从手牌内容
-  // 上看不出来。给 G.hand 套一层 Proxy，记下核心真正 splice 掉的下标。
+  // 上看不出来。给 G.hand 套一层 Proxy，记下批次收牌时真正滤掉的下标。
   await evalJs(`(() => {
     const real = cog.state.hand;
     cog.state.hand = new Proxy(real, {
       get(t, p) {
-        if (p === 'splice') {
-          return (...a) => { window.__splices.push(a[0]); return Array.prototype.splice.apply(t, a); };
-        }
+        if (p === 'filter') return (keep) => t.filter((id, idx) => {
+          if (keep(id, idx, t)) return true;
+          window.__removedSlots.push(idx);
+          return false;
+        });
         const v = Reflect.get(t, p);
         return typeof v === 'function' ? v.bind(t) : v;
       },
     });
   })()`);
-  await clickCard(2);
-  globalThis.__playIdx = await evalJs('window.__splices.slice()');
+  await answerCardCorrectly(2);
+  if (!await waitReady()) throw new Error('同名牌连招没有结算完');
+  globalThis.__playIdx = await evalJs('window.__removedSlots.slice()');
 }, async () => {
   const s = globalThis.__playIdx;
-  if (!s.length) throw new Error('点了之后手牌一张都没少');
-  // 以前一律走 `indexOf(id)`，点哪张都 splice 0：被拿走、飞出去的永远是
-  // 最左边那张，玩家读作"用的不是我点的这张"。
-  if (s[0] !== 2) throw new Error(`点的是第 3 张，被拿走的却是第 ${s[0] + 1} 张`);
+  if (s.join() !== '2') throw new Error('点的是第 3 张，实际离手的下标：' + s.join());
   return true;
 });
 
@@ -2444,7 +2764,7 @@ await boot(URL_ + '?dev=battle');
 await step('结束回合 → 3 张没打出的牌一张不落地全飞进弃牌堆', async () => {
   await evalJs(`(() => {
     const G = cog.state;
-    G.hand = ['base:strike', 'base:guard', 'c01'];
+    G.hand = ['base:strike', 'base:guard', 'c08'];
     G.draw = ['base:guard', 'base:guard', 'base:guard', 'base:guard', 'base:guard', 'base:strike'];
     G.discard = ['c02'];
     G.enemy.hp = 9999; G.enemy.maxHp = 9999; G.hp = 999; G.maxHp = 999;
@@ -2469,7 +2789,7 @@ await step('结束回合 → 3 张没打出的牌一张不落地全飞进弃牌�
   const peak = globalThis.__turnPeak ?? 0;
   if (peak < 3) throw new Error(`3 张旧手牌只飞出去 ${peak} 张：有牌没回弃牌堆`);
   const pile = globalThis.__turnDiscard ?? [];
-  for (const id of ['base:strike', 'base:guard', 'c01']) {
+  for (const id of ['base:strike', 'base:guard', 'c08']) {
     if (!pile.includes(id)) throw new Error(`${id} 没进弃牌堆`);
   }
   return true;
@@ -2597,7 +2917,7 @@ await step('开新的一局 → 断点清掉，再刷新首页不再提「继续
 });
 
 /* ── 机制联动回归：前一张牌真的改变后一张牌的数值 ──────────────
- * 这里验的是规则，不是演出：伤害数字必须随抽牌数 / 护甲 / 上一张牌 /
+ * 这里验的是规则，不是演出：伤害数字必须随抽牌数 / 护甲 / 攻击蓄势 /
  * 同名卡累计次数真实变化，卡面、答题面板、结算读的是同一份 liveStatOf。
  * ─────────────────────────────────────────────────────────────── */
 
@@ -2626,7 +2946,7 @@ await step('联动：四张牌的数值由战场状态现算，不是印死的',
   const L = await S('cog.links()');
   return L.live.c83 === 3 + L.drawn   // 本回合每抽 1 张 +1
     && L.live.c84 === L.block        // 当前护甲等额
-    && L.live.c85 === 3
+    && L.live.c85 === 0
     && L.live.c86 === 4;
 });
 
@@ -2640,11 +2960,11 @@ await step('联动：真的抽一张牌，「博览强记」的伤害当场 +1',
 });
 
 await step('联动：打出「续火」后，下一张牌的伤害真的翻倍', async () => {
-  globalThis.__dmg85 = await playRightId('c85');   // 自身 3 伤，留 ×2
+  globalThis.__dmg85 = await playRightId('c85');   // 纯效果，留 ×2
 }, async () => {
   const L = await S('cog.links()');
-  return globalThis.__dmg85 === 3
-    && L.next && L.next.mul === 2 && L.next.from === '续火'
+  return globalThis.__dmg85 === 0
+    && L.next && L.next.mul === 2 && L.next.hits === 0
     && L.live.c86 === 8;                     // 4 × 2
 });
 
@@ -2678,9 +2998,7 @@ await step('联动：护甲与抽牌数变化立刻改写攻击底数', async ()
 });
 
 await boot(URL_ + '?dev=battle');
-// 判定面板现在只在答错时出现（答对不再打断战场），这三步盯着它：
-// 同一块面板、几何不跳、没有闪断。解析从正确答案起读，不沿用答题时的滚动位置。
-await step('答错 → 判定：同一块面板，几何不跳、没有闪断', async () => {
+await step('长代码题 → 选项可滚动到并作答，自动播放结算', async () => {
   await waitHand();
   const idx = await ensureKnowledge();
   await clickCard(idx);
@@ -2692,7 +3010,6 @@ await step('答错 → 判定：同一块面板，几何不跳、没有闪断', 
     p.q = { ...p.q, q: '**输出是什么？**\\n' + code, explain: code };
   })()`);
   await nextFrames();
-  globalThis.__quizGeom = await S('cog.quiz().geom');
   const v = await S('cog.state.panel.view');
   if (await S('cog.hots().some(h => h.label === "opt")')) throw new Error('不可见选项仍可点击');
   const pt = await S(`(() => {
@@ -2710,53 +3027,9 @@ await step('答错 → 判定：同一块面板，几何不跳、没有闪断', 
   if (options.length !== v.options.length || options.some((h) => h.y + h.h > bottom)) {
     throw new Error('长代码题滚动后选项不可达，或热区越过内容区：' + JSON.stringify({ options, expected: v.options.length, pt }));
   }
-  // 把判定演出拉长，好稳定地验"面板没消失、结果还没展开"这一帧
-  await evalJs('cog.holdQuiz(2.2)');
   await clickLabel('opt', (v.answer + 1) % v.options.length);
-}, async () => {
-  const q = await S('cog.quiz()');
-  if (JSON.stringify(q.geom) !== JSON.stringify(globalThis.__quizGeom)) {
-    throw new Error('判定面板几何变了：' + JSON.stringify(q));
-  }
-  const cont = await evalJs(`cog.hots().filter((h) => h.label === '继续').length`);
-  const opts = await evalJs(`cog.hots().filter((h) => h.label === 'opt').length`);
-  return q.phase === 'settle' && cont === 0 && opts === 0;
-});
-
-await step('判定演出结束 → 解析共用答题面板尺寸与位置', async () => {
-  if (!await waitFor('继续', 45000)) throw new Error('结果区没有展开');
-}, async () => {
-  const q = await S('cog.quiz()');
-  return q.phase === 'result' && JSON.stringify(q.geom) === JSON.stringify(globalThis.__quizGeom)
-    && !await S('cog.hots().some(h => h.label === "opt")');
-});
-
-await step('长代码解析 → 正确答案与所选答案分开，继续按钮才退出', async () => {
-  if (!await waitUnlocked()) throw new Error('输入还锁着');
-  const p = await evalJs(`(() => {
-    const g = cog.quiz().geom;
-    return cog.toScreen(g.x + 60, g.y + 130);
-  })()`);
-  await clickPoint(p);
-  if (await S('cog.state.panel.k') !== 'feedback') throw new Error('点击解析正文关闭了答错页');
-  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
-  await nextFrames();
-  const review = await S('cog.quiz()');
-  const fb = await S('cog.state.panel.fb');
-  if (!review.manual || !review.review?.explained || review.review.answer !== fb.answer || review.review.choice !== fb.choice) {
-    throw new Error('长题解析未显示正确答案、所选答案和滚动区');
-  }
-  await clickLabel('继续');
-}, async () => waitReady());
-
-await boot(URL_ + '?dev=wrong');
-await step('短解析也保留，直到玩家点击继续', async () => {
-  await expectFeedback('答错后');
-  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 0, y: 0 });
-  await sleep(4900); // 越过旧版的自动关闭时限，确认读题不被打断。
-  if (!await S('cog.state.panel.k === "feedback" && !!cog.quiz().review')) throw new Error('解析被提前关闭');
-  await clickLabel('继续');
-}, async () => waitReady());
+  if (!await waitReady()) throw new Error('滚动答题后没有自动回到战斗');
+}, async () => (await S('cog.lastAnswer()?.right')) === false);
 
 await boot(URL_ + '?dev=report');
 await step('结算 → 再来一局 → 重新选模式', async () => {
@@ -2903,7 +3176,7 @@ await step('击败敌人 → 最后一击与退场播完后才显示奖励', asy
     };
     requestAnimationFrame(tick);
   })`);
-  await clickCard(0);
+  await answerCardCorrectly(0);
   globalThis.__victoryTransition = await transition;
 }, async () => {
   const v = globalThis.__victoryTransition;
@@ -2912,6 +3185,39 @@ await step('击败敌人 → 最后一击与退场播完后才显示奖励', asy
   }
   return true;
 });
+
+await step('五幕战场 → 按幕换景，答题保留所在幕背景', async () => {
+  // 取队列、立绘和面板之外的布景像素；不把手牌随机性算进场景签名。
+  const sample = (xs) => evalJs(`(() => {
+    const canvas = document.querySelector('#game');
+    const ctx = canvas.getContext('2d');
+    const dpr = canvas.width / innerWidth;
+    return JSON.stringify([132, 318, 468, 583].map(y =>
+      ${JSON.stringify(xs)}.map(x => {
+        const p = cog.toScreen(x, y);
+        return Array.from(ctx.getImageData(Math.floor(p.x * dpr), Math.floor(p.y * dpr), 1, 1).data);
+      })));
+  })()`);
+  const prints = new Set();
+  for (let stage = 1; stage <= 5; stage++) {
+    await boot(URL_ + '?dev=battle&stage=' + stage);
+    if (!await evalJs(`cog.state.screen === 'battle' && cog.state.stage === ${stage}`)) {
+      throw new Error('预览未进入第 ' + stage + ' 幕战斗');
+    }
+    prints.add(await sample([118, 490, 911, 1460]));
+  }
+  if (prints.size !== 5) throw new Error('不同幕复用了同一张战场背景');
+
+  const questionPrints = new Set();
+  for (const stage of [1, 4]) {
+    await boot(URL_ + '?dev=question&stage=' + stage);
+    if (!await evalJs(`cog.state.stage === ${stage} && cog.state.panel.k === 'question'`)) {
+      throw new Error('未在第 ' + stage + ' 幕进入答题');
+    }
+    questionPrints.add(await sample([1460, 1540]));
+  }
+  if (questionPrints.size !== 2) throw new Error('答题时丢失了所在幕的战场背景');
+}, async () => true);
 
 ws.close();
 chrome.kill();

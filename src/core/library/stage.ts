@@ -84,6 +84,13 @@ export function runPool(): Question[] {
   return G.runQuestions;
 }
 
+/** 顶栏只统计本局选定的题：答错也算已答，抽过但未提交不算。 */
+export function runQuestionProgress(): { answered: number; unanswered: number } {
+  let answered = 0;
+  for (const qid of G.runQueue) if (Object.hasOwn(G.qAnswered, qid)) answered += 1;
+  return { answered, unanswered: G.runQueue.length - answered };
+}
+
 /**
  * 按队列顺序取下 `n` 道，可能跨主题边界（一节走完了就接下一个主题）。
  * 队列走完就返回手上这些，不回头 —— 回头由 `takeQuestion` 的复用兜底。

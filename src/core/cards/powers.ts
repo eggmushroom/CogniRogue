@@ -1,4 +1,4 @@
-import { BAL } from '../model/data';
+import { BAL, LINK_POWER } from '../model/data';
 import type { EffOut } from '../model/effects';
 import type { CardId, PowerId } from '../model/types';
 import { G, setDeathGuard } from '../infra/state';
@@ -15,13 +15,10 @@ import { baseIdOf, deckCopies, defOf, hasPower, isUpgraded, upgradedId } from '.
 
 /** 结算层只读数字，不读牌名；字段名都是结算层要问的问题。 */
 export interface Rules {
-  apMax: number;
-  refund: number;
   draw: number;
   turnBlock: number;
   startBlock: number;
   answerDraw: number;
-  basicBlock: number;
   rewardPicks: number;
   /** 复习点回复几点生命 */
   restHp: number;
@@ -30,7 +27,10 @@ export interface Rules {
   dmgCut: number;
   carryBlock: number;
   endBlock: number;
-  inkDraw: number;
+  drawBlock: number;
+  selfHpCut: number;
+  guardAdd: number;
+  extraHits: number;
   reshuffleBlock: number;
   healOnKill: number;
   stageMaxHp: number;
@@ -56,13 +56,10 @@ export interface RulesCtx {
  */
 export function rulesStatic(): Rules {
   return {
-    apMax: BAL.baseAp,
-    refund: hasPower('librarycard') ? BAL.refund : 0,
     draw: BAL.drawPerTurn + (hasPower('board') ? BAL.boardDraw : 0),
     turnBlock: hasPower('lamp') ? BAL.lampBlock : 0,
     startBlock: BAL.startBlock + (hasPower('paperweight') ? BAL.paperweightBlock : 0),
     answerDraw: hasPower('mirrorcard') ? BAL.answerDrawCap : 0,
-    basicBlock: hasPower('syllabus') ? BAL.syllabusBlock : 0,
     rewardPicks: BAL.rewardPicks + (hasPower('sticky') ? BAL.stickyChoice : 0),
     restHp: BAL.restHp + (hasPower('mend') ? BAL.mendRest : 0),
     atkBonus: hasPower('press') ? BAL.pressAtk : 0,
@@ -70,7 +67,10 @@ export function rulesStatic(): Rules {
     dmgCut: hasPower('nightlight') ? BAL.nightCut : 0,
     carryBlock: hasPower('tab') ? BAL.tabCarry : 0,
     endBlock: hasPower('feather') ? BAL.featherBlock : 0,
-    inkDraw: hasPower('ink') ? BAL.inkDraw : 0,
+    drawBlock: hasPower('syllabus') ? LINK_POWER.drawBlock : 0,
+    selfHpCut: hasPower('ink') ? LINK_POWER.selfHpCut : 0,
+    guardAdd: hasPower('seed') ? LINK_POWER.guardAdd : 0,
+    extraHits: hasPower('ribbon') ? LINK_POWER.extraHits : 0,
     reshuffleBlock: hasPower('archive') ? BAL.archiveBlock : 0,
     healOnKill: hasPower('stamp') ? BAL.stampHeal : 0,
     stageMaxHp: BAL.stageMaxHp + (hasPower('tea') ? BAL.teaMaxHp : 0),
@@ -88,7 +88,6 @@ export function rulesOf(ctx: RulesCtx = {}): Rules {
   // 只在静态层上叠加「此刻」才成立的三项；其余字段原样透传。
   return {
     ...base,
-    apMax: base.apMax + (first && hasPower('hourglass') ? BAL.hourglassAp : 0),
     draw: base.draw
       + (hasPower('index') && handLeft <= BAL.indexHand ? BAL.indexDraw : 0)
       + (first && hasPower('dogear') ? BAL.dogearDraw : 0),
@@ -98,23 +97,24 @@ export function rulesOf(ctx: RulesCtx = {}): Rules {
 
 /** 卡面与结算共用；加在结算结果上，避免倍率把 +1 缩放成 0 或 1。 */
 export function applyCardBonus(out: EffOut, R: Rules = rulesOf()): EffOut {
-  if (!R.atkBonus && !R.blkBonus) return out;
+  if (!R.atkBonus && !R.blkBonus && !R.selfHpCut) return out;
   return {
     ...out,
     hits: R.atkBonus ? out.hits.map((h) => (h > 0 ? h + R.atkBonus : h)) : out.hits,
     blk: R.blkBonus && out.blk > 0 ? out.blk + R.blkBonus : out.blk,
+    selfHp: Math.max(0, out.selfHp - R.selfHpCut),
   };
 }
 
-/**
- * 每回合第一次打基础牌补格挡，不读题目池。只报预算：真正写进 G.block 由
- * settlement 的执行器在飘字那一刻统一做，否则一手牌会出现两个格挡写入点。
- */
-export function syllabusBasicBlock(): number {
-  const n = rulesOf().basicBlock;
-  if (!n || G.syllabusTurn === G.turn) return 0;
-  G.syllabusTurn = G.turn;
-  return n;
+/** 答对时附带的增益。这里只读，不花名额。 */
+export function correctExtras(used: Readonly<Partial<Record<PowerId, boolean>>>, drawn: number) {
+  const fresh = (id: PowerId) => hasPower(id) && !used[id];
+  return {
+    brush: fresh('brush') ? BAL.brushRepeat : 0,
+    bookmark: fresh('bookmark') ? BAL.bookmarkBlock : 0,
+    margin: fresh('margin') ? BAL.marginDraw : 0,
+    mirror: hasPower('mirrorcard') && drawn < BAL.answerDrawCap ? BAL.answerDraw : 0,
+  };
 }
 
 /** fight / stage / run 共用的记账。`table` 是 G 上那三张表里的一张。 */

@@ -171,7 +171,7 @@ export const FOES: FoeTpl[] = [
 
   /* ── 第 5 幕 · 禁书区 ── */
   {
-    key: 'whisperer', name: '低语者', type: 'fight', art: 'examiner', stage: 5, tag: '普通', hp: 104, hpStep: 2, dmg: 16, moves: [{ k: 'jam', n: 2 }, { k: 'atk', add: 2 }], mech: 'siphon', hue: 320,
+    key: 'whisperer', name: '低语者', type: 'fight', art: 'examiner', stage: 5, tag: '普通', hp: 104, hpStep: 2, dmg: 16, moves: [{ k: 'jam', n: 2 }, { k: 'atk', add: 2 }], hue: 320,
   },
   {
     key: 'blankleaf', name: '空页', type: 'fight', art: 'shard', stage: 5, tag: '普通', hp: 112, hpStep: 2, dmg: 16, moves: [{ k: 'atk', add: 1 }, { k: 'def', v: 20 }], hue: 320,
@@ -189,7 +189,7 @@ export const FOES: FoeTpl[] = [
     key: 'redactor', name: '遮字抄本', type: 'fight', art: 'redactor', stage: 5, tag: '普通', hp: 101, hpStep: 2, dmg: 16, moves: [{ k: 'jam', n: 1 }, { k: 'atk', add: -6, times: 2 }, { k: 'def', v: 14 }],
   },
   {
-    key: 'silencer', name: '缄默者', type: 'elite', art: 'inquisitor', stage: 5, tag: '精英', hp: 172, hpStep: 3, dmg: 19, moves: [{ k: 'atk', add: 3 }, { k: 'atk', add: -6, times: 2 }], mech: 'siphon', hue: 320,
+    key: 'silencer', name: '缄默者', type: 'elite', art: 'inquisitor', stage: 5, tag: '精英', hp: 172, hpStep: 3, dmg: 19, moves: [{ k: 'atk', add: 3 }, { k: 'atk', add: -6, times: 2 }], hue: 320,
   },
   {
     key: 'lethe', name: '忘川', type: 'elite', art: 'lethe', stage: 5, tag: '精英', hp: 182, hpStep: 3, dmg: 19, moves: [{ k: 'atk' }, { k: 'jam', n: 2 }, { k: 'atk', add: -7, times: 2 }, { k: 'buff', v: 2 }], mech: 'lethe',
@@ -202,33 +202,16 @@ export const FOES: FoeTpl[] = [
   },
 ];
 
-/**
- * 增益（power）：整局生效的印记，不进牌组。scope 取 `PowerScope`（always / fight / stage / run / instant）。
- */
+/** 增益改资源，不检查出牌类别或顺序。 */
+export const LINK_POWER = { drawBlock: 2, selfHpCut: 2, guardAdd: 2, extraHits: 1 } as const;
+
+/** 增益是整局生效的印记，不进牌组；scope 决定兑现时机。 */
 export const POWERS: PowerDef[] = [
-  {
-    id: 'librarycard', name: '借书证', color: '#9dbf9a',
-    scope: 'always',
-    card: '每次答对，退回 1 点行动力',
-    desc: '没有它时，答对不退行动力。',
-  },
-  {
-    id: 'hourglass', name: '沙漏', color: '#e8b64c',
-    scope: 'always',
-    card: '每场战斗的第一回合，行动力 +1',
-  },
   {
     id: 'index', name: '索引卡', color: '#6f9ee8',
     scope: 'always',
     card: '手牌少于 3 张时，每回合多抽 2 张',
     desc: '打空之后，下一回合补回来。',
-  },
-  {
-    id: 'binder', name: '装订线', color: '#4fd6cf',
-    scope: 'fight',
-    card: '每场第一次答错，伤害减「费用 × 2」，格挡减「费用 × 5」',
-    // 削减不等于"这次不算答错"：退款、错题簿、弃牌照旧。
-    desc: '这一手仍然算答错：不退行动力，牌照样进弃牌堆。',
   },
   {
     id: 'mirrorcard', name: '双面镜', color: '#a78bfa',
@@ -241,13 +224,6 @@ export const POWERS: PowerDef[] = [
     scope: 'always',
     card: '每回合开始获得 1 点格挡',
     desc: '和卡牌给的格挡叠加。',
-  },
-  {
-    id: 'marker', name: '荧光笔', color: '#d06fa8',
-    scope: 'fight',
-    card: '每场战斗第一次答对，退回的行动力 +1',
-    // 「退 2 点」只在有借书证时成立；测试开局没有借书证，那一场只退 1 点。
-    desc: '没有借书证也能退 1 点。',
   },
   {
     id: 'paperweight', name: '镇纸', color: '#8fb0c8',
@@ -275,7 +251,8 @@ export const POWERS: PowerDef[] = [
   {
     id: 'syllabus', name: '课表', color: '#9aa7d8',
     scope: 'always',
-    card: '每回合第一次打出基础牌，获得 1 点格挡',
+    card: `卡牌自身效果每抽到 1 张牌，获得 ${LINK_POWER.drawBlock} 点格挡`,
+    desc: '不计回合起手、双面镜等增益额外抽到的牌。',
   },
   {
     id: 'sticky', name: '便签', color: '#e6d05a',
@@ -397,13 +374,6 @@ export const POWERS: PowerDef[] = [
     desc: '多段攻击按这次的总伤害减 8，不是每段各减一次。',
   },
   {
-    id: 'clip', name: '回形针', color: '#9aa8b8',
-    scope: 'fight',
-    card: '每场战斗第一次打出 3 费及以上的牌，退回 2 点行动力',
-    // card 写「及以上」、desc 写「以上」，同一个门槛两种口径。留下真正装不下的那条。
-    desc: '3 费也算。',
-  },
-  {
     id: 'whistle', name: '口哨', color: '#c8b880',
     scope: 'fight',
     card: '每场战斗第一回合，敌人的第一次攻击落空',
@@ -466,7 +436,7 @@ export const POWERS: PowerDef[] = [
     card: '所有基础牌立即精炼',
   },
 
-  /* ── 第四批：挂在局内动作顺序上（结束回合、打第几张、洗牌、先打哪种牌） ── */
+  /* ── 局内节奏：结束回合、洗牌、效果放大 ── */
   {
     id: 'feather', name: '羽毛', color: '#d8c8a8',
     scope: 'always',
@@ -477,8 +447,7 @@ export const POWERS: PowerDef[] = [
   {
     id: 'ink', name: '墨水瓶', color: '#7f8fa8',
     scope: 'always',
-    card: '每回合第 3 张牌打出时，抽 1 张',
-    desc: '一回合只数一次。',
+    card: `卡牌造成的自伤减少 ${LINK_POWER.selfHpCut} 点`,
   },
   {
     id: 'archive', name: '档案盒', color: '#a89a78',
@@ -486,19 +455,14 @@ export const POWERS: PowerDef[] = [
     card: '每次洗牌，获得 2 点格挡',
   },
   {
-    id: 'pulse', name: '节拍器', color: '#d08a6c',
-    scope: 'fight',
-    card: '每场战斗第一次一回合打出 3 张牌，退回 1 点行动力',
-  },
-  {
-    id: 'varnish', name: '亮油', color: '#c8b878',
-    scope: 'fight',
-    card: '每场战斗第一次打出 0 费牌，抽 1 张',
-  },
-  {
     id: 'seed', name: '种纸', color: '#8fb08a',
-    scope: 'fight',
-    card: '每场战斗第一次打出攻击牌，获得 2 点格挡',
+    scope: 'always',
+    card: `卡牌自身提供格挡后，为下一张伤害牌蓄势：每段 +${LINK_POWER.guardAdd} 伤`,
+  },
+  {
+    id: 'ribbon', name: '缎带', color: '#c39d83',
+    scope: 'always',
+    card: `卡牌蓄势增加打击段数时，额外 +${LINK_POWER.extraHits} 次`,
   },
 ];
 
@@ -515,22 +479,22 @@ export interface ModeDef {
 }
 
 /**
- * 三个模式只差初始增益：学习 = 借书证 + 课表，复习 = 借书证，测试 = 无（退款与防御都靠捡）。
+ * 三个模式只差初始增益，不改变排牌、出题或体力规则。
  */
 export const MODES: ModeDef[] = [
   {
     id: 'study', icon: '学', name: '学习', color: '#8fc8b0',
-    desc: '两个初始增益。答对退行动力，每回合第一张基础牌补格挡。',
-    powers: ['librarycard', 'syllabus'],
+    desc: '课表与镇纸：卡牌抽牌时补格挡，开战时格挡更多。',
+    powers: ['syllabus', 'paperweight'],
   },
   {
     id: 'review', icon: '复', name: '复习', color: '#e8c86c',
-    desc: '只带借书证。答对退行动力，没有额外防御。',
-    powers: ['librarycard'],
+    desc: '课表：卡牌每实际抽到一张牌，就额外获得格挡。',
+    powers: ['syllabus'],
   },
   {
     id: 'test', icon: '测', name: '测试', color: '#d98b8b',
-    desc: '没有初始增益。答对不退行动力，也没有额外防御。',
+    desc: '没有初始增益。',
     powers: [],
   },
 ];
@@ -549,15 +513,13 @@ export const MODE_BY_ID = Object.fromEntries(
  * **只动血量、不动伤害**：伤害管"挡不挡得住"，血量管"打不打得完"。
  */
 export const BAL = {
-  /** 玩家初始血量、每回合行动力。 */
-  baseHp: 70, baseAp: 3,
+  /** 玩家初始血量、每回合答错额度。 */
+  baseHp: 70, staminaPerTurn: 5,
   /**
    * 敌人血量 / 伤害的整体偏移，只给 `npm run sim -- --hp=6` 这类平衡实验用；
    * 正式数值写在 `FOES` 里，默认 0 表示不加不减。
    */
   foeHpAdd: 0, foeDmgAdd: 0,
-  /** 借书证给的答对退款，一手最多 1 点；没有借书证时为 0。 */
-  refund: 1,
   /** 双面镜的规则：答对后抽几张、每回合最多几次；基础状态不生效。 */
   answerDraw: 1, answerDrawCap: 1,
   /** 每回合抽牌数，三种模式共用。 */
@@ -566,21 +528,15 @@ export const BAL = {
   lampBlock: 1,
   /** 第一批增益的数值（镇纸 / 折角 / 书签 / 橡皮）。 */
   paperweightBlock: 2, dogearDraw: 2, bookmarkBlock: 2, eraserBlock: 3,
-  /** 沙漏：第一回合多几点行动力。原来写死在 `rulesOf()` 里的 `+1`。 */
-  hourglassAp: 1,
-  /** 荧光笔：这一场第一次答对，在借书证之外多退几点。原来写死在 answer.ts。 */
-  markerPlus: 1,
   /** 索引卡：「手牌少于几张」的阈值。原来写死在 `handLeft <= 2`。 */
   indexHand: 2,
-  /** 墨水瓶 / 节拍器：第几张牌算数。原来两处各写死一个 3。 */
-  inkAt: 3, pulseCards: 3,
   /** 批注：每场第一次答对时额外抽牌 */
   marginDraw: 1,
   /** 草稿纸：每场第一次答错补抽几张 */
   scratchDraw: 1,
   /** 护角：精英 / BOSS 战开局额外格挡 */
   cornerBlock: 4,
-  /** 一场预抽几道题：牌组每 `qOf` 张知识卡领 `qPer` 道，另加 `qPad` 道余量。 */
+  /** 一场预抽几道题：牌组每 `qOf` 张可出手牌领 `qPer` 道，另加 `qPad` 道余量。 */
   qPer: 3, qOf: 5, qPad: 3,
   /**
    * 一道题被答过几次之后就不再抽到（跨局累计，读 `stagemem` 的 ok + bad）。
@@ -600,8 +556,6 @@ export const BAL = {
   runTopicQuota: 20,
   /** 修书胶：复习点回复量**额外**加几点（叠在 `restHp` 上，是加不是乘） */
   mendRest: 10,
-  /** 课表：每回合第一次打出基础牌补几点格挡 */
-  syllabusBlock: 1,
   /** 便签：战后选卡多给几个选项 */
   stickyChoice: 1,
   /* ── 第三批：数值按"多久响一次"分级（常驻 1 点，每场一次 2–3 点） ── */
@@ -626,18 +580,13 @@ export const BAL = {
   shelfCopies: 1,
   /** 抛光布：精炼一次额外加几点攻/挡 */
   polishUp: 2,
-  /** 胶水壶 / 封蜡 / 回形针 / 毛笔：一场一次的四个数 */
+  /** 封蜡 / 毡垫 / 毛笔：一场一次 */
   sealCut: 8,
-  clipRefund: 2,
   feltJunk: 2,
   brushRepeat: 1,
   /** 第四批：节奏型增益的数值 */
   featherBlock: 2,
-  inkDraw: 1,
   archiveBlock: 2,
-  pulseRefund: 1,
-  varnishDraw: 1,
-  seedBlock: 2,
   /** 账本：每幕第一次战后奖励多给几张 */
   ledgerPicks: 1,
   /** 地图册：每幕第一次复习额外回多少 */
@@ -650,8 +599,6 @@ export const BAL = {
   slimRemove: 2,
   /** 战后奖励的底数选项数，便签在这个数上加 `stickyChoice`。 */
   rewardPicks: 3,
-  /** 行动力的硬上限（所有行动力写入都经 `infra/write.ts`）。 */
-  apCap: 10,
   /** 每场战斗开局白送的格挡。 */
   startBlock: 4,
   /**
@@ -666,8 +613,6 @@ export const BAL = {
   stageMaxHp: 14,
   /** 复习点回复多少点生命（修书胶另加 `mendRest`）。固定点数，不跟最大生命走。 */
   restHp: 45,
-  /** 装订线：答错时每段伤害减「费用 × 这个数」，格挡减「费用 × `binderBlkCut`」。 */
-  binderAtkCut: 2, binderBlkCut: 5,
   /**
    * 各机制的量；怪身上写了 `mechV` 就用它自己的，没写读这里。
    *
@@ -677,7 +622,7 @@ export const BAL = {
    * 查表静默返回 0 —— 状态牌上写「你的格挡少 0 点」，结算也真的不剪格挡。
    */
   mech: {
-    thorns: 1, bulwark: 8, siphon: 1, haste: 1, leech: 4,
+    thorns: 1, bulwark: 8, haste: 1, leech: 4,
     reviewer: 3, fog: 1, lethe: 1, oblivion: 4, oblivionReduce: 3, pierce: 6,
   } satisfies Record<Mech, number> & { oblivionReduce: number },
 };
@@ -712,7 +657,6 @@ export function mechNote(e: Foe): string | null {
     case 'thorns': return `你每打出一次攻击，自己挨 ${v} 点（击杀不反伤；你的格挡挡不住）`;
     case 'bulwark': return `你答错，它 +${v} 格挡`;
     case 'fog': return `每回合少抽 ${v} 张`;
-    case 'siphon': return `被它打中，下回合 −${v} 行动力`;
     case 'haste': return `每回合攻击 +${v}`;
     case 'reviewer': return `一回合没答对，额外 ${v} 点`;
     // 穿透是固定点数，不是比例：格挡先减 v，剩下的才吸收。写「一半」会让

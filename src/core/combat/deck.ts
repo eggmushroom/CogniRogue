@@ -1,6 +1,6 @@
 import { BAL } from '../model/data';
 import { G, resetTurnState } from '../infra/state';
-import { grantBlock, resetAp, setApMax, setBlock, spendAp } from '../infra/write';
+import { grantBlock, setBlock } from '../infra/write';
 import { shuffle } from '../infra/util';
 import { JUNK_ID } from '../cards/registry';
 import { onceThisFight, rulesOf } from '../cards/powers';
@@ -15,15 +15,6 @@ export function startTurn(handLeft = G.hand.length) {
   // 直接调 startTurn（战斗开局、规则测试）就读此刻的手牌。
   const R = rulesOf({ handLeft });
   resetTurnState();
-  // 行动力上限也由 rulesOf 给（沙漏 +1），上限与当前值必须同源。
-  setApMax(R.apMax);
-  resetAp();
-  // 吸水：敌人上回合抽走的行动力在这里结账，挨打时当场扣等于没扣。
-  if (G.apDown > 0) {
-    const n = Math.min(G.apDown, Math.max(0, G.apMax - 1));
-    spendAp(n);
-    G.apDown = 0;
-  }
   // 格挡每回合重设：保底、开局、索引贴三笔都由规则表给，直接覆盖 G.block。
   setBlock(R.turnBlock + R.startBlock + G.carryBlock);
   G.carryBlock = 0;
@@ -36,14 +27,13 @@ export function startTurn(handLeft = G.hand.length) {
 
 /**
  * 回合结束：手里每一张牌都进弃牌堆，一张不留。
- * 打出去的牌在 play.ts 里已经进过了；这里收的是没打出去的、答错被胶水壶
- * 留下的、以及打不出去的杂念 —— 规则对它们一视同仁。
+ * 本回合结算过的牌直到现在才与剩余手牌一起进入可洗回的弃牌堆。
  * 返回回合结束时留在手里的张数，索引卡要靠它决定下一回合多抽几张。
  */
 export function discardHand(): number {
   const n = G.hand.length;
-  if (!n) return 0;
-  G.discard.push(...G.hand);
+  G.discard.push(...G.spentCards, ...G.hand);
+  G.spentCards = [];
   G.hand = [];
   return n;
 }

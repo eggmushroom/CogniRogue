@@ -1,6 +1,7 @@
 interface Hot {
   x: number; y: number; w: number; h: number;
   fn: () => void;
+  contains?: (x: number, y: number) => boolean;
   drag?: (dy: number) => void;
   /** 只给自动化测试认按钮用，运行时不参与任何判断。 */
   label?: string;
@@ -91,7 +92,7 @@ function sameBox(a: { x: number; y: number; w: number; h: number }, b: typeof a)
 function hit(x: number, y: number): Hot | null {
   for (let i = last.length - 1; i >= 0; i--) {
     const h = last[i];
-    if (x >= h.x && x <= h.x + h.w && y >= h.y && y <= h.y + h.h) return h;
+    if (inside(h, x, y) && (!h.contains || h.contains(x, y))) return h;
   }
   return null;
 }
@@ -104,8 +105,13 @@ export const hover = (x: number, y: number, w: number, h: number) =>
 export function onClick(
   x: number, y: number, w: number, h: number, fn: () => void, label?: string, idx?: number,
   cursor: 'default' | 'pointer' = 'pointer',
+  contains?: (x: number, y: number) => boolean,
 ) {
-  if (inputActive) building.push({ x: x + inputX, y: y + inputY, w, h, fn, label, idx, cursor });
+  if (!inputActive) return;
+  const dx = inputX, dy = inputY;
+  building.push({ x: x + dx, y: y + dy, w, h, fn, label, idx, cursor,
+    contains: contains && ((px, py) => contains(px - dx, py - dy)),
+  });
 }
 
 /** 背景命中区只挡点击，不提示这里有操作。 */
@@ -286,6 +292,6 @@ export function keyHandler(fn: (k: string) => void, edit?: (k: KeyIn) => boolean
     }
     if (e.key === 'Escape') fn('escape');
     else if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); fn('confirm'); }
-    else if (/^[1-9]$/.test(e.key)) fn(e.key);
+    else if (!e.repeat && /^[1-9]$/.test(e.key)) fn(e.key);
   });
 }

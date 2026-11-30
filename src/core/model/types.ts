@@ -1,5 +1,7 @@
 /** 领域模型。这一层不认识 canvas，也不认识 DOM。 */
 
+import type { EffOut } from './effects';
+
 export interface Question {
   /** 单道题的稳定编号，作答记录按它保存。 */
   qid: string;
@@ -56,42 +58,93 @@ export type CardKind = 'knowledge' | 'junk' | 'basic';
 /** 卡牌类别：攻击 / 防御 / 技能。按效果自动归类，见 `cardType()`。 */
 export type CardType = 'attack' | 'defense' | 'skill';
 
-/** 效果原型：`strike` 是基准，洞察破防、巩固堆挡、内化回血、串联分段、专注抽牌。 */
+/** 图标、配色与出牌演出。它不隐式添加打击、抽牌或穿透。 */
 export type Eff = 'strike' | 'pierce' | 'guard' | 'drain' | 'chain' | 'focus';
 
-/**
- * 单卡签名改动：只改"这张牌怎么花出去"，不改伤害与格挡的大小。
- * 数值本身写在卡表的 `atk` / `blk` 上 —— 这里再留一个倍率，就等于给同一张牌
- * 留了两套数，卡面写 7 打出来 9 的时候没人知道该改哪一处。
- */
-export interface EffMods {
-  /** 覆盖结算段数（串联默认 2 段，签名卡可以打 3 段） */
-  times?: number;
-  /** 每段命中回复几点生命（整数，不按伤害比例） */
-  healPer?: number;
-  /** 覆盖抽牌数（专注默认 1） */
-  draw?: number;
-  /** 打出后自己失去的生命，不是费用；结算走 `loseHp`。 */
-  selfHp?: number;
+export type CardResource = 'block' | 'drawn' | 'strikes' | 'selfPaid' | 'played';
+
+/** 固定量，或「基础值 + 每 N 个资源增加 M」；资源不是消耗。 */
+export type CardAmount = number | {
+  from: CardResource;
+  base?: number;
+  every?: number;
+  per?: number;
+};
+
+export interface CardAttack {
+  /** 每次打击的伤害，不是整张牌的总伤害。 */
+  damage: CardAmount;
+  /** 每张攻击牌必须显式给定打击次数，跟 art 无关。 */
+  count: number;
+  pierce?: boolean;
+  /** 每次实际造成生命伤害时，最多回复的生命。 */
+  drain?: number;
 }
 
-/** 出牌费用：0–3，或 `'x'` 表示花光剩余行动力并按点数结算。不写 = 1。 */
-export type CardCost = 0 | 1 | 2 | 3 | 'x';
+export interface CardPreparation {
+  addDamage?: number;
+  damageMultiplier?: number;
+  extraHits?: number;
+  blockMultiplier?: number;
+}
 
-/** 增益：整局生效，不抽、不花行动力、不占牌位；只由精英和幕 Boss 掉落。 */
+export interface CardEffects {
+  attack?: CardAttack;
+  block?: CardAmount;
+  draw?: number;
+  heal?: number;
+  selfHp?: number;
+  /** 锋芒：本回合后续的每次打击加几点伤害。 */
+  edge?: number;
+  prepare?: CardPreparation;
+}
+
+/** 已累积的临时效果。攻击和格挡各自消费，不会互相抢走。 */
+export interface StrikeBoost {
+  mul: number;
+  add: number;
+  hits: number;
+  guardMul?: number;
+}
+
+/** 精炼增量；只改变显式列出的能力，不自动往牌上加另一种效果。 */
+export interface CardUp {
+  damage?: number;
+  count?: number;
+  block?: number;
+  drain?: number;
+  draw?: number;
+  heal?: number;
+  selfHp?: number;
+  edge?: number;
+  prepare?: CardPreparation;
+}
+
+/** 知识卡只保存设计，不含题目。存档通过稳定 ID 还原牌，包括精炼副本。 */
+export interface CardDef {
+  id: string;
+  name: string;
+  eff: Eff;
+  effects: CardEffects;
+  up?: CardUp;
+  kind: CardKind;
+  type?: CardType;
+}
+
+/** 增益：整局生效，不抽、不占牌位；只由精英和幕 Boss 掉落。 */
 export type ModeId = 'study' | 'review' | 'test';
 
 export type PowerId =
-  | 'librarycard' | 'hourglass' | 'index' | 'binder' | 'mirrorcard' | 'lamp' | 'marker'
+  | 'index' | 'mirrorcard' | 'lamp'
   | 'paperweight' | 'dogear' | 'bookmark' | 'sticky' | 'syllabus' | 'eraser'
   // 答错相关 + 学习向
   | 'slipcase' | 'scratch' | 'loupe' | 'margin' | 'corner' | 'mend'
   // 按作用域补齐
   | 'press' | 'code' | 'nightlight' | 'board' | 'tab' | 'stamp' | 'tea'
-  | 'shelf' | 'polish' | 'gluepot' | 'seal' | 'clip' | 'whistle' | 'felt'
+  | 'shelf' | 'polish' | 'gluepot' | 'seal' | 'whistle' | 'felt'
   | 'brush' | 'ledger' | 'atlas' | 'wish' | 'spine' | 'exlibris' | 'slim' | 'resin'
-  // 局内节奏：回合结束、第 3 张、洗牌、第一张 0 费 / 攻击牌
-  | 'feather' | 'ink' | 'archive' | 'pulse' | 'varnish' | 'seed';
+  // 局内节奏：回合结束、洗牌、效果放大
+  | 'feather' | 'ink' | 'archive' | 'seed' | 'ribbon';
 
 /**
  * 增益多久兑现一次：`always` 常驻（由 `rulesOf` 折成数字）、`fight` 每场一次、
@@ -115,95 +168,6 @@ export interface PowerDef {
   color: string;
   /** 多久兑现一次。见 `PowerScope` */
   scope: PowerScope;
-}
-
-/**
- * 联动：数值由前几张牌留下的战场状态换算，也能给下一张留下加成。
- * 读抽牌数 / 格挡、本场打出次数、或给下一张留倍率。
- * 展示与结算都走 `liveStatOf`，卡面数字和实际伤害必须同源。
- */
-export interface CardLink {
-  /** 攻击底数从哪个战场状态换算；不写就用卡面 atk。换算是 1:1，没有系数 */
-  atkFrom?: 'drawn' | 'block';
-  /** 状态为 0 时的保底攻击底数，默认 0 */
-  floor?: number;
-  /** 本场每打出过一次这张牌，它自己下次多多少攻击底数 */
-  grow?: number;
-  /** 打出后给下一张牌留下的伤害倍率，默认 1 */
-  nextMul?: number;
-  /** 打出后给下一张牌留下的固定攻击底数加数 */
-  nextAdd?: number;
-  /** 卡面右下角的一句短说明：数值从哪来 */
-  note: string;
-}
-
-/**
- * 精炼（升级）一张卡时，**除了底数之外**还要改什么。
- *
- * 早先精炼只做一件事：攻、挡各 +3。结果是所有卡的相对收益由「原值多大」决定 ——
- * 0 费牌 +200%，3 费牌 +15%，于是"挑哪张精炼"永远只有一个答案。
- * 现在每张卡可以声明自己该长在哪：抽牌牌多抽、联动牌多长、自伤牌少流、
- * 贵牌降费。没写的字段走默认（见 `registry.ts::applyUp`）。
- *
- * 只有加减，没有倍率 —— 与「数值只用整数」同一条规矩。
- * 每一项都是**增量**，正数变强、负数变便宜，`npm run cards` 会断言净效果必须为正。
- */
-export interface CardUp {
-  /** 底数额外加几点（默认 `UP_GAIN`）。纯防御牌可以只加格挡：`{ atk: 0 }`。 */
-  atk?: number;
-  blk?: number;
-  /** 每段命中多回几点血（内化牌） */
-  healPer?: number;
-  /** 多抽几张（专注牌） */
-  draw?: number;
-  /** 自伤少几点；写成负数就是变强 */
-  selfHp?: number;
-  /** 多打几段（串联牌）。段数翻倍是乘法级的收益，所以只有它按段数加 */
-  times?: number;
-  /** 费用降几点（最低 0）。降费本身就是这张牌的升级方向，不再额外加底数 */
-  cost?: number;
-  /** 联动牌的「每打出一次长多少」多加几点（`link.grow`） */
-  grow?: number;
-  /** 下一张的倍率加多少（`link.nextMul`） */
-  nextMul?: number;
-}
-
-/** 一张知识卡：只有卡面，没有题；题目在点开时从当前阶段的 BANK 抽。 */
-export interface CardDef {
-  /**
-   * 稳定短键（`c00`…），与当前题库内容无关；存档/记忆只认它。
-   * **这是定义 id，不是副本身份**：同名的多份副本共用它，副本由所在数组的
-   * 下标区分；精炼过的那一份额外带 `+`（`c05+` 仍查回这张 `c05`）。
-   */
-  id: string;
-  /** 牌名：游戏化的名字，刻意不等于知识点名，不泄露答案。 */
-  name: string;
-  /** 效果底数：伤害与格挡的基数，实际值由 effect 折算 */
-  atk: number;
-  blk: number;
-  /**
-   * 打出这张牌要付的行动力。不写 = 1。
-   * 答错不扣行动力，但这一手作废并消耗本场一道新题。
-   */
-  cost?: CardCost;
-  /** 答题配置值。知识卡为 99，基础牌为 0。 */
-  ask: number;
-  /** 这张卡怎么把上面的数字花出去 */
-  eff: Eff;
-  /** 这张卡相对效果原型的签名改动；不写就是原型默认 */
-  mods?: EffMods;
-  /** 会不会和别的手牌发生**机制**联动；不写就是一张数值恒定的牌 */
-  link?: CardLink;
-  /**
-   * 精炼后额外改哪些字段。不写就走默认：攻、挡各 +`UP_GAIN`。
-   * 写了就以写下的为准 —— 只写 `{ draw: 1 }` 的牌精炼后只多抽一张，不加攻挡。
-   */
-  up?: CardUp;
-  junk?: boolean;
-  /** 身份。工厂与解析层写入；旧 JSON 包没写时由 cardKind() 回落推导。 */
-  kind?: CardKind;
-  /** 类别（攻击/防御/技能）。不写就按 kind + eff 自动推导，见 cardType()。 */
-  type?: CardType;
 }
 
 export interface Pack {
@@ -241,7 +205,7 @@ export interface Move {
  * 敌人机制，每条只改一件玩家已经会做的决定：
  *   reviewer 一回合没答对就多挨 3 点 · pierce 你的格挡先少 6 点 · leech 你答错它回血
  *   oblivion 抓你错得最多的主题 · lethe 你每错一次它 +1 攻 · thorns 打它被反伤
- *   bulwark 你答错它叠格挡 · fog 每回合少抽 1 张 · siphon 打中你扣下回合行动力
+ *   bulwark 你答错它叠格挡 · fog 每回合少抽 1 张
  *   haste 每回合 +1 攻
  *
  * 注释里的数字只是默认值；真正生效的量和玩家读到的那句话都由
@@ -249,7 +213,7 @@ export interface Move {
  */
 export type Mech =
   | 'reviewer' | 'pierce' | 'oblivion' | 'leech' | 'lethe'
-  | 'thorns' | 'bulwark' | 'fog' | 'siphon' | 'haste';
+  | 'thorns' | 'bulwark' | 'fog' | 'haste';
 
 /** 一幕：100 层分五幕，每幕 20 层，有自己的色相与机制母题。 */
 export interface StageDef {
@@ -302,6 +266,8 @@ export interface FoeTpl {
 }
 
 export interface Foe extends FoeTpl {
+  /** 开战时的攻击值；后续 e.dmg 增加的部分显示为强化层数。 */
+  baseDmg: number;
   maxHp: number;
   hp: number;
   block: number;
@@ -377,9 +343,7 @@ export interface Feedback {
   heal: number;
   /** 专注抽的牌 */
   draw: number;
-  apNote: string;
-  /** 这一手的伤害里有多少来自前序出牌 / 联动。 */
-  linkNote: string;
+  note: string;
   explain: string;
   question: string;
   options: string[];
@@ -443,6 +407,25 @@ export interface ModelForm {
   connection: boolean;
 }
 
+export interface ComboCard {
+  id: CardId;
+  result: 'pending' | 'right' | 'wrong' | 'skipped';
+  /** 已提交的答案快照，等整批答完才结算。 */
+  response?: { choice: number; q: Question; view: QView };
+  /** 只给实际发动的牌，保留到整组弃置。 */
+  applied?: EffOut;
+  recover?: boolean;
+}
+
+export interface Combo {
+  /** 原始手牌下标，在整批弃牌前保持不变。 */
+  slots: number[];
+  cards: ComboCard[];
+  at: number;
+  phase: 'answer' | 'stamp' | 'effect' | 'discard';
+  misses: number;
+}
+
 export type Panel =
   | { k: 'none' }
   /** 开局选模式：学习 2 / 复习 1 / 测试 0 个初始增益，其余规则不变。 */
@@ -454,7 +437,6 @@ export type Panel =
   | { k: 'topic'; mode: ModeId | null; picks: string[]; msg?: string; loading?: boolean }
   /** `q` 是点开那一刻抽到的题目快照，答题期间不随题库变。 */
   | { k: 'question'; idx: number; qid: string; topic: string; q: Question; view: QView }
-  | { k: 'feedback'; fb: Feedback }
   | { k: 'reward'; cards: CardDef[]; ledger?: boolean }
   /**
    * 精英 / Boss 掉落；只有一个 id，没有"要不要拿"。
@@ -566,8 +548,12 @@ export interface GameState {
   hp: number;
   maxHp: number;
   block: number;
-  ap: number;
-  apMax: number;
+  stamina: number;
+  /** 排牌阶段的手牌下标，按点击顺序。 */
+  selected: number[];
+  combo: Combo | null;
+  /** 本回合已出过的牌，下回合才参与洗牌，避免抽牌无限重抽自己。 */
+  spentCards: CardId[];
   turn: number;
   enemy: Foe | null;
   /** 三个牌堆同样只放 id，表现层按 id 认飞行记录。 */
@@ -586,8 +572,6 @@ export interface GameState {
   eventsSeen: string[];
   /** 本场还没点开过的新题；用完不锁牌，`takeQuestion` 会改问被问得最少的题。 */
   qLeft: Question[];
-  /** 取消答题时保留题目与选项视图；同一局内重开必须继续回答这一题。 */
-  pendingQuestion: { q: Question; view: QView } | null;
   /** 本局每题被抽到几次；到 3 次不再进新题池。跨场保留，`startRun` 清。 */
   qPicked: Record<string, number>;
   /**
@@ -603,6 +587,8 @@ export interface GameState {
   runId: string;
   /** 队列游标。它是**唯一的**消耗位置，抽题只许往前走。 */
   runCursor: number;
+  /** 本局实际提交过答案的题号（对错都算；不把抽取或重答当成覆盖新题）。 */
+  qAnswered: Record<string, true>;
   /**
    * 本局已经答对过的题：答对即出局，这一局不再抽它，把位置让给还没学会的。
    * 局内每道题最多答对一次，所以它只增不减；`startRun` 清。
@@ -622,24 +608,24 @@ export interface GameState {
   carryBlock: number;
   /** 抛光布让精炼多给几点；`statOf` 读它。放 G 上是为了不反向依赖 `rulesOf`。 */
   upGrade: number;
-  /** 荧光笔留给这一手的额外退款，只活一手。 */
-  markerRefund: number;
-  /** 课表这一回合是否已给过基础牌格挡；存回合号，`startBattle` 归零。 */
-  syllabusTurn: number;
   /** 本局靠答对额外抽到的张数，只给结算页用 */
   answerDraws: number;
   /** 本回合靠答对抽了几张，受 `BAL.answerDrawCap` 限制，`startTurn` 清零 */
   answerDrawsThisTurn: number;
-  /** 本回合实际抽到手的牌数（起手 / 专注 / 答对 / 补抽都算），`atkFrom:'drawn'` 读它。 */
+  /** 本回合实际抽到手的牌（含起手）。 */
   drawnThisTurn: number;
-  /** 本回合真正生效的牌数（答错不计），墨水瓶 / 节拍器读它。 */
+  /** 本回合已结算的攻击次数；打进格挡也算一次。 */
+  strikesThisTurn: number;
+  /** 本回合因卡牌代价而实际失去的生命，不包括敌人的反伤。 */
+  selfPaidThisTurn: number;
+  /** 本回合后续每段伤害的固定加数。 */
+  edge: number;
+  /** 本回合真正生效的牌数（答错不计）。 */
   cardsThisTurn: number;
   /** 本场每张牌打出过几次，按牌种记（剥掉 `+`）；`grow` 读它，`startBattle` 清。 */
   cardPlays: Record<string, number>;
-  /** 上一张牌留给下一张的加成；只有真正打出去才消耗。 */
-  nextBoost: { mul: number; add: number; from: string } | null;
-  /** 下回合要扣的行动力（siphon），`startTurn` 结算并清零。 */
-  apDown: number;
+  /** 已积累、留给下一张实际有攻击段的牌的加成。 */
+  nextBoost: StrikeBoost | null;
   /** 本场每回合少抽几张（fog）。`startBattle` 按怪物机制写入，跨场必须清零。 */
   drawCut: number;
   runOk: number;

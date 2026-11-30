@@ -2,7 +2,8 @@ import { g, roundRect, wrapText } from './canvas';
 import { onClick, hover, pointer } from '../input';
 import { C, PRESS, font, FONT_TITLE, FONT_UI, FONT_NUM, withAlpha } from './theme';
 import { EFFS, effFace } from '../core/model';
-import { cardKind, cardType, costGlyph, isXCost, CARD_TYPE_META } from '../core/cards';
+import { cardKind, cardType, CARD_TYPE_META } from '../core/cards';
+import { cardRuleOf, dynamicAmount } from '../core/cards/synergy';
 import type { CardDef, EffOut } from '../core/model';
 import { drawArtIcon, type ArtIconName } from './art/icons';
 import { reduceMotion } from './motion';
@@ -205,34 +206,8 @@ export interface CardOpts {
   hovered?: boolean;
   /** 卡内底部注脚，精炼和奖励的数值预览用。 */
   note?: string;
-  rule?: string;
-  /** 只有手牌传，付不起时费用数字转红。 */
-  afford?: boolean;
-}
-
-/** 费用数字：白常态、金 X、红付不起。 */
-function drawCostMark(
-  left: number, midY: number, s: number, glyph: string,
-  o: { x: boolean; afford: boolean },
-) {
-  const col = !o.afford ? C.red : o.x ? C.gold : C.ink;
-  const size = 19 * s;
-  g.save();
-  g.font = font(size, 800, FONT_UI);
-  g.textAlign = 'left';
-  const m = g.measureText(glyph);
-  // 老浏览器没有 actualBoundingBox，退回 0.72em 常见 cap height。
-  const asc = m.actualBoundingBoxAscent ?? size * 0.72;
-  const desc = m.actualBoundingBoxDescent ?? 0;
-  const y = midY + (asc - desc) / 2;
-  // 描边先画，再填色：和效果行里的伤害数字同一套宽窄，牌面上"数字"这一族长得一样
-  g.lineJoin = 'round';
-  g.lineWidth = Math.max(2, 3 * s);
-  g.strokeStyle = C.void;
-  g.strokeText(glyph, left, y);
-  g.fillStyle = col;
-  g.fillText(glyph, left, y);
-  g.restore();
+  /** 数字来自实际结算，不再用「最多」等前缀；卡牌自己的规则不变。 */
+  applied?: boolean;
 }
 
 /** 卡面绘制拆出来的各段；每段自己 save/restore，不依赖上一段留下的画布状态。 */
@@ -249,7 +224,8 @@ function drawCardFrame(
   panel(x, y + 4, w, h, { fill: C.void, stroke: 'none' });
   panel(x, y, w, h, {
     fill: raised ? C.panelHi : PRESS.card,
-    stroke: withAlpha(edge, opts.up || raised ? 1 : 0.56), accent: edge,
+    stroke: withAlpha(edge, opts.up || raised ? 1 : 0.56),
+    accent: edge,
   });
   if (raised) cutRule(x + 12, y + h - 8, w - 24, edge, 0.82);
 }
@@ -257,16 +233,8 @@ function drawCardFrame(
 function drawCardHeader(
   x: number, y: number, w: number, s: number, pad: number,
   kind: CardKindView, typeMeta: { name: string; color: string }, eff: EffView,
-  card: CardDef, opts: CardOpts,
 ) {
-  // 费用：左上角，与右上角类别徽章同一条中心线。
-  if (kind !== 'junk') {
-    drawCostMark(x + pad, y + 30 * s, s, costGlyph(card), {
-      x: isXCost(card), afford: opts.afford !== false,
-    });
-  }
-
-  // 类别徽章：右上角，知识卡写「类别·效果」，基础牌只写类别。
+  // 右上角写类别；知识卡的徽章按效果着色。
   const badgeName = typeMeta.name;
   const badgeColor = kind === 'basic' ? typeMeta.color : eff.color;
   if (kind !== 'junk') {
@@ -314,89 +282,78 @@ function drawCardNote(x: number, y: number, w: number, h: number, r: number, pad
 
 interface CardEffectsView {
   x: number;
-  w: number;
   s: number;
   pad: number;
   kind: CardKindView;
   face: FaceView;
   per: number;
-  xc: boolean;
   nameLines: string[];
   by0: number;
   lh: number;
   eh: number;
   bodyCol: string;
   ruleLines: string[];
-  eff: EffView;
+  attackScales: boolean;
+  blockScales: boolean;
+  applied: boolean;
+  show: { damage: boolean; block: boolean; heal: boolean; draw: boolean };
+}
+
+// 乘数和正负号跟随数字，不落成普通正文，例如 3×5、×2、+1。
+const CARD_NUMBER = /([+−×-]?\d+(?:\.\d+)?(?:×\d+)?)/g;
+
+function cardEffectText(label: string, s: number, numberSize: number, paint?: { x: number; y: number; body: string; value: string }) {
+  const bodyFont = font(Math.round(14 * s), 400, FONT_UI);
+  const valueFont = font(Math.round(numberSize * s), 700, FONT_NUM);
+  let width = 0;
+  label.split(CARD_NUMBER).forEach((run, i) => {
+    if (!run) return;
+    const isNumber = i % 2 === 1;
+    g.font = isNumber ? valueFont : bodyFont;
+    if (paint) {
+      g.textAlign = 'left';
+      g.fillStyle = isNumber ? paint.value : paint.body;
+      g.fillText(run, paint.x + width, paint.y);
+    }
+    width += g.measureText(run).width;
+  });
+  return width;
 }
 
 function drawCardEffects(c: CardEffectsView) {
-  const { x, s, pad, kind, face, per, xc, nameLines, by0, lh, eh, bodyCol, ruleLines, eff } = c;
+  const { x, s, pad, kind, face, per, nameLines, by0, lh, eh, bodyCol, ruleLines, attackScales, blockScales, applied, show } = c;
   const ey = by0 + nameLines.length * lh + 9 * s;
-  const effLine = (pre: string, num: number, suf: string, yy: number, col: string) => {
-    const ns = String(num);
-    const small = Math.round(14 * s);
-    const big = Math.round(18 * s);
-    g.textAlign = 'left';
-    g.font = font(small, 400, FONT_UI);
-    g.fillStyle = bodyCol;
-    if (pre) g.fillText(pre, x + pad, yy);
-    const w1 = pre ? g.measureText(pre).width : 0;
-    let w2 = 0;
-    if (num > 0) {
-      g.font = font(big, 800, FONT_UI);
-      w2 = g.measureText(ns).width;
-      g.fillStyle = kind === 'junk' ? C.faint : col;
-      g.fillText(ns, x + pad + w1, yy);
-    }
-    if (suf) {
-      g.font = font(small, 400, FONT_UI);
-      g.fillStyle = bodyCol;
-      g.fillText(suf, x + pad + w1 + w2, yy);
-    }
-  };
+  const effLine = (label: string, y: number, value = bodyCol, size = 19) =>
+    cardEffectText(label, s, size, { x: x + pad, y, body: bodyCol, value });
   if (kind === 'junk') {
-    effLine('无法打出', 0, '', ey, C.faint);
+    effLine('无法打出', ey);
   } else {
-    // 逐行往下排，X 费牌的第三行不会压到上一行。
+    // 逐行绘制卡面效果。
     let ly = ey;
-    if (per > 0) {
-      const many = face.hits > 1 ? `${face.hits}` : '';
-      // X 费牌的数字是每一点行动力的量，后缀写 ×X，串联是 ×2X。
-      const suf = xc ? ` 点伤害 ×${many}X`
-        : face.hits > 1 ? ` 点伤害 ×${many}` : ' 点伤害';
-      effLine('', per, suf, ly, C.numDmg);
+    if (show.damage) {
+      const damage = face.hits > 1 ? `${per}×${face.hits}` : String(per);
+      effLine(`${attackScales ? '当前 ' : ''}${damage} 点伤害`, ly, C.numDmg);
       ly += eh;
     }
-    if (face.blk > 0) { effLine('', face.blk, xc ? ' 点格挡 ×X' : ' 点格挡', ly, C.numBlk); ly += eh; }
-    else if (face.pierce) { effLine('无视格挡', 0, '', ly, eff.color); ly += eh; }
-    else if (face.healMax > 0) {
+    if (show.block) { effLine(`${blockScales ? '当前 ' : ''}${face.blk} 点格挡`, ly, C.numBlk); ly += eh; }
+    if (face.pierce && per > 0) { effLine('无视格挡', ly); ly += eh; }
+    if (show.heal) {
       // 「最多」按实际打进去的伤害算，被格挡的部分不回。
-      effLine('最多回复 ', face.healMax, xc ? ' 点生命 ×X' : ' 点生命', ly, eff.color);
+      effLine(`${applied ? '' : '最多'}回复 ${face.healMax} 点生命`, ly, C.numHeal);
       ly += eh;
-    } else if (face.drawMax > 0) {
+    }
+    if (show.draw) {
       // 抽牌堆和弃牌堆都空时抽不满，牌面写的是上限。
-      effLine('最多抽 ', face.drawMax, ' 张牌', ly, eff.color);
+      effLine(`${applied ? '' : '最多'}抽 ${face.drawMax} 张牌`, ly, C.numDraw);
       ly += eh;
     }
     if (face.selfHp > 0) {
       // 自伤不是费用，单独占效果区一行。
-      effLine('失去 ', face.selfHp, ' 点生命', ly, C.red);
-      ly += eh;
-    }
-    // X 是这回合剩下的行动力，不是固定数字。
-    if (xc) {
-      g.textAlign = 'left';
-      g.font = font(Math.round(12.5 * s), 700, FONT_UI);
-      g.fillStyle = withAlpha(C.gold, 0.8);
-      g.fillText('耗尽全部行动力', x + pad, ly + 1 * s);
+      effLine(`失去 ${face.selfHp} 点生命`, ly, C.numCost);
       ly += eh;
     }
     for (const ln of ruleLines) {
-      g.textAlign = 'left';
-      g.font = font(Math.round(14 * s), 400, FONT_UI);
-      g.fillStyle = bodyCol;
-      g.fillText(ln, x + pad, ly);
+      effLine(ln, ly, C.numRule, 16);
       ly += eh;
     }
   }
@@ -434,39 +391,43 @@ export function drawCard(
   const pad = w * 0.09;
   const s = w / 220;
 
-  const xc = isXCost(card);
   const lh = 26 * s;
   const eh = 24 * s;
 
-  drawCardHeader(x, y, w, s, pad, kind, typeMeta, eff, card, opts);
-
+  drawCardHeader(x, y, w, s, pad, kind, typeMeta, eff);
   g.font = font(Math.round(21 * s), 700, FONT_TITLE);
   const nameLines = kind === 'junk' ? ['杂念'] : wrapText(card.name, w - pad * 2).slice(0, 2);
   const by0 = y + 71 * s;
+  const effectsY = by0 + nameLines.length * lh + 9 * s;
+  const bottomY = y + h - 15 * s;
+  const applied = opts.applied ?? false;
+  const show = {
+    damage: per > 0 || (applied && !!card.effects.attack),
+    block: face.blk > 0 || (applied && card.effects.block !== undefined),
+    heal: face.healMax > 0 || (applied && !!(card.effects.heal || card.effects.attack?.drain)),
+    draw: face.drawMax > 0 || (applied && !!card.effects.draw),
+  };
+  const fixedRows = Number(show.damage) + Number(show.block) + Number(face.pierce && per > 0)
+    + Number(show.heal) + Number(show.draw) + Number(face.selfHp > 0);
 
   // 水印先于文字绘制；大小和位置按效果行剩余空间算。
   let ruleLines: string[] = [];
-  if (opts.rule && kind !== 'junk') {
-    // 量规则行要换小字号，但量完必须还原：联动卡带着 opts.rule 进来，
+  const rule = cardRuleOf(card);
+  if (rule && kind !== 'junk') {
+    // 量规则行要换小字号，但量完必须还原：
     // 不还原的话牌名、名字下短线和精炼 + 号都按 14px 排版，跟其他卡不是一套版式。
     g.save();
-    g.font = font(Math.round(14 * s), 400, FONT_UI);
-    ruleLines = wrapText(opts.rule, w - pad * 2).slice(0, 2);
+    const freeRows = Math.max(0, Math.floor((bottomY - effectsY) / eh) - fixedRows);
+    ruleLines = wrapText(rule, w - pad * 2, (line) => cardEffectText(line, s, 16)).slice(0, freeRows);
     g.restore();
   }
-  const rows = (per > 0 ? 1 : 0)
-    + (out.blk > 0 || out.pierce || out.healPer > 0 || out.draw > 0 ? 1 : 0)
-    + (out.selfHp > 0 ? 1 : 0)
-    + (xc ? 0.75 : 0)
-    + ruleLines.length;
-  const textBot = by0 + nameLines.length * lh + 9 * s + rows * eh;
-  const bottomY = y + h - 15 * s;
+  const textBot = effectsY + (fixedRows + ruleLines.length) * eh;
   const room = Math.max(0, bottomY - textBot);
   const artS = Math.min(h * 0.42, Math.max(h * 0.22, room * 1.05));
   drawArtIcon(
     kind === 'junk' ? 'junk' : eff.key,
     x + w * 0.5, textBot + room * 0.5, artS,
-    kind === 'junk' ? C.faint : tc,
+    tc,
     { alpha: kind === 'junk' ? 0.18 : 0.08 },
   );
 
@@ -489,8 +450,10 @@ export function drawCard(
 
   // 效果行：动词小、数字大、单位小。
   drawCardEffects({
-    x, w, s, pad, kind, face, per, xc, nameLines, by0, lh, eh,
-    bodyCol, ruleLines, eff,
+    x, s, pad, kind, face, per, nameLines, by0, lh, eh,
+    bodyCol, ruleLines, applied, show,
+    attackScales: !applied && !!dynamicAmount(card.effects.attack?.damage),
+    blockScales: !applied && !!dynamicAmount(card.effects.block),
   });
 
   // 卡面收底横线，给效果行下方留出边界。
@@ -512,7 +475,7 @@ export interface ChoiceCardOpts {
   title: string;
   desc: string;
   hovered: boolean;
-  /** 底部事实行：标签（如「初始增益 · 2」）+ 值（如「借书证 · 课表」） */
+  /** 底部事实行：标签（如「初始增益 · 2」）+ 值（如「镇纸 · 课表」） */
   factLabel: string;
   fact: string;
   /** 值为"空"时压暗，不假装这是一条正经信息 */

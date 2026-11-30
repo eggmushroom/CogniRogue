@@ -9,7 +9,7 @@ import { applyInstant, clearStageOnce, rulesOf } from '../cards/powers';
 import { activeBankId, sourceBank } from '../library/bank';
 import { buildRunPool, runLabel } from '../library/stage';
 import { availableNodes, genStage } from '../map/gen';
-import { requestSettle, setSettleHandler, startBattle } from '../combat';
+import { setSettleHandler, startBattle } from '../combat';
 import { drawEvent } from './events';
 import { openReward, openPowerDrop } from './rewards';
 import { endRun } from './report';
@@ -76,11 +76,6 @@ export function settlePending() {
     if (G.stage < STAGES.length) nextStage();
     else endRun(true);
   } else if (G.pending === 'dead') endRun(false);
-}
-
-export function dismissFeedback() {
-  G.panel = { k: 'none' };
-  requestSettle();
 }
 
 /** 过幕三件事：换图并清走过的标记；上限 +stageMaxHp 且回满；再掉一个增益。 */

@@ -5,7 +5,6 @@ import type { ExitAction } from './exit-control';
 import { backInLibrary, cancelBankDeletion } from './packio';
 import { closePlan } from './plangen';
 import { closeModelForm } from './settings';
-import { cancelQuestion } from './battle';
 
 const back = (run: () => void): ExitAction => ({ kind: 'back', run });
 const close = (run: () => void): ExitAction => ({ kind: 'close', run });
@@ -27,7 +26,6 @@ export function panelExit(): ExitAction | null {
     case 'cardpick':
       if (p.pick !== undefined) return back(cancelPreview);
       return p.from ? back(cancelPanel) : close(cancelPanel);
-    case 'question': return close(cancelQuestion);
     case 'boon':
     case 'deck':
     case 'pile': return close(cancelPanel);

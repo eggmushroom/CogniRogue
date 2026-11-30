@@ -1,14 +1,14 @@
 import { g, roundRect, VH, VW, wrapText } from '../gfx/canvas';
-import { C, PRESS, font, FONT_TITLE, FONT_UI, topicColor, withAlpha } from '../gfx/theme';
+import { C, PRESS, font, FONT_NUM, FONT_TITLE, FONT_UI, topicColor, withAlpha } from '../gfx/theme';
+import { BATTLE_UI, battleRule } from '../gfx/battle-ui';
 import { action, choiceCard, cutRule, drawCard, panel, text } from '../gfx/ui';
-import { drawArtIcon } from '../gfx/art/icons';
 import { drawPowerIcon } from '../gfx/art/powers';
 import { playBattleSound } from '../gfx/battle-audio';
 import { consumeWheel, hover, onClick } from '../input';
 import { drawMarkdown, layoutMarkdown } from '../gfx/markdown';
 import { easeOut } from '../gfx/geom';
 import { reduceMotion, type QuestionMotion } from '../gfx/motion';
-import { BAL, MODES, POWER_BY_ID, effSummaryOf } from '../core/model';
+import { BAL, MODES, POWER_BY_ID } from '../core/model';
 import { clamp, G, shuffle } from '../core/infra';
 import { curFloor } from '../core/map';
 import {
@@ -17,32 +17,29 @@ import {
   bankTopicTitle,
 } from '../core/library';
 import {
-  BASICS, costOf, defOf, isUpgraded, upgradedId,
-  isXCost, rulesStatic, UP_MARK,
+  BASICS, STARTER_PAIR, defOf, isUpgraded, upgradedId,
+  rulesStatic, UP_MARK,
 } from '../core/cards';
-import { answer, MAX_PICK_PER_RUN } from '../core/combat';
+import { answer } from '../core/combat';
 import { basicsSummary, planStrike } from '../core/combat/strike';
 import {
   ackCardGet, ackPower, canPayHp, cancelPreview, chooseEventOption, forgetCard,
   openCardPick, previewUpgrade,
   restHeal, restWanted, startRun, skipReward, takeCard, upgradeCard,
 } from '../core/journey';
-import type { Feedback, ModeId, PowerDef, Question, QView } from '../core/model';
+import type { ModeId, PowerDef, Question, QView } from '../core/model';
 import { drawPackPanel, drawPlanPanel, drawSettingsPanel } from './overlay/library';
-import { box, heading, MENU_BUTTON_H, MENU_RADIUS, MENU_ROW_RADIUS, overflowAffordance, resetScroll, scrollArea } from './overlay/common';
+import { box, heading, overflowAffordance, resetScroll, scrollArea } from './overlay/common';
 import { drawReport } from './report';
-import { closeFeedback, questionCard, type QuizFlipCard } from './battle';
+import { questionCard, type QuizFlipCard } from './battle';
 
-export function drawOverlay(t: number, quiz: QuizState = IDLE_QUIZ, age = 0) {
+export function drawOverlay(t: number, entry: QuestionMotion | null = null, age = 0) {
   const p = G.panel;
-  quizFrameInfo = { ...quizFrameInfo, drawn: false, phase: 'idle', entry: 'ready' };
+  quizFrameInfo = quizIdleFrame;
   switch (p.k) {
-    case 'question': return drawQuestion(p.idx, p.q, p.view, quiz.entry);
+    case 'question': return drawQuestion(p.idx, p.q, p.view, entry);
     case 'boon': return drawBoon();
     case 'topic': return drawTopics(p);
-    case 'feedback':
-      if (p.fb.right) return;
-      return drawFeedback(quiz);
     case 'reward': return drawReward(age);
     case 'powerdrop': return drawPowerDrop(age);
     case 'cardget': return drawCardGet();
@@ -51,7 +48,7 @@ export function drawOverlay(t: number, quiz: QuizState = IDLE_QUIZ, age = 0) {
     case 'event': return drawEvent();
     case 'deck': return drawGallery('牌组', G.deck);
     case 'pile': return drawGallery(p.kind === 'draw' ? '抽牌堆' : '弃牌堆',
-      p.kind === 'draw' ? G.draw.slice().reverse() : G.discard);
+      p.kind === 'draw' ? G.draw.slice().reverse() : [...G.discard, ...G.spentCards]);
     case 'help': return drawHelp();
     case 'pack': return drawPackPanel(t);
     case 'settings': return drawSettingsPanel(t);
@@ -62,41 +59,28 @@ export function drawOverlay(t: number, quiz: QuizState = IDLE_QUIZ, age = 0) {
 }
 /* ── 答题 ─────────────────────────────────────────────────── */
 
-// 右缘 944：敌人状态牌左端 950、名字从 966 起。留 22px 给名字描边，
-// 别再把首字切掉。整块左移而不是缩 QW —— 题干换行、选项条、底部说明都不动。
+// 题面偏左，避免覆盖右侧敌人的血量和意图。
 const QX = 52;
 const QW = 892;
 
-/** 调试/冒烟用：答题面板现场，判定有没有换过框。 */
+/** 调试/冒烟用：答题面板的显示与几何。 */
 export interface QuizFrameInfo {
   drawn: boolean;
-  phase: 'idle' | 'ask' | 'settle' | 'result';
+  phase: 'idle' | 'ask';
   entry: 'front' | 'question' | 'ready';
   flipAt?: { x: number; y: number };
   optionBottom?: number;
-  manual?: boolean;
-  review?: { answer: number; choice: number; explained: boolean };
   geom: { x: number; y: number; w: number; h: number };
 }
-let quizFrameInfo: QuizFrameInfo = {
+const quizIdleFrame: QuizFrameInfo = {
   drawn: false, phase: 'idle', geom: { x: QX, y: 48, w: QW, h: 700 }, entry: 'ready',
 };
+let quizFrameInfo = quizIdleFrame;
 export const quizFrame = () => quizFrameInfo;
 
-export interface QuizState {
-  entry: QuestionMotion | null;
-  exit?: { motion: QuestionMotion; card: QuizFlipCard } | null;
-  /** 判定已出、打击演出还在飞；面板不消失，结果区还没展开 */
-  settling: boolean;
-  reveal: number;
-}
-const IDLE_QUIZ: QuizState = {
-  entry: null, settling: false, reveal: 0,
-};
-
-// Leave room for the result before asking so the same question never changes frame or reflows.
-const QUIZ_FOOTER = 84;
-const QUIZ_PAD = 34;
+const QUIZ_FOOTER = 44;
+const QUIZ_PAD = 32;
+const QUIZ_MARGIN = 64;
 
 let quizOptions: readonly string[] | undefined;
 
@@ -104,7 +88,6 @@ function quizPanel(question: string, options: readonly string[]) {
   if (quizOptions !== options) {
     quizOptions = options;
     resetScroll('quiz-body');
-    resetScroll('quiz-explain');
   }
   const width = QW - QUIZ_PAD * 2;
   const stem = layoutMarkdown(question, width, 26, 700);
@@ -112,10 +95,10 @@ function quizPanel(question: string, options: readonly string[]) {
     const layout = layoutMarkdown(option, width - 104, 18);
     return { layout, h: Math.max(56, layout.h + 24) };
   });
-  const headH = 104;
+  const headH = 76;
   const gap = 12;
   const contentH = stem.h + 24 + choices.reduce((sum, choice) => sum + choice.h, 0) + (choices.length - 1) * gap;
-  const h = clamp(headH + contentH + QUIZ_FOOTER, 580, VH - 96);
+  const h = clamp(headH + contentH + QUIZ_FOOTER, 420, VH - 2 * QUIZ_MARGIN);
   const y = (VH - h) / 2;
   return { x: QX, y, w: QW, h, stem, choices, gap, contentH,
     bodyY: y + headH, footer: y + h - QUIZ_FOOTER };
@@ -123,9 +106,9 @@ function quizPanel(question: string, options: readonly string[]) {
 
 function dimQuestion(k = 1) {
   const lg = g.createLinearGradient(0, 0, 0, VH);
-  lg.addColorStop(0, `rgba(3,4,8,${(0.66 * k).toFixed(3)})`);
-  lg.addColorStop(0.55, `rgba(3,4,8,${(0.7 * k).toFixed(3)})`);
-  lg.addColorStop(1, `rgba(3,4,8,${(0.8 * k).toFixed(3)})`);
+  lg.addColorStop(0, withAlpha(C.void, 0.66 * k));
+  lg.addColorStop(0.55, withAlpha(C.void, 0.70 * k));
+  lg.addColorStop(1, withAlpha(C.void, 0.80 * k));
   g.fillStyle = lg;
   g.fillRect(0, 0, VW, VH);
 }
@@ -135,16 +118,14 @@ function drawQuizFlip({ x, y, w, h }: QuizFrameInfo['geom'], origin: QuizFlipCar
   const p = motion.progress;
   const cx = x + w / 2;
   const cy = y + h / 2;
-  const landing = origin.landing ?? origin;
-  const back = motion.returning ?? 0;
   const lerp = (from: number, to: number, k: number) => from + (to - from) * k;
-  const width = lerp(lerp(origin.w, landing.w, back), w, p);
-  const height = lerp(lerp(origin.h, landing.h, back), h, p);
+  const width = lerp(origin.w, w, p);
+  const height = lerp(origin.h, h, p);
   const face = Math.cos(Math.PI * p);
-  const at = { x: lerp(lerp(origin.x, landing.x, back), cx, p), y: lerp(lerp(origin.y, landing.y, back), cy, p) };
+  const at = { x: lerp(origin.x, cx, p), y: lerp(origin.y, cy, p) };
   quizFrameInfo.flipAt = at;
   g.translate(at.x, at.y);
-  g.rotate(lerp(origin.rotation, landing.rotation, back) * (1 - p));
+  g.rotate(origin.rotation * (1 - p));
   g.scale(Math.max(0.01, Math.abs(face)), 1);
   if (face > 0) {
     quizFrameInfo.entry = 'front';
@@ -158,15 +139,14 @@ function drawQuizFlip({ x, y, w, h }: QuizFrameInfo['geom'], origin: QuizFlipCar
   return true;
 }
 
-function drawQuestion(idx: number, q: Question, view: QView, entry: QuizState['entry']) {
+function drawQuestion(idx: number, q: Question, view: QView, entry: QuestionMotion | null) {
   const ent = G.hand[idx];
   if (!ent) return;
   const card = defOf(ent);
-  // 题面是点开那一刻的快照，选项顺序来自本次打乱；反馈面板读同一份。
+  // 题面使用本次出题的快照，选项顺序在作答过程中不变。
   const options = view.options;
   const gm = quizPanel(q.q, options);
   const { x, y, w } = gm;
-  const col = C.blue;
   const geom = { x, y, w, h: gm.h };
   quizFrameInfo = { drawn: true, phase: 'ask', geom, entry: 'ready', optionBottom: gm.footer };
 
@@ -177,34 +157,31 @@ function drawQuestion(idx: number, q: Question, view: QView, entry: QuizState['e
     g.restore();
     return;
   }
-  box(x, y, w, gm.h, col, undefined, MENU_RADIUS);
-
-  const headX = x + 64;
+  panel(x, y, w, gm.h, { fill: BATTLE_UI.raised, stroke: BATTLE_UI.edge });
+  battleRule(x + QUIZ_PAD, gm.bodyY - 15, w - QUIZ_PAD * 2);
+  const headX = x + QUIZ_PAD;
   text(`${card.name}${isUpgraded(ent) ? '+' : ''}`, headX, y + 38, {
-    size: 22, weight: 700, family: FONT_TITLE, maxW: w - 98,
+    size: 24, weight: 600, family: FONT_TITLE, maxW: w - 200,
   });
-  const xc = isXCost(card);
-  text(`${xc ? 'X' : costOf(card)} 行动力`, headX, y + 67, { size: 14, color: C.gold, weight: 700 });
-  cutRule(x + 166, y + 67, 14, C.lineHi, 0.8);
-  text(effSummaryOf(planStrike(ent), card.eff, xc), x + 192, y + 67, {
-    size: 14, color: C.ink2, maxW: w - 226,
-  });
+  const line = G.combo;
+  if (line && line.cards.length > 1) {
+    text(`题目 ${line.at + 1} / ${line.cards.length}`, x + w - QUIZ_PAD, y + 38,
+      { size: BATTLE_UI.label, color: C.ink2, align: 'right', weight: 500 });
+  }
 
-  drawQuizBody(gm, undefined, false, quizFrameInfo.entry === 'ready');
+  drawQuizBody(gm, quizFrameInfo.entry === 'ready');
   g.restore();
 }
 
-/** The answer and its review keep the same wrapped rows, even while the battle settles. */
-function drawQuizBody(gm: ReturnType<typeof quizPanel>, fb?: Feedback, settling = false, interactive = !settling, wheel = interactive ? consumeWheel() : 0) {
+function drawQuizBody(gm: ReturnType<typeof quizPanel>, interactive: boolean) {
+  const question = G.panel;
   const { x, w, bodyY, footer, gap, stem, choices, contentH } = gm;
   const left = x + QUIZ_PAD;
   const width = w - QUIZ_PAD * 2;
   const bodyH = footer - bodyY;
-  const view = scrollArea(left, bodyY, width, bodyH, contentH, 'quiz-body', wheel);
+  const view = scrollArea(left, bodyY, width, bodyH, contentH, 'quiz-body', interactive ? consumeWheel() : 0);
   drawMarkdown(stem, left, view.y);
   let nextY = view.y + stem.h + 24;
-  g.fillStyle = C.line;
-  g.fillRect(left, nextY - 12, width, 1);
 
   choices.forEach(({ layout, h: rowH }, i) => {
     const by = nextY;
@@ -213,105 +190,21 @@ function drawQuizBody(gm: ReturnType<typeof quizPanel>, fb?: Feedback, settling 
     const hitH = Math.min(by + rowH, footer) - top;
     if (hitH <= 0) return;
     const mid = by + 28;
-    const hv = interactive && !fb && hover(left, top, width, hitH);
-    const picked = i === fb?.choice;
-    const tint = picked ? C.gold : hv ? C.blue : null;
+    const hv = interactive && hover(left, top, width, hitH);
     panel(left, by, width, rowH, {
-      radius: MENU_ROW_RADIUS,
-      fill: tint ? withAlpha(tint, 0.12) : PRESS.sheet,
-      stroke: tint ?? C.line,
+      radius: BATTLE_UI.radius,
+      fill: hv ? BATTLE_UI.hover : BATTLE_UI.surface,
+      stroke: hv ? withAlpha(C.ink, 0.36) : BATTLE_UI.edge,
     });
-    panel(left + 16, mid - 14, 28, 28, { radius: 6, fill: C.panel, stroke: tint ?? C.line });
-    text('ABCD'[i] ?? String(i + 1), left + 30, mid, { size: 15, weight: 700, align: 'center', color: tint ?? C.ink2 });
+    text('ABCD'[i] ?? String(i + 1), left + 28, mid, {
+      size: BATTLE_UI.label, family: FONT_NUM, weight: 600, align: 'center', color: hv ? C.ink : C.dim,
+    });
 
-    drawMarkdown(layout, left + 60, by + (rowH - layout.h) / 2, hv || picked ? C.ink : C.ink2);
-    if (interactive && !fb) onClick(left, top, width, hitH, () => answer(i), 'opt');
+    drawMarkdown(layout, left + 52, by + (rowH - layout.h) / 2, hv ? C.ink : C.ink2);
+    if (interactive) onClick(left, top, width, hitH, () => { if (G.panel === question) answer(i); }, 'opt');
   });
   view.restore();
   overflowAffordance(view, left, width, interactive);
-}
-
-function drawFeedback(quiz: QuizState) {
-  const p = G.panel;
-  if (p.k !== 'feedback') return;
-  const fb = p.fb;
-  const gm = quizPanel(fb.question, fb.options);
-  const { x, y, w, h } = gm;
-  const geom = { x, y, w, h };
-  quizFrameInfo = { drawn: true, phase: quiz.settling ? 'settle' : 'result', geom, entry: 'ready' };
-  const exit = quiz.exit;
-  dimQuestion(exit?.motion.progress ?? 1);
-  g.save();
-  if (!exit || drawQuizFlip(geom, exit.card, exit.motion)) drawFeedbackBody(gm, fb, quiz);
-  g.restore();
-}
-
-function drawFeedbackBody(gm: ReturnType<typeof quizPanel>, fb: Feedback, quiz: QuizState) {
-  const { x, y, w, h, footer } = gm;
-  const { settling } = quiz;
-  box(x, y, w, h, settling ? C.blue : C.red, settling ? null : { kind: 'close', side: 'left', run: closeFeedback }, MENU_RADIUS);
-  if (settling) {
-    drawQuizBody(gm, fb, true);
-    return;
-  }
-  text('答错', x + 64, y + 42, { size: 26, weight: 700, family: FONT_TITLE, color: C.red });
-  drawQuizReview(gm, fb, quiz.reveal, !quiz.exit);
-  g.fillStyle = C.line;
-  g.fillRect(x + QUIZ_PAD, footer, w - QUIZ_PAD * 2, 1);
-  const bw = 132;
-  const bh = MENU_BUTTON_H;
-  action(x + w - QUIZ_PAD - bw, footer + (QUIZ_FOOTER - bh) / 2, bw, bh,
-    '继续', closeFeedback, 'primary', { size: 16, r: MENU_ROW_RADIUS });
-}
-
-function drawQuizReview(gm: ReturnType<typeof quizPanel>, fb: Feedback, age: number, interactive: boolean) {
-  const left = gm.x + QUIZ_PAD;
-  const w = gm.w - QUIZ_PAD * 2;
-  const top = gm.y + 82;
-  const correct = layoutMarkdown(fb.options[fb.answer] ?? '', w - 40, 25, 700);
-  const explain = layoutMarkdown(fb.explain, w - 24, 19);
-  const picked = layoutMarkdown(fb.options[fb.choice] ?? '', w - 28, 17);
-  const question = layoutMarkdown(fb.question, w - 24, 16);
-  const notes = layoutMarkdown(fb.apNote, w - 24, 14);
-  const answerH = 68 + correct.h;
-  const explanationH = explain.h ? 52 + explain.h : 0;
-  const pickedH = 50 + picked.h;
-  const questionH = 44 + question.h;
-  const contentH = answerH + explanationH + pickedH + questionH + (notes.h ? notes.h + 22 : 0);
-  const review = scrollArea(left, top, w, gm.footer - top - 12, contentH, 'quiz-explain', interactive ? consumeWheel() : 0);
-  quizFrameInfo.manual = review.max > 0;
-  quizFrameInfo.review = { answer: fb.answer, choice: fb.choice, explained: explain.h > 0 };
-  const { y } = review;
-  const mark = reduceMotion() ? 1 : easeOut(clamp(age / 0.45, 0, 1));
-  g.fillStyle = withAlpha(C.green, 0.13);
-  g.fillRect(left, y, w, answerH - 16);
-  g.fillStyle = C.green;
-  g.fillRect(left, y, 3, answerH - 16);
-  drawArtIcon('check', left + 22, y + 20, 18, C.green);
-  text('正确答案', left + 40, y + 20, { size: 15, weight: 700, color: C.green });
-  drawMarkdown(correct, left + 20, y + 36);
-  let underline = 32;
-  for (const row of correct.rows) for (const run of row.runs) underline = Math.max(underline, run.x + run.w);
-  cutRule(left + 20, y + 40 + correct.h, Math.max(6, underline * mark), C.green, 0.85);
-
-  let rowY = y + answerH;
-  if (explain.h) {
-    text('解析', left + 12, rowY + 12, { size: 16, weight: 700, color: C.gold });
-    g.fillStyle = withAlpha(C.gold, 0.46);
-    g.fillRect(left + 1, rowY + 28, 2, explain.h);
-    drawMarkdown(explain, left + 12, rowY + 27);
-    rowY += explanationH;
-  }
-  cutRule(left, rowY, w, C.lineHi, 0.54);
-  drawArtIcon('close', left + 12, rowY + 21, 15, C.red);
-  text('你的选择', left + 28, rowY + 21, { size: 14, weight: 700, color: C.red });
-  drawMarkdown(picked, left + 12, rowY + 33, C.ink2);
-  rowY += pickedH;
-  text('原题', left + 12, rowY + 14, { size: 14, weight: 700, color: C.dim });
-  drawMarkdown(question, left + 12, rowY + 26, C.ink2);
-  if (notes.h) drawMarkdown(notes, left + 12, rowY + questionH, C.dim);
-  review.restore();
-  overflowAffordance(review, left, w, interactive);
 }
 
 /* ── 奖励 ─────────────────────────────────────────────────── */
@@ -355,10 +248,11 @@ function drawReward(age: number) {
     const lift = hv && !reduceMotion() ? -10 : 0;
     // 预览用牌本身的数值；直接画 c.atk 会和入牌组后的卡面不一致。
     const id = p.ledger ? c.id + UP_MARK : c.id;
+    const face = defOf(id);
     g.save();
     g.globalAlpha = 0.66 + 0.34 * settle;
-    drawCard(px, cy + lift - 10 * (1 - settle), cw, ch, c, planStrike(id, { noBoost: true }), {
-      glow: hv, up: p.ledger, rule: c.link?.note,
+    drawCard(px, cy + lift - 10 * (1 - settle), cw, ch, face, planStrike(id, { noBoost: true }), {
+      glow: hv, up: p.ledger,
     });
     g.restore();
     onClick(px, cy, cw, ch, () => {
@@ -561,13 +455,7 @@ function drawCardPick(mode: 'up' | 'rm') {
   const items = G.deck
     .map((id, i) => ({ id, i, d: defOf(id) }))
     .filter((o) => mode === 'rm' || !isUpgraded(o.id))
-    .sort((a, b) => {
-      const ca = costOf(a.d);
-      const cb = costOf(b.d);
-      const na = ca === 'x' ? 4 : ca;
-      const nb = cb === 'x' ? 4 : cb;
-      return na - nb || a.d.name.localeCompare(b.d.name) || a.i - b.i;
-    });
+    .sort((a, b) => a.d.name.localeCompare(b.d.name) || a.i - b.i);
 
   // 尺寸按"开局 10 张刚好两排、不用滚"反推。
   const cols = 5;
@@ -590,7 +478,7 @@ function drawCardPick(mode: 'up' | 'rm') {
     const hv = hover(px, py, cw, ch);
     // 列表里一律画原样：这里是"还没精炼的牌"，画强化后的样子会先把答案说掉。
     drawCard(px, py, cw, ch, o.d, planStrike(o.id, { noBoost: true }), {
-      glow: hv, rule: o.d.link?.note,
+      glow: hv,
     });
     // 热区只登记当前露在列表里的那一段；按整卡登记会点到被裁掉的牌。
     const top = Math.max(py, area.y0);
@@ -638,9 +526,9 @@ function drawUpPreview(i: number) {
   const lx = x + w / 2 - cw - 44;
   const rx = x + w / 2 + 44;
 
-  drawCard(lx, cy, cw, chh, before, planStrike(id, { noBoost: true }), { rule: before.link?.note });
+  drawCard(lx, cy, cw, chh, before, planStrike(id, { noBoost: true }));
   drawCard(rx, cy, cw, chh, after, planStrike(upgradedId(id), { noBoost: true }),
-    { up: true, glow: true, rule: after.link?.note });
+    { up: true, glow: true });
 
   // 中间的箭头：两列之间的空隙就是它。
   text('→', x + w / 2, cy + chh / 2, { size: 40, align: 'center', color: C.gold, weight: 700 });
@@ -734,7 +622,7 @@ function drawGallery(title: string, list: string[]) {
     const px = gx0 - x - 30 + area.x + col * (cw + gapx);
     const py = area.y + row * (ch + gapy);
     const d = defOf(id);
-    drawCard(px, py, cw, ch, d, planStrike(id, { noBoost: true }), { up: isUpgraded(id), rule: d.link?.note });
+    drawCard(px, py, cw, ch, d, planStrike(id, { noBoost: true }), { up: isUpgraded(id) });
   });
   area.restore();
   overflowAffordance(area, x + 30, w - 60);
@@ -952,56 +840,27 @@ function drawHelp() {
   const cols = [x + 48, x + 48 + colW + 36];
 
   const blocks: Array<[string, string[]]> = [
-    [`初始牌组：10 张（8 基础 + 2 随机知识）`, [
-      `开局 ${BASICS.length} 张基础牌（${basicsSummary()}），不答题、随时可打，各要 1 点行动力；再加 2 张随机知识卡。`,
-      '基础牌无法从游戏中获得，只能精炼或遗忘。',
+    ['先排牌，再答题', [
+      `开局 ${BASICS.length} 张基础牌（${basicsSummary()}），再加${STARTER_PAIR.map((id) => defOf(id).name).join('和')}。每张牌对应一道题。`,
+      '按想要的顺序点选手牌；再点一次取消，重新选会排到末尾。提交后锁定顺序。',
+      '整组答完才逐张盖章。悬停队列金色标记，可看这一组全答对时的牌效。',
+      '攻击、格挡的蓄势各自叠加，留给下一张有对应效果的牌；答错不消耗，换场清空。',
+      '先用合页叠挡，再让铸甲为刃打出等量伤害，格挡不会减少。新抽到的牌从下一批开始选。',
     ]],
-    ['三类牌：攻击 / 防御 / 技能', [
-      '攻击（猛击 / 洞察 / 串联 / 内化）：把行动力换成伤害，内化按实际伤害回血。',
-      '防御（巩固）：以格挡为主，可以带伤害。',
-      '技能（专注）：伤害偏低，抽一张牌。',
-      '另有一类增益：精英和 Boss 掉落，拾取即生效，不进牌组、不花行动力。',
+    ['体力只在答错时扣除', [
+      `每回合恢复 ${BAL.staminaPerTurn} 点体力，抽 ${rulesStatic().draw} 张牌（增益可增加抽牌）。`,
+      '答错：当前牌失效，扣 1 点体力。体力见底时，跳过未回答的牌并结束回合。',
+      '答对不消耗体力；可以多次提交，直到自己结束回合或没有牌可出。',
+      '1–4 选答案；空格 / 回车提交连招；未选牌时结束回合。',
     ]],
-    ['卡面怎么读', [
-      '卡面上只有费用、类别、牌名、效果和数值。左上角是费用：0–3 点，或 X（花光行动力，花几点结算几次）；付不起时变红。',
-      '答题要求是隐藏的：卡面不标它出不出题、要答几次；点开一张知识卡时才知道。',
-      '右下角纹章是效果原型，顶部色条是攻击 / 防御 / 技能三类。',
-      '卡面没有题目：点开才从当前这一章抽题，和这张牌无关。',
+    ['题目跟章走，牌不绑定题目', [
+      `开局选 2–5 个主题，顺序即出题顺序。每个主题最多带 ${BAL.runTopicQuota} 道。`,
+      '新题用完会复用旧题，不会堵住连招；体力耗尽后没问的牌不计入答题记录。',
     ]],
-    ['答对算数，答错这一手作废', [
-      `答对：卡面效果按原值结算，带借书证时退回 ${rulesStatic().refund} 点行动力。`,
-      '答错：这一手不结算，也不扣行动力；牌进弃牌堆。题目在点开牌那一刻就消耗了，答对答错都一样。',
-      '答错不补格挡、不补抽。橡皮、草稿纸、装订线各改其中一条。',
-    ]],
-    ['开局先选 2–5 个主题', [
-      `勾选顺序就是出题顺序：前一个主题的题走完，才轮到下一个。每个主题最多带 ${BAL.runTopicQuota} 道，整局共用这一份。`,
-      '开局之后不能换主题，想换只能重开一局。',
-      `同一道题答对 ${BAL.retireAt} 次之后不再抽到，但仍能在题库里看到；答错不算次数。`,
-    ]],
-    ['每一场都有自己的题量', [
-      '开战时按牌组算题量：牌组里贵的牌越多，这一场新题越多。顶栏「题 N」是本场还没问过的新题。',
-      '点开一张要答题的知识卡消耗一道，答错也消耗。本局答对过的题不再发给玩家；新题用完不锁牌，改问本局被问得最少的题，顶栏显示「题 复用」。',
-      `同一道题一局最多被抽 ${MAX_PICK_PER_RUN} 次，免得一道一直答不对的题把位置占光。`,
-    ]],
-    ['三种模式，开局前选', [
-      '学习：借书证 + 课表，2 个初始增益。',
-      '复习：只带借书证，1 个初始增益。',
-      '测试：没有初始增益；答对不退行动力，也没有额外防御。',
-      '模式只决定开局带哪几个增益；模式和主题都在开局前定死。',
-    ]],
-    ['行动力是唯一的节奏', [
-      // 读 rulesStatic()：BAL 是不带增益的声明值，写死在帮助页会和实际抽牌数差开。
-      // 首回合的沙漏 / 折角是「此刻」才成立的修正，由下面两条增益说明负责，不在这里算。
-      `每回合 ${rulesStatic().apMax} 点行动力、抽 ${rulesStatic().draw} 张牌；每张牌标 0–3 点，X 费吃光剩下的全部。`,
-      `带借书证时答对退 ${rulesStatic().refund} 点：1 费牌等于免费，2 费净花 1 点、3 费净花 2 点。`,
-      '答错不扣行动力。基础牌不答题，也不退行动力。',
-      `双面镜让每回合第一次答对抽 ${rulesStatic().answerDraw} 张，荧光笔让每场第一次答对多退 ${BAL.markerPlus} 点。`,
-      '键盘：1–4 选选项，空格 / 回车推进面板，空场时空格结束回合。',
-    ]],
-    ['增益不进牌组', [
-      '精英和幕 Boss 战后各掉一个增益，拾取即生效、整局常驻；不进牌组、不占手牌、不花行动力。',
-      '常驻类一直改着规则（沙漏、索引卡、长明灯……）；每场一次类只在第一次答对、第一次答错或第一次出牌时响。',
-      '池子里每种只有一个，拿过就不再掉，也不叠层。',
+    ['战后奖励与增益', [
+      '基础牌可精炼或遗忘。知识卡主要来自战后选牌。',
+      '学习开局有课表与镇纸，复习只有课表，测试没有初始增益。',
+      '精英和幕 Boss 掉落的增益拾取即生效，不进牌组。双面镜等抽牌增益可以延续连招。',
     ]],
     ['一百层，五幕', [
       `整座塔 100 层，每 20 层是一幕，幕末一只 Boss。打赢会换一张新地图、血回满、生命上限 +${rulesStatic().stageMaxHp}。`,
@@ -1014,7 +873,7 @@ function drawHelp() {
       '牌组会变厚。',
     ]],
     ['它会记住你', [
-      '复习状态存在本地；起手固定 10 张（4 斩击 + 4 格挡 + 2 张随机低费知识卡，2 费以上的知识卡要自己挣）。',
+      '复习状态存在本地。',
       '结算页给出本局答题数、正确率和答错次数。',
     ]],
   ];
@@ -1089,7 +948,7 @@ function drawHelp() {
   const h = Math.min(VH - 48, CHROME_H + contentH);
   const y = Math.max(24, (VH - h) / 2);
   box(x, y, w, h, C.gold);
-  heading('怎么玩', x + 48, y + 70, '出牌可能要答题，答对了卡才生效。');
+  heading('怎么玩', x + 48, y + 70, '先排好手牌；整组答完后，答对的牌才依次生效。');
   // 正文进滚动区；直接照画会把最后一块切掉半行，比看不到更糟。
   const bodyTop = y + 128;
   const bodyH = h - 128 - 46;

@@ -12,24 +12,16 @@ const RETURN_MS = 140;
 const SHEET_LIFT = 12;
 const ACCORDION_TIME = 0.2;
 const QUESTION_IN = 0.38;
-const QUESTION_OUT = 0.28;
 
 export interface QuestionMotion {
   progress: number;
   ready: boolean;
-  returning?: number;
 }
 
 /** 位移、尺寸和转角从同一个进度取值，翻到侧面时就换成题面。 */
 export function questionEntry(age: number): QuestionMotion {
   const p = clamp01(age / QUESTION_IN);
   return { progress: easeOut(p), ready: p >= 1 };
-}
-
-export function questionReturn(age: number, from: number): QuestionMotion {
-  const p = clamp01(age / (QUESTION_OUT * from));
-  const returning = easeOut(p);
-  return { progress: from * (1 - returning), ready: p >= 1, returning };
 }
 
 type Route = { screen: string; sheet: string };

@@ -1,16 +1,15 @@
-import { BAL, mechAmt } from '../model/data';
+import { mechAmt } from '../model/data';
+import type { EffOut } from '../model/effects';
 import type { CardId, Eff, Foe } from '../model/types';
 import { G, checkPending } from '../infra/state';
 import { after } from '../infra/schedule';
 import { emit } from '../infra/events';
 import type { CardCommit, GameEvent } from '../infra/events';
-import { gainAp, grantBlock, healHp, loseHp, spendAp } from '../infra/write';
+import { grantBlock, healHp, loseHp } from '../infra/write';
 import { defOf } from '../cards/registry';
-import { cardType } from '../cards/kinds';
-import { onceThisFight, rulesOf } from '../cards/powers';
-import { isXCost, costNow } from '../cards/cost';
-import { boostSpent, commitLink, liveStatOf } from './link';
-import { planStrike } from './strike';
+import { rulesOf } from '../cards/powers';
+import { commitLink } from './link';
+import { cardDrawBlock, planCardStrike } from './strike';
 import type { StrikeOpts } from './strike';
 import { drawCards } from './deck';
 
@@ -23,7 +22,7 @@ import { drawCards } from './deck';
  *
  * 现在业务函数只**构造**计划：hits 是逐段的伤害，budget 是这一手要写的资源，
  * instant 是必须在本帧跑完的账本与答题流水。所有可见写入（敌人 hp/block、
- * 玩家 hp/block/ap、抽牌、事件）只在 settle 里发生，段与它的 dmg 事件落在
+ * 玩家 hp/block、抽牌、事件）只在 settle 里发生，段与它的 dmg 事件落在
  * 同一个调度点 —— 血条因此跟着飘字逐段掉，而反馈面板读的
  * 都是同一份计划派生出来的 view。
  *
@@ -54,7 +53,8 @@ export interface Budget {
   /** 玩家实际要掉的血：卡面自伤 + 反伤。 */
   hurt: number;
   draw: number;
-  ap: { spend: number; gain: number };
+  /** 卡牌自己的抽牌请求。课表只计这部分的实际抽牌，不计答题增益。 */
+  cardDraw: number;
   /** 卡面自伤，只用于反馈文案；实际扣血走 hurt。 */
   selfHp: number;
 }
@@ -76,8 +76,6 @@ export interface Settlement {
   events: GameEvent[];
   /** 判定面板的说明文字：由各处直接追加，不再在收尾时拼第二份。 */
   notes: string[];
-  linkNote: string;
-  nextNote: string;
   foeAlive: boolean;
   /** 答错且没有实际伤害时演「焰灭」。 */
   wrong: boolean;
@@ -94,8 +92,6 @@ export interface StrikeView {
   drawn: number;
   selfHp: number;
   foeAlive: boolean;
-  linkNote: string;
-  nextNote: string;
 }
 
 export function viewOf(s: Settlement): StrikeView {
@@ -109,8 +105,19 @@ export function viewOf(s: Settlement): StrikeView {
     drawn: s.budget.draw,
     selfHp: s.budget.selfHp,
     foeAlive: s.foeAlive,
-    linkNote: s.linkNote,
-    nextNote: s.nextNote,
+  };
+}
+
+/** 牌面显示结算用的每段原伤害；扣血与被格挡的部分由命中反馈显示。 */
+export function appliedCardFace(s: Settlement, beforeHits = false): EffOut {
+  const b = s.budget;
+  const killHeal = beforeHits && !s.foeAlive && (G.enemy?.hp ?? 0) > 0 ? rulesOf().healOnKill : 0;
+  const hpAfterKill = Math.min(G.maxHp, G.hp + killHeal);
+  const heal = beforeHits ? Math.min(b.heal, Math.max(0, G.maxHp - hpAfterKill)) : b.heal;
+  const selfHp = beforeHits ? Math.min(b.selfHp, hpAfterKill + heal) : b.selfHp;
+  return {
+    key: s.eff, hits: s.hits.map((h) => h.raw), blk: b.blk + b.blkEarly,
+    heal, healPer: 0, draw: b.draw, selfHp, pierce: s.pierce,
   };
 }
 
@@ -129,14 +136,14 @@ function applyHit(e: Foe, raw: number, pierce: boolean) {
 }
 
 function emptyBudget(): Budget {
-  return { blk: 0, blkEarly: 0, heal: 0, hurt: 0, draw: 0, ap: { spend: 0, gain: 0 }, selfHp: 0 };
+  return { blk: 0, blkEarly: 0, heal: 0, hurt: 0, draw: 0, cardDraw: 0, selfHp: 0 };
 }
 
 /** 答错（或纯粹记账）时的空计划：没有段、没有资源，只保留这张牌的身份。 */
 export function emptySettlement(id: CardId): Settlement {
   return {
     id, eff: defOf(id).eff, target: 'enemy', hits: [], pierce: false, budget: emptyBudget(),
-    instant: [], events: [], notes: [], linkNote: '', nextNote: '',
+    instant: [], events: [], notes: [],
     foeAlive: G.enemy ? G.enemy.hp > 0 : true, wrong: true,
   };
 }
@@ -145,51 +152,24 @@ export function emptySettlement(id: CardId): Settlement {
 export function foeSettlement(): Settlement {
   return {
     id: null, eff: 'strike', target: 'hero', hits: [], pierce: false, budget: emptyBudget(),
-    instant: [], events: [], notes: [], linkNote: '', nextNote: '',
+    instant: [], events: [], notes: [],
     foeAlive: true, wrong: false,
   };
 }
 
 /**
- * 把两份计划合成一手：装订线在答错后仍按半额结算，而橡皮 / 草稿纸已经
- * 往空计划里记过预算。合并是**预算相加、段取后者**，不是逐字段搬运，
- * 所以不会再出现「装订线覆盖掉橡皮的格挡」或「漏拷 selfHp」。
- */
-export function mergeSettlement(base: Settlement, extra: Settlement): Settlement {
-  const a = base.budget;
-  const b = extra.budget;
-  return {
-    ...extra,
-    notes: base.notes,
-    instant: [...base.instant, ...extra.instant],
-    events: [...base.events, ...extra.events],
-    budget: {
-      blk: a.blk + b.blk,
-      blkEarly: a.blkEarly + b.blkEarly,
-      heal: a.heal + b.heal,
-      hurt: a.hurt + b.hurt,
-      draw: a.draw + b.draw,
-      selfHp: a.selfHp + b.selfHp,
-      ap: { spend: a.ap.spend + b.ap.spend, gain: a.ap.gain + b.ap.gain },
-    },
-  };
-}
-
-/**
  * 一手牌的**决定**：算出每段伤害、整手资源预算和这一手的记账结果。
- * 不写任何可见状态 —— 敌人 hp/block、玩家 hp/block/ap、抽牌、事件都留给 settle。
+ * 不写任何可见状态 —— 敌人 hp/block、玩家 hp/block、抽牌、事件都留给 settle。
  *
- * `cut` 只给装订线的削减传（整数点数）；`repeat` 是 X 费花掉的点数，乘在
- * **段数**上。卡面、答题面板、结算都由 planStrike 给出同一份 EffOut。
+ * 卡面、答题面板和结算共用 planStrike。
  */
 export function buildSettlement(
-  id: CardId, opts: StrikeOpts = {},
+  id: CardId, opts: Omit<StrikeOpts, 'noBoost'> = {},
 ): Settlement {
   const card = defOf(id);
-  // 这一回合第几张真正生效的牌。答错不增加，所以墨水瓶/节拍器只数打出去的牌。
+  // 答错不构造这份计划，也不推进成功牌计数。
   G.cardsThisTurn += 1;
-  const st = liveStatOf(id);
-  const out = planStrike(id, opts);
+  const { out, next, edge } = planCardStrike(id, opts);
 
   const ghost: Foe | null = G.enemy ? { ...G.enemy } : null;
   const hits: Hit[] = out.hits.map((raw) => {
@@ -202,43 +182,19 @@ export function buildSettlement(
   const s: Settlement = {
     id, eff: card.eff, target: 'enemy', hits, pierce: out.pierce,
     budget: emptyBudget(), instant: [], events: [], notes: [],
-    linkNote: st.reasons.join(' · '),
-    nextNote: '', foeAlive: ghost ? ghost.hp > 0 : true, wrong: false,
+    foeAlive: ghost ? ghost.hp > 0 : true, wrong: false,
   };
   const b = s.budget;
   b.blk = out.blk;
-  b.draw = out.draw;
+  b.draw = b.cardDraw = out.draw;
   b.selfHp = out.selfHp;
   b.hurt = out.selfHp;
   // 内化：每段最多回 healPer 点，实际回多少看这一段真打进去多少 ——
   // 被格挡吃掉的部分不回血。只数"有没有命中"会让 1 点伤害也回满一份，
   // 一张内化牌顶着敌人 14 点护甲还照样回满，比按伤害折算强得多。
-  const healed = hits.reduce((n, h) => n + Math.min(out.healPer, h.dealt), 0);
+  const healed = hits.reduce((n, h) => n + Math.min(out.healPer, h.dealt), out.heal);
   if (healed > 0) b.heal = Math.max(0, Math.min(G.maxHp - G.hp, healed));
-
-
-  // 节奏型增益按「真正生效的牌」计数。抽牌与行动力都只记进预算，由执行器一次写完。
-  const R = rulesOf();
-  // 墨水瓶：卡面写「一回合只数一次」，所以只认第 3 张，不认第 6 / 9 张。
-  // 写成 `% 3 === 0` 会让一回合打六张牌的牌组白拿两次抽牌。
-  const ink = R.inkDraw > 0 && G.cardsThisTurn === BAL.inkAt ? R.inkDraw : 0;
-  const pulse = G.cardsThisTurn === BAL.pulseCards && onceThisFight('pulse') ? BAL.pulseRefund : 0;
-  const varnish = !isXCost(card) && costNow(card) === 0 && onceThisFight('varnish')
-    ? BAL.varnishDraw : 0;
-  // 种纸：卡面写「第一次打出攻击牌」，按**类别**判，不按"这一手有没有伤害段"。
-  // 用伤害段判会让带伤害的防御牌（长链壁垒）触发、让 0 伤的铸甲为刃不触发 ——
-  // 玩家读的是类别，规则就该按类别。
-  if (cardType(card) === 'attack' && onceThisFight('seed')) {
-    b.blk += BAL.seedBlock;
-  }
-  if (pulse) {
-    b.ap.gain += pulse;
-  }
-  b.draw += ink + varnish;
-
-  // 走完才记账：答错这一手作废，上一张留的倍率继续留着。
-  // 兑现条件由 `boostSpent` 判：0 伤害的牌不消耗上一张留的加成。
-  s.nextNote = commitLink(id, boostSpent(out.hits));
+  commitLink(id, next, out.hits.length, edge);
 
   return s;
 }
@@ -275,26 +231,32 @@ export function addNote(s: Settlement, msg: string) {
 }
 
 export interface SettleOpts {
+  /** 抽牌等即时预算已确定，在第一段命中前公开本次牌面。 */
+  onCommit?: () => void;
   /** 全部段与尾部资源都落地之后才调用（解锁输入、推进胜负）。 */
   onDone?: () => void;
 }
 
 /**
- * 唯一执行器：两条出牌路径（基础牌 / 答题）以及敌人攻击共用。
+ * 唯一执行器：答题出牌与敌人攻击共用。
  * 每段的 hp / block 写入和它的 dmg 事件在**同一个调度点**发生；
  * instant 在本帧同步跑完，尾部资源在最后一段的飘字之后落地。
  */
 export function settle(s: Settlement, opts: SettleOpts = {}) {
-  // 尾部资源（抽牌 / 行动力）由执行器落地，不由构造器注册闭包。
+  // 尾部资源（抽牌）由执行器落地，不由构造器注册闭包。
   // 构造器只在「这一手真的打出去」时跑；答错那一手是 `emptySettlement`，
   // 挂在它 `budget` 上的抽牌没有任何人执行 —— 草稿纸因此整条都是死的，
   // 而所有断言（包括卡面文案）全是绿的。任何 Settlement 都该兑现自己的预算。
   s.instant.unshift(() => {
     s.budget.draw = drawCards(s.budget.draw);
-    if (s.budget.ap.spend) spendAp(s.budget.ap.spend);
-    if (s.budget.ap.gain) gainAp(s.budget.ap.gain);
+    const block = cardDrawBlock(s.budget.cardDraw, s.budget.draw, rulesOf());
+    if (block) {
+      s.budget.blk += block;
+      s.notes.push(`课表：抽牌获得 ${block} 点格挡。`);
+    }
   });
   for (const run of s.instant) run();
+  opts.onCommit?.();
   const hasHits = s.hits.some((h) => h.raw > 0);
   const fromCard = s.id !== null;
   const card: CardCommit | undefined = fromCard ? {
@@ -352,10 +314,13 @@ export function settle(s: Settlement, opts: SettleOpts = {}) {
     }
     if (s.budget.heal > 0) {
       const got = healHp(s.budget.heal);
+      s.budget.heal = got;
       if (got) emit({ t: 'heal', n: got, fromCard });
     }
     if (s.budget.hurt > 0) {
-      loseHp(s.budget.hurt);
+      const lost = loseHp(s.budget.hurt);
+      s.budget.selfHp = Math.min(s.budget.selfHp, lost);
+      G.selfPaidThisTurn += s.budget.selfHp;
       emit({ t: 'hurt', n: s.budget.hurt, fromCard });
     }
     // 所有写入都落地后才判胜负；无头模拟的同步调度器下这就是最后一次。

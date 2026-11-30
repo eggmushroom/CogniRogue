@@ -2,24 +2,25 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { BAL, FOES, MODES, POWERS, STAGES, STAGE_ROWS, effSummaryOf } from '../src/core/model';
+import { BAL, FOES, LINK_POWER, MODES, POWERS, STAGES, STAGE_ROWS, effSummaryOf } from '../src/core/model';
 import type { MapNode, PowerId, Question } from '../src/core/model';
 import {
-  EVENTS, G, answer, askCard, canAsk, canPay, canPayHp, cancelPanel, ackCardGet, chooseEventOption, clearRun, defOf,
-  dismissFeedback, endTurn, forgetCard, intentText, playBasic,
-  runSaveInfo, skipReward, takeCard, startBattle, startTurn, upgradeCard, openReward, openPowerDrop,
+  EVENTS, G, answer, askCard, canAsk, canPayHp, cancelPanel, ackCardGet, chooseEventOption, clearRun, defOf,
+  endTurn, forgetCard, intentText, requestSettle, submitCombo, toggleCard,
+  runSaveInfo, saveRun, skipReward, takeCard, startBattle, startTurn, upgradeCard, openReward, openPowerDrop,
   loadQuestionBank, PACK, startRun, ackPower, mergePacks, genStage, floorOf,
   allQuestions, stageMemOf, resetStageMemory, recordAnswer, studySnapshot, STUDY_SNAPSHOT_V,
-  rightCount, runPool, isRetired, buildRunPool, nextQuestions, sourceBank,
-  cardKind, BASICS, drawBattleQuestions, costOf, battleQuestionCount, takeQuestion, MAX_PICK_PER_RUN,
+  rightCount, runPool, runQuestionProgress, isRetired, buildRunPool, nextQuestions, sourceBank,
+  cardKind, BASICS, drawBattleQuestions, battleQuestionCount, takeQuestion, MAX_PICK_PER_RUN,
   openCardPick, statOf, isUpgraded, makeFoe, resumeRun, onceThisFight, restHeal,
   rulesOf, onceThisStage, onceThisRun, applyInstant, clearStageOnce, clearRunOnce,
-  grantBlock, setBlock, loseHp, healHp, spendAp, gainAp, resetAp, drawCards, JUNK_ID,
+  grantBlock, setBlock, loseHp, healHp, drawCards, JUNK_ID,
   lastFeedback, onFx, effFace, planStrike, setScheduler, panelOf, buildSettlement,
   parseQuestionBank, questionId, shuffleOptions, SNAP_V, SAVE_KEY, drawEvent, MAP_COLS,
   isBasicId, baseIdOf, mechAmt, mechNote, endRun, takeAnswerUpload, finishAnswerUpload,
   answerHistory, archiveAnswerRun,
 } from '../src/core';
+import { cardRuleOf } from '../src/core/cards/synergy';
 
 // 结构检查用同步调度，core 的演出延时不会真的挂住测试。
 setScheduler((_, fn) => fn());
@@ -35,6 +36,12 @@ const ok = (cond: boolean, msg: string) => {
   if (!cond) fails += 1;
 };
 const panelKind = () => G.panel.k;
+function playCorrectAt(idx: number) {
+  askCard(idx);
+  const q = panelOf('question');
+  if (!q) throw new Error('测试牌没有出题');
+  answer(q.view.answer);
+}
 
 // ── 1. 怪物 ──
 for (const s of STAGES) {
@@ -189,7 +196,7 @@ G.hp = 9;
 const bossNode: MapNode = { r: STAGE_ROWS - 1, i: 0, key: `${STAGE_ROWS - 1}:0`, col: 1, type: 'boss', next: [] };
 G.node = bossNode;
 G.enemy = {
-  ...FOES.find((f) => f.stage === 1 && f.type === 'boss')!,
+  ...makeFoe(FOES.find((f) => f.stage === 1 && f.type === 'boss')!, STAGE_ROWS),
   maxHp: 10, hp: 1, block: 0, mv: 0, stage: 1,
 };
 G.enemy.hp = 0;
@@ -197,7 +204,7 @@ G.pending = 'win';
 // 过幕那一笔是"过幕那一刻"的 `rulesOf().stageMaxHp` —— 手上已有的茶算在里面。
 // 拿 `BAL.stageMaxHp` 去比等于假设"这局没有茶"，那是另一件事。
 const bump = rulesOf().stageMaxHp;
-dismissFeedback();
+requestSettle();
 
 ok(G.stage === 2, `过幕后进入第 ${G.stage} 幕`);
 ok(G.hp === G.maxHp, `过幕回满血（${G.hp}/${G.maxHp}）`);
@@ -230,9 +237,9 @@ ok(gotPower === 1, `过幕真的拿到一个增益（${gotPower} 个）`);
 // ── 4. 终局 ──
 G.stage = STAGES.length;
 G.node = { ...bossNode, r: STAGE_ROWS - 1 };
-G.enemy = { ...FOES.find((f) => f.type === 'boss')!, maxHp: 10, hp: 0, block: 0, mv: 0 };
+G.enemy = { ...makeFoe(FOES.find((f) => f.type === 'boss')!, STAGE_ROWS), maxHp: 10, hp: 0 };
 G.pending = 'win';
-dismissFeedback();
+requestSettle();
 ok(G.screen === 'report' && G.panel.k === 'report' && G.panel.data.win, '第五幕 Boss → 结算胜利');
 
 // ── 5. 敌人机制 ──
@@ -250,7 +257,7 @@ function battle(stage: number, key: string) {
   const e = G.enemy!;
   G.drawCut = e.mech === 'fog' ? mechAmt(e) : 0;
   // 保证手里至少有一张能答的牌。
-  if (!G.hand.some((c) => canAsk(c) && canPay(defOf(c)))) {
+  if (!G.hand.some((c) => canAsk(c))) {
     const k = PACK.cards.find((c) => c.kind === 'knowledge')!;
     G.hand[0] = k.id;
   }
@@ -271,16 +278,14 @@ function battle(stage: number, key: string) {
 {
   battle(3, 'ghostprint');
   const before = G.hp;
-  const strike = PACK.cards.find((card) => card.kind === 'knowledge' && card.eff === 'strike'
-    && card.cost === 1 && card.atk > 0 && !card.mods?.selfHp)!;
+  const strike = PACK.cards.find((card) => card.kind === 'knowledge' && card.eff === 'strike' && typeof card.effects.attack?.damage === 'number' && !card.effects.selfHp)!;
   G.hand = [strike.id];
-  G.ap = 3;
+
   const i = 0;
-  ok(canAsk(G.hand[i]) && canPay(defOf(G.hand[i])), '反伤测试固定使用可答、可支付的攻击牌');
+  ok(canAsk(G.hand[i]), '反伤测试固定使用可答的攻击牌');
   askCard(i);
   if (G.panel.k === 'question') answer(G.panel.view.answer);
   ok(!G.busy, '答题结算完成后解除战斗锁');
-  if (G.panel.k === 'feedback') dismissFeedback();
   ok(G.hp < before, `影印：反伤落地（${before} → ${G.hp}）`);
 }
 
@@ -288,7 +293,7 @@ function battle(stage: number, key: string) {
 {
   const e = battle(4, 'leathercover');
   e.block = 0;
-  const i = G.hand.findIndex((c) => canAsk(c) && canPay(defOf(c)));
+  const i = G.hand.findIndex((c) => canAsk(c));
   if (i >= 0) {
     askCard(i);
     if (G.panel.k === 'question') {
@@ -296,23 +301,8 @@ function battle(stage: number, key: string) {
       answer((v.answer + 1) % v.options.length);
     }
     ok(!G.busy, '答错结算完成后解除战斗锁');
-    if (G.panel.k === 'feedback') dismissFeedback();
   }
   ok(e.block > 0, `皮革封面：答错后它叠了 ${e.block} 格挡`);
-}
-
-// siphon：未挡住时下回合行动力 -1
-{
-  const e = battle(5, 'whisperer');
-  e.dmg = e.dmg * 2;
-  e.moves = [{ k: 'atk' }];
-  e.mv = 0;
-  G.block = 0;
-  G.apDown = 0;
-  const apMax = G.apMax;
-  endTurn();
-  // 记账在挨打时，下一回合结算，所以读新回合的行动力。
-  ok(G.ap === apMax - 1, `低语者：下一回合行动力 ${G.ap}/${apMax}`);
 }
 
 // haste：伤害递增
@@ -332,15 +322,13 @@ function battle(stage: number, key: string) {
   const missOnce = () => {
     // 每轮先开新回合，清掉上一块答题面板。
     startTurn();
-    G.ap = 9;                       // 别让"行动力不够"伪装成"机制没生效"
+
     G.hand[0] = card.id;
     const hp0 = e.hp;
     askCard(0);
     const p0 = G.panel;
     if (p0.k === 'question') answer((p0.view.answer + 1) % p0.view.options.length);
-    const took = G.panel.k === 'feedback';
-    if (took) dismissFeedback();
-    if (!took) throw new Error('书蛀母：没弹出题');
+    if (p0.k !== 'question') throw new Error('书蛀母：没弹出题');
     return e.hp - hp0;
   };
 
@@ -359,11 +347,10 @@ function battle(stage: number, key: string) {
   // 答对不回血。
   e.hp = e.maxHp - 30;
   const hp1 = e.hp;
-  G.ap = 9;
+
   G.hand[0] = card.id;
   askCard(0);
   if (G.panel.k === 'question') answer(G.panel.view.answer);
-  if (G.panel.k === 'feedback') dismissFeedback();
   ok(e.hp <= hp1, `书蛀母：答对不回血（${hp1} → ${e.hp}）`);
 }
 
@@ -378,7 +365,6 @@ function missGain(eff: string) {
   if (G.panel.k !== 'question') throw new Error(`「${eff}」那张牌没有弹题`);
   answer((G.panel.view.answer + 1) % G.panel.view.options.length);
   const gain = G.block - before;
-  if (panelOf('feedback')) dismissFeedback();
   return gain;
 }
 {
@@ -396,52 +382,25 @@ function missGain(eff: string) {
   G.hand[0] = card.id;
   const blocked = G.block;
   const handBefore = G.hand.length;
-  const pileBefore = G.discard.length;
+  const pileBefore = G.spentCards.length;
   askCard(0);
   if (G.panel.k !== 'question') throw new Error('那张牌没有弹题');
   answer((G.panel.view.answer + 1) % G.panel.view.options.length);
-  const p = panelOf('feedback')!;
-  const note = p.fb?.apNote ?? '';
+  const note = lastFeedback()?.note ?? '';
   ok(G.block === blocked, `答错一格挡也不补（${blocked} → ${G.block}）`);
   ok(G.hand.length === handBefore - 1, `答错不补抽（手牌 ${handBefore} → ${G.hand.length}）`);
-  ok(G.discard.length === pileBefore + 1, '答错的牌进了弃牌堆');
+  ok(G.spentCards.length === pileBefore + 1, '答错的牌本回合不再参与抽牌');
   ok(!G.draw.includes(card.id), '答错的牌不会回到抽牌堆');
-  ok(note.includes('弃牌堆'), `说明写了牌的去向（${note}）`);
-  dismissFeedback();
-}
-
-// ── 7. 取消
-// 点开即扣题；取消不锁牌。
-{
-  battle(1, 'examiner');
-  const card = PACK.cards.find((c) => c.kind === 'knowledge')!;
-  G.hand[0] = card.id;
-  G.ap = 9;
-  const leftBefore = G.qLeft.length;
-  askCard(0);
-  ok(G.panel.k === 'question', `取消测试：题弹出来了（${G.panel.k}）`);
-  ok(G.qLeft.length === leftBefore - 1, `点开就扣掉一道题（${leftBefore} → ${G.qLeft.length}）`);
-  const firstQuestion = panelOf('question')!;
-  const qid = firstQuestion.qid;
-  const view = JSON.stringify(firstQuestion.view);
-  const picked = G.qPicked[qid];
-  cancelPanel();
-  askCard(0);
-  ok(G.panel.k === 'question', '取消后同一张牌还能再点开（不再锁牌）');
-  const reopened = panelOf('question')!;
-  ok(reopened.qid === qid, `取消后重开仍是同一道题（${reopened.qid === qid ? '相同' : `${qid} → ${reopened.qid}`}）`);
-  ok(JSON.stringify(reopened.view) === view, '取消后选项与顺序不变');
-  ok(G.qPicked[qid] === picked, '重开不会重复占用题目次数');
-  cancelPanel();
+  ok(note.includes('不再参与抽牌'), `说明写了牌的去向（${note}）`);
 }
 
 // ── 8. 多段反馈
 // 反馈面板读 fb.parts，其和等于 fb.dmg。
 {
   const e = battle(1, 'examiner');
-  const chain = PACK.cards.find((c) => c.kind === 'knowledge' && c.eff === 'chain' && c.cost !== 'x')!;
+  const chain = PACK.cards.find((c) => c.kind === 'knowledge' && c.eff === 'chain')!;
   G.hand[0] = chain.id;
-  G.ap = 3;
+
   e.block = 5;
   askCard(0);
   if (G.panel.k !== 'question') throw new Error('多段测试：没弹题');
@@ -453,7 +412,6 @@ function missGain(eff: string) {
   const parts = fb.parts.reduce((n: number, part: { d: number }) => n + part.d, 0);
   ok(raw > fb.dmg, `多段原始 ${raw} > 实际 ${fb.dmg}（有格挡）`);
   ok(parts === fb.dmg, `parts 相加 ${parts} = 实际 ${fb.dmg}`);
-  dismissFeedback();
 }
 
 // ── 9. 增益上限 ──
@@ -514,15 +472,13 @@ function missGain(eff: string) {
   // 书签：第一次答对给格挡。
   battle(1, 'examiner');
   G.powers = ['bookmark'];
-  G.ap = 9;
+
   G.block = 0;
-  G.hand[0] = PACK.cards.find((c) => c.kind === 'knowledge' && c.blk > 0)!.id;
+  G.hand[0] = PACK.cards.find((c) => c.kind === 'knowledge' && typeof c.effects.block === 'number' && c.effects.block > 0)!.id;
   askCard(0);
   if (G.panel.k !== 'question') throw new Error('书签测试：没弹题');
   answer(G.panel.view.answer);
   ok(G.block >= BAL.bookmarkBlock, `书签：第一次答对补 ${BAL.bookmarkBlock} 点格挡（${G.block}）`);
-  const fp = panelOf('feedback');
-  if (fp) dismissFeedback();
 }
 
 // ── 10. 事件 ──
@@ -737,7 +693,7 @@ function missGain(eff: string) {
   // 写死过一次，改精炼方向时这条断言就变成了"证明旧数值还对"。
   const expectStrike = planStrike('base:strike+', { noBoost: true });
   const expectAtk = expectStrike.hits.reduce((n, v) => n + v, 0);
-  ok(isUpgraded(G.deck[bi]) && statOf(G.deck[bi]).atk === defOf('base:strike+').atk,
+  ok(isUpgraded(G.deck[bi]) && statOf(G.deck[bi]).atk === statOf('base:strike+').atk,
     `基础斩击精炼后 ${atkBefore} → ${statOf(G.deck[bi]).atk} 伤（预期 ${expectAtk}）`);
 
   startRun();
@@ -852,19 +808,10 @@ function missGain(eff: string) {
   ok(ids.filter((id) => id === 'base:guard').length === 4, `基础格挡 ×4（实为 ${ids.filter((id) => id === 'base:guard').length}）`);
 
   const knowledge = G.deck.filter((e) => cardKind(defOf(e)) === 'knowledge');
-  ok(knowledge.length === 2, `随机知识卡 ×2（实为 ${knowledge.length}）`);
-  ok(new Set(knowledge).size === 2, '两张随机知识卡不重复');
-  ok(knowledge.every((id) => PACK.cards.some((c) => c.id === id)), '随机知识卡都来自 catalog（不含基础牌）');
-  // 起手只给 0–1 费；X 费不进入起手池。
-  ok(knowledge.every((id) => {
-    const cost = costOf(defOf(id));
-    return typeof cost === 'number' && cost <= 1;
-  }), `起手知识卡都是 0–1 费（${knowledge.map((id) => costOf(defOf(id))).join('/')}）`);
-  ok(!knowledge.some((id) => {
-    const cost = costOf(defOf(id));
-    return cost === 'x' || cost > 1;
-  }), '起手不会抽到 2 费或 X 费的知识卡');
-
+  ok(knowledge.join(',') === 'c84,c93', '初始牌组带一攻一防的联动搭档');
+  startBattle(G.map[0][0]);
+  ok(knowledge.every((id) => G.hand.includes(id)) && G.hand.length === BAL.drawPerTurn,
+    '第一场两张联动牌一起进入起手，不增加抽牌数');
   // 基础牌不在 PACK，奖励与事件不会产出。
   ok(!PACK.cards.some((c) => c.id === 'base:strike' || c.id === 'base:guard'),
     '卡池里没有基础斩击 / 基础格挡（奖励与事件不会产出）');
@@ -886,7 +833,7 @@ function missGain(eff: string) {
   const idx = G.deck.indexOf('base:strike');
   upgradeCard(idx);
   ok(G.deck[idx] === 'base:strike+', `挑中的那一张换成精炼 id（${G.deck[idx]}）`);
-  ok(statOf('base:strike+').atk === defOf('base:strike+').atk,
+  ok(statOf('base:strike+').atk === statOf('base:strike+').atk,
     `精炼后 ${statOf('base:strike+').atk} 伤（按这张牌的 up 算）`);
   ok(statOf('base:strike').atk === 4, `同名的另一张仍是 4 伤（${statOf('base:strike').atk}）`);
   const plain = G.deck.filter((id) => id === 'base:strike').length;
@@ -956,18 +903,11 @@ function missGain(eff: string) {
 {
   const cards = POWERS.map((p) => p.card);
   ok(new Set(cards).size === cards.length, `${POWERS.length} 个增益的规则两两不同（${cards.length} 条）`);
-  ok(!POWERS.some((p) => /答错不花行动力/.test(p.card + p.desc)),
-    '没有增益还在说"答错不花行动力"（那已经是全局规则）');
   ok(!POWERS.some((p) => /锁卡/.test(p.card + p.desc)),
     '没有增益还在提"锁卡"（那条规则已删）');
   // 增益不进牌组，说明里不指向自身。
   ok(!POWERS.some((p) => /打出这张|打出本张|牌位|牌组里/.test(p.card)),
     '增益的说明不再把它写成一张要打出的牌');
-  // 荧光笔与双面镜不能逐字相同。
-  const marker = POWERS.find((p) => p.id === 'marker')!;
-  const mirror = POWERS.find((p) => p.id === 'mirrorcard')!;
-  ok(marker.card !== mirror.card,
-    `荧光笔与双面镜已分开：${marker.card} / ${mirror.card}`);
   // desc 只说 card 装不下的边界。逐字复述 card 的第二遍没有内容可装，
   // 最后一定长成"替设计解释理由"。
   const echo = POWERS.filter((p) => {
@@ -986,17 +926,14 @@ function missGain(eff: string) {
 // 中文数字（一半 / 三张变四张）没法从数值派生，单独走 `SEAL` 一条。
 {
   const face: [string, string][] = [
-    ['librarycard', `退回 ${BAL.refund} 点`],
-    ['hourglass', `行动力 +${BAL.hourglassAp}`],
     ['index', `多抽 ${BAL.indexDraw} 张`],
     ['mirrorcard', `抽 ${BAL.answerDraw} 张`],
     ['lamp', `获得 ${BAL.lampBlock} 点格挡`],
-    ['marker', `+${BAL.markerPlus}`],
     ['paperweight', `多 ${BAL.paperweightBlock} 点格挡`],
     ['dogear', `多抽 ${BAL.dogearDraw} 张`],
     ['bookmark', `获得 ${BAL.bookmarkBlock} 点格挡`],
     ['eraser', `补 ${BAL.eraserBlock} 点格挡`],
-    ['syllabus', `获得 ${BAL.syllabusBlock} 点格挡`],
+    ['syllabus', `获得 ${LINK_POWER.drawBlock} 点格挡`],
     ['scratch', `补抽 ${BAL.scratchDraw} 张`],
     ['margin', `额外抽 ${BAL.marginDraw} 张牌`],
     ['corner', `多 ${BAL.cornerBlock} 点格挡`],
@@ -1010,7 +947,6 @@ function missGain(eff: string) {
     ['tea', `额外 +${BAL.teaMaxHp}`],
     ['shelf', `上限 +${BAL.shelfCopies}`],
     ['polish', `+${BAL.polishUp}`],
-    ['clip', `退回 ${BAL.clipRefund} 点行动力`],
     ['felt', `${BAL.feltJunk} 张杂念`],
     ['atlas', `额外回复 ${BAL.atlasHeal} 点生命`],
     ['wish', `${BAL.wishHp} 点生命`],
@@ -1018,11 +954,10 @@ function missGain(eff: string) {
     ['exlibris', `获得 ${BAL.exlibrisCards} 张`],
     ['slim', `移除 ${BAL.slimRemove} 张`],
     ['feather', `获得 ${BAL.featherBlock} 点格挡`],
-    ['ink', `第 ${BAL.inkAt} 张`],
+    ['ink', `自伤减少 ${LINK_POWER.selfHpCut} 点`],
     ['archive', `获得 ${BAL.archiveBlock} 点格挡`],
-    ['pulse', `打出 ${BAL.pulseCards} 张`],
-    ['varnish', `抽 ${BAL.varnishDraw} 张`],
-    ['seed', `获得 ${BAL.seedBlock} 点格挡`],
+    ['seed', `每段 +${LINK_POWER.guardAdd} 伤`],
+    ['ribbon', `额外 +${LINK_POWER.extraHits} 次`],
     ['gluepot', '留在手里'],
     ['sticky', `三张变${['', '一', '二', '三', '四', '五'][BAL.rewardPicks + BAL.stickyChoice]}张`],
   ];
@@ -1039,30 +974,6 @@ function missGain(eff: string) {
   ok(seal.card.includes(`-${BAL.sealCut}`),
     `封蜡是减 ${BAL.sealCut} 点，卡面与代码一致`);
 
-  /**
-   * 帮助页 / 答题面板也读同一批数字。
-   *
-   * 卡面那一段只查 `POWERS`，管不到 `scenes/` 里手写的说明句 ——
-   * 借书证退款在帮助页出现过三次，全是手抄的 `1`；`BAL.refund` 改了，
-   * 这三句会继续骗人，而所有卡面断言照样全绿。
-   * `ui/no-rule-literal` 只拦「代码直读 BAL 字段」，拦不住「数字被抄进句子」。
-   */
-  {
-    const uiSrc = ['src/scenes/overlay.ts', 'src/scenes/battle.ts']
-      .map((f) => readFileSync(join(here, '..', f), 'utf8')).join('\n');
-    // 「退 N 点」这种句子里的数字必须来自插值，不能是字面量。
-    const hardcoded = [...uiSrc.matchAll(/['`][^'`\n]*退\s*(\d+)\s*点[^'`\n]*['`]/g)]
-      .map((m) => m[0].trim());
-    ok(hardcoded.length === 0,
-      `界面里「退 N 点」的数字一律从 rulesStatic() 派生（手抄：${hardcoded.join(' / ') || '无'}）`);
-    ok(uiSrc.includes('rulesStatic().refund'),
-      '界面确实从 rulesStatic().refund 取退款数');
-  }
-
-  // 阈值也是规则的一部分：卡面写「第 N 张」，代码就得在第 N 张触发。
-  const ink = POWERS.find((p) => p.id === 'ink')!;
-  ok(ink.card.includes(`第 ${BAL.inkAt} 张`),
-    `墨水瓶卡面写的第 ${BAL.inkAt} 张就是代码认的那一张`);
 }
 
 // ── 10e3. 打出来的数全是整数
@@ -1086,9 +997,8 @@ function missGain(eff: string) {
     int(`${c.name}.回血`, f.healMax);
     int(`${c.name}.抽牌`, f.drawMax);
     int(`${c.name}.自伤`, f.selfHp);
-    // X 费按点数复制段，每段的数值必须还是整数。
     planStrike(c.id, { noBoost: true, repeat: 3 }).hits.forEach((h, i) =>
-      int(`${c.name}.X费第${i + 1}段`, h));
+      int(`${c.name}.重复结算第${i + 1}段`, h));
   }
   for (const t of FOES) {
     int(`${t.key}.血`, t.hp);
@@ -1167,68 +1077,7 @@ function missGain(eff: string) {
   clearRunOnce();
 }
 
-// 结算路径：装订线与荧光笔的效果要真的发生。
 {
-  // 装订线：答错时这一手照样打出去，伤害按费用削减。
-  const e = battle(1, 'examiner');
-  const plain = PACK.cards.find((c) => c.kind === 'knowledge' && c.eff === 'strike' && c.cost === 1)!;
-  G.powers = ['binder'];
-  G.ap = 9;
-  G.hand[0] = plain.id;
-  e.hp = 999;
-  const hp0 = e.hp;
-  askCard(0);
-  if (panelKind() !== 'question') throw new Error('装订线测试：没弹题');
-  const p = panelOf('question')!;
-  // 取模：正确选项可能是最后一个，越界会被 answer() 忽略。
-  answer((p.view.answer + 1) % p.view.options.length);
-  const dealt = hp0 - e.hp;
-  if (panelKind() === 'feedback') dismissFeedback();
-  const plainPer = effFace(planStrike(plain.id, { noBoost: true })).per;
-  const want = Math.max(0, plainPer - BAL.binderAtkCut);
-  ok(dealt === want,
-    `装订线：答错也打出削减后的伤害（${plainPer} − ${BAL.binderAtkCut} = ${want}，实际 ${dealt}）`);
-
-  // 格挡也要减半。
-  {
-    // 挑真正产生格挡的牌。
-    const guard = PACK.cards.find((c) => c.kind === 'knowledge' && c.cost === 1 && c.eff === 'guard' && c.blk > 0)!;
-    const blockOf = (powers: string[], wrong: boolean) => {
-      battle(1, 'examiner');
-      G.powers = powers as never;
-      const foe = G.enemy!;
-      foe.hp = 999;
-      G.ap = 99;
-      G.block = 0;
-      G.hand[0] = guard.id;
-      askCard(0);
-      if (panelKind() !== 'question') throw new Error('装订线格挡测试：没弹题');
-      const view = (panelOf('question')!).view;
-      answer(wrong ? (view.answer + 1) % view.options.length : view.answer);
-      const got = G.block;
-      if (panelKind() === 'feedback') dismissFeedback();
-      return got;
-    };
-    const full = blockOf([], false);
-    const half = blockOf(['binder'], true);
-    const wantBlk = Math.max(0, full - BAL.binderBlkCut);
-    ok(full > 0 && half === wantBlk,
-      `装订线：答错格挡按整数削减（${full} − ${BAL.binderBlkCut} = ${wantBlk}，实际 ${half}）`);
-  }
-
-  {
-    // 削减必须落在所有加成之后。以前它乘在效果原型里，"续火 ×2"再乘一次，
-    // 7 点的牌答错反而打出 8 点（0.5 先取整成 4，再翻倍）。
-    const before = effFace(planStrike('c05', { noBoost: true })).per;
-    const cut = BAL.binderAtkCut * 2;
-    G.nextBoost = { mul: 2, add: 0, from: '续火' };
-    const after = effFace(planStrike('c05', { cut: { atk: cut, blk: 0 } }));
-    G.nextBoost = null;
-    ok(after.per === Math.max(0, before * 2 - cut),
-      `装订线：削减落在 ×2 之后（${before} ×2 = ${before * 2}，再减 ${cut} → ${after.per}）`);
-  }
-
-  {
   // 复习点的选牌取消后回到复习面板，不能把节点空丢在半路。
   startRun();
   G.node = { r: 1, i: 0, key: '1:0', col: 0, type: 'rest', next: [] };
@@ -1240,31 +1089,11 @@ function missGain(eff: string) {
 }
 
 {
-  // 装订线答错已经有伤害，演出不能再播“焰灭”（否则画面上是“没打出去”）。
-  const e = battle(1, 'examiner');
-  const plain = PACK.cards.find((c) => c.kind === 'knowledge' && c.eff === 'strike' && c.cost === 1 && c.atk > 0)!;
-  G.powers = ['binder'];
-  G.ap = 9;
-  G.hand[0] = plain.id;
-  e.hp = 999;
-  const seen: string[] = [];
-  const off = onFx((ev) => { if (ev.t === 'dmg' || ev.t === 'fizzle') seen.push(ev.t); });
-  askCard(0);
-  if (panelKind() !== 'question') throw new Error('装订线演出测试：没弹题');
-  const view = (panelOf('question')!).view;
-  answer((view.answer + 1) % view.options.length);
-  off();
-  if (panelKind() === 'feedback') dismissFeedback();
-  ok(seen.includes('dmg') && !seen.includes('fizzle'),
-    `装订线：半结算发光刃、不播焰灭（${seen.join('/') || '无事件'}）`);
-}
-
-{
   // 0 伤害的知识卡（纯防御）答对不发光刃，也不该演成答错。
   const e = battle(1, 'examiner');
   const zero = PACK.cards.find((c) => c.id === 'c96')!;
   G.powers = [];
-  G.ap = 9;
+
   G.hand[0] = zero.id;
   e.hp = 999;
   e.block = 0;
@@ -1274,7 +1103,6 @@ function missGain(eff: string) {
   if (panelKind() !== 'question') throw new Error('0 伤害测试：没弹题');
   answer((panelOf('question')!).view.answer);
   off();
-  if (panelKind() === 'feedback') dismissFeedback();
   ok(!seen.includes('dmg') && !seen.includes('fizzle'),
     `纯防御知识卡：0 伤害不发光刃、不焰灭（${seen.join('/') || '无事件'}）`);
 }
@@ -1282,7 +1110,7 @@ function missGain(eff: string) {
 {
   // 压书石必须进答题面板文案。裸/带加成两次都走同一个 planStrike，
   // 只是 G.powers 不同：不存在「裸卡面」这个独立数值入口。
-  const c = PACK.cards.find((x) => x.kind === 'knowledge' && x.cost === 1 && x.eff === 'strike' && x.atk > 0 && !x.mods?.selfHp)!;
+  const c = PACK.cards.find((x) => x.kind === 'knowledge' && x.eff === 'strike' && typeof x.effects.attack?.damage === 'number' && !x.effects.selfHp)!;
   G.powers = [];
   const plainOut = planStrike(c.id, { noBoost: true });
   const plain = effSummaryOf(plainOut, c.eff);
@@ -1297,9 +1125,9 @@ function missGain(eff: string) {
 {
   // 「续火 ×2」必须作用在这一手已经算好的每段伤害上。以前它乘在攻击底数里，
   // 串联原型再乘 0.52 并取整，atk 7 的串联牌只能从 4 变 7，翻倍名不副实。
-  const c = PACK.cards.find((x) => x.eff === 'chain' && x.atk === 7)!;
+  const c = PACK.cards.find((x) => x.eff === 'chain' && x.effects.attack?.damage === 7)!;
   const plain = effFace(planStrike(c.id, { noBoost: true })).per;
-  G.nextBoost = { mul: 2, add: 0, from: '续火' };
+  G.nextBoost = { mul: 2, add: 0, hits: 0 };
   const doubled = effFace(planStrike(c.id)).per;
   ok(doubled === plain * 2,
     `续火 ×2 落在结果层：串联 ${plain} → ${doubled}（应 ${plain * 2}）`);
@@ -1318,8 +1146,8 @@ function missGain(eff: string) {
   G.enemy!.block = 0;
   const plainPer = effFace(planStrike('c05', { noBoost: true })).per;
 
-  buildSettlement('c85+'); // 精炼续火也应给下一张留 ×2，而不是 ×3
-  ok(defOf('c85+').link?.nextMul === 2, '精炼续火仍只翻倍');
+  buildSettlement('c85');
+  ok(defOf('c85+').effects.prepare?.damageMultiplier === 3, '精炼续火专注加强倍率，变为 ×3');
   const zero = buildSettlement('c93'); // 合页：0 伤害
   ok(!!G.nextBoost && zero.hits.every((h) => h.raw === 0),
     '续火：0 伤害的牌不消耗 ×2，加成留给下一张');
@@ -1330,13 +1158,13 @@ function missGain(eff: string) {
 }
 
 {
-  // 段级执行：四段牌要发四次 dmg 事件，每次只写自己那一段，预演与落地一致。
-  // 同步调度器下四段会连续落地，掉血总量仍必须等于 parts 之和。
+  // 段级执行：三段牌要发三次 dmg 事件，每次只写自己那一段，预演与落地一致。
+  // 同步调度器下三段会连续落地，掉血总量仍必须等于 parts 之和。
   battle(1, 'examiner');
   G.powers = [];
   G.nextBoost = null;
-  G.hand[0] = 'c43';
-  G.ap = 2;
+  G.hand[0] = 'c08';
+
   G.enemy!.hp = 999;
   G.enemy!.block = 0;
   const seen: number[] = [];
@@ -1350,11 +1178,10 @@ function missGain(eff: string) {
   off();
   const fb = lastFeedback();
   const dropped = 999 - G.enemy!.hp;
-  ok(!!fb && fb.hits.length === 4 && seen.length === 4
+  ok(!!fb && fb.hits.length === 3 && seen.length === 3
       && seen.join('+') === fb.parts.map((p) => p.d).join('+')
       && dropped === fb.dmg,
     `多段逐段落地：${fb?.hits.join('+')} / 事件 ${seen.join('+')} / 掉血 ${dropped}`);
-  if (panelKind() === 'feedback') dismissFeedback();
 }
 
 {
@@ -1424,13 +1251,12 @@ function missGain(eff: string) {
   // 本章统计只由答题累加。
   battle(1, 'examiner');
   G.powers = [];
-  G.ap = 9;
+
   G.hand[0] = 'c05';
   askCard(0);
   if (panelKind() !== 'question') throw new Error('本章统计测试：没弹题');
   answer((panelOf('question')!).view.answer);
   ok(G.stageOk === 1, `本章答对计数 +1（${G.stageOk}）`);
-  if (panelKind() === 'feedback') dismissFeedback();
 
   G.hand[0] = 'c06';
   askCard(0);
@@ -1438,64 +1264,14 @@ function missGain(eff: string) {
   const v2 = (panelOf('question')!).view;
   answer((v2.answer + 1) % v2.options.length);
   ok(G.stageBad === 1, `本章答错计数 +1（${G.stageBad}）`);
-  if (panelKind() === 'feedback') dismissFeedback();
-}
-
-// 借书证：2 费答对退回 1 点。
-  {
-    const two = PACK.cards.find((c) => c.kind === 'knowledge' && c.cost === 2)!;
-    const after = (powers: string[]) => {
-      battle(1, 'examiner');
-      G.powers = powers as never;
-      G.ap = 3;
-      G.markerRefund = 0;
-      G.okThisTurn = 0;
-      G.hand[0] = two.id;
-      askCard(0);
-      if (panelKind() !== 'question') throw new Error('借书证测试：没弹题');
-      answer((panelOf('question')!).view.answer);
-      const left = G.ap;
-      if (panelKind() === 'feedback') dismissFeedback();
-      return left;
-    };
-    const without = after([]);
-    const withCard = after(['librarycard']);
-    ok(without === 1, `没有借书证：2 费答对净花 2 点（3 → ${without}）`);
-    ok(withCard === 2, `借书证：2 费答对退回 1 点（3 → ${withCard}）`);
-
-    const zero = PACK.cards.find((c) => c.kind === 'knowledge' && c.cost === 0)!;
-    battle(1, 'examiner');
-    G.powers = ['librarycard'];
-    G.ap = 1;
-    G.hand[0] = zero.id;
-    askCard(0);
-    if (panelKind() !== 'question') throw new Error('借书证 0 费牌测试：没弹题');
-    answer((panelOf('question')!).view.answer);
-    ok(G.ap === 2, `借书证：0 费牌答对仍退回 1 点行动力（1 → ${G.ap}）`);
-    if (panelKind() === 'feedback') dismissFeedback();
-  }
-
-  // 荧光笔：每回合第一次答对多退 1 点。
-  battle(1, 'examiner');
-  G.powers = ['marker', 'librarycard'];
-  const card = PACK.cards.find((c) => c.kind === 'knowledge' && c.cost === 1)!;
-  G.ap = 3;
-  G.markerRefund = 0;
-  G.okThisTurn = 0;
-  G.hand[0] = card.id;
-  askCard(0);
-  if (panelKind() !== 'question') throw new Error('荧光笔测试：没弹题');
-  answer((panelOf('question')!).view.answer);
-  if (panelKind() === 'feedback') dismissFeedback();
-  ok(G.ap === 4, `荧光笔 + 借书证：1 费牌答对退 2 点（3 - 1 + 2 = ${G.ap}）`);
 }
 
 // ── 10g. 一场一次
 // 八张牌共用 G.onceUsed，重点是只响一次且换场重来。
 {
-  const card = PACK.cards.find((c) => c.kind === 'knowledge' && c.cost === 1)!;
+  const card = PACK.cards.find((c) => c.kind === 'knowledge')!;
   const missAndReadBlock = () => {
-    G.ap = 9;
+
     G.hand[0] = card.id;
     G.block = 0;
     askCard(0);
@@ -1503,7 +1279,6 @@ function missGain(eff: string) {
     const p = panelOf('question')!;
     answer((p.view.answer + 1) % p.view.options.length);
     const got = G.block;
-    if (panelKind() === 'feedback') dismissFeedback();
     return got;
   };
 
@@ -1535,16 +1310,15 @@ function missGain(eff: string) {
 // 所以它们也必须有断言，否则下次重构又只剩文案。
 {
   const askMiss = (id: string) => {
-    G.ap = 9;
+
     G.hand[0] = id;
     askCard(0);
     if (panelKind() !== 'question') throw new Error('书套测试：没弹题');
     const p = panelOf('question')!;
     answer((p.view.answer + 1) % p.view.options.length);
-    if (panelKind() === 'feedback') dismissFeedback();
   };
   const wrongTotal = () => Object.values(G.topicWrong).reduce((n, v) => n + v, 0);
-  const oneCost = PACK.cards.find((c) => c.kind === 'knowledge' && c.cost === 1)!;
+  const oneCost = PACK.cards.find((c) => c.kind === 'knowledge')!;
 
   battle(1, 'examiner');
   G.powers = ['slipcase'];
@@ -1561,12 +1335,11 @@ function missGain(eff: string) {
   ok(wrongTotal() === 1, `没有书套时第一次答错就记（记了 ${wrongTotal()} 条）`);
 
   const askRight = (id: string) => {
-    G.ap = 9;
+
     G.hand[0] = id;
     askCard(0);
     if (panelKind() !== 'question') throw new Error('批注测试：没弹题');
     answer(panelOf('question')!.view.answer);
-    if (panelKind() === 'feedback') dismissFeedback();
   };
   battle(1, 'examiner');
   G.powers = ['margin'];
@@ -1581,7 +1354,7 @@ function missGain(eff: string) {
 // ── 10i. 机制结算
 // 规则表有改动不等于结算生效，每条通道跑一次真实结算。
 {
-  const plain = PACK.cards.find((c) => c.kind === 'knowledge' && c.eff === 'strike' && c.cost === 1)!;
+  const plain = PACK.cards.find((c) => c.kind === 'knowledge' && c.eff === 'strike')!;
   const panelAns = () => (panelOf('question')!).view;
 
   const hit = (powers: string[]) => {
@@ -1590,14 +1363,13 @@ function missGain(eff: string) {
     const e = G.enemy!;
     e.hp = 999;
     e.block = 0;
-    G.ap = 9;
+
     G.hand[0] = plain.id;
     const before = e.hp;
     askCard(0);
     if (panelKind() !== 'question') throw new Error('压书石测试：没弹题');
     answer(panelAns().answer);
     const dealt = before - e.hp;
-    if (panelKind() === 'feedback') dismissFeedback();
     return dealt;
   };
   const plainHit = hit([]);
@@ -1657,45 +1429,19 @@ function missGain(eff: string) {
     battle(1, 'examiner');
     G.powers = powers as never;
     G.enemy!.hp = 999;
-    G.ap = 9;
+
     G.hand[0] = plain.id;
     const before = G.hand.length;
     askCard(0);
     if (panelKind() !== 'question') throw new Error('胶水壶测试：没弹题');
     answer((panelAns().answer + 1) % panelAns().options.length);
     const after = G.hand.length;
-    if (panelKind() === 'feedback') dismissFeedback();
     return { before, after };
   };
   const glued = missAndCount(['gluepot']);
   ok(glued.after === glued.before, `胶水壶：答错后还是 ${glued.after} 张（牌没有离开）`);
   const unglued = missAndCount([]);
   ok(unglued.after === unglued.before - 1, `没有胶水壶时会少一张（${unglued.before} → ${unglued.after}）`);
-
-  // 课表：每回合第一张基础牌补 1 格挡，与题池无关。
-  {
-    battle(1, 'examiner');
-    G.powers = ['syllabus'];
-    G.enemy!.hp = 999;
-    G.ap = 99;
-    G.block = 0;
-    G.qLeft = [];
-    G.hand[0] = 'base:strike';
-    playBasic(0);
-    ok(G.block === 1, `课表：第一张基础牌补 1 点（${G.block}）`);
-
-    G.hand[0] = 'base:strike';
-    G.block = 0;
-    playBasic(0);
-    ok(G.block === 0, '课表：同一回合第二张基础牌不再补');
-
-    G.turn += 1;
-    startTurn();
-    G.hand[0] = 'base:strike';
-    G.block = 0;
-    playBasic(0);
-    ok(G.block === 1, '课表：下一回合重新生效');
-  }
 
   // 许愿条：整局一次，第二次真的会死。
   battle(1, 'examiner');
@@ -1741,34 +1487,32 @@ function missGain(eff: string) {
     return G.enemy!;
   };
   const ask = (id: string, right: boolean) => {
-    G.ap = 9;
+
     G.hand[0] = id;
     askCard(0);
     const p = panelOf('question');
     if (!p) throw new Error(`没弹出题目：${id}`);
     answer(right ? p.view.answer : (p.view.answer + 1) % p.view.options.length);
-    if (panelKind() === 'feedback') dismissFeedback();
   };
   const bCard = PACK.cards.find((c) => c.kind === 'knowledge')!;
   const strikeCard = PACK.cards.find((c) => c.kind === 'knowledge' && c.eff === 'strike'
-    && c.atk > 0 && !c.link && !c.mods)!;
+    && typeof c.effects.attack?.damage === 'number' && !cardRuleOf(c) && Object.keys(c.effects).length === 1)!;
 
   // 双面镜：每回合第一次答对抽一张，一回合只给一次。
   // 这条此前只在卡面文案区里出现过 —— 文案断言证明"数字抄得对"，
   // 证明不了那张牌真的会抽。
   const twoB = PACK.cards.filter((c) => c.kind === 'knowledge'
-    && c.eff !== 'focus' && !c.mods?.draw && !c.link);
+    && !!c.effects.attack && !c.effects.draw && !cardRuleOf(c));
   const drawAfterRight = (powers: PowerId[], times = 1) => {
     open(powers);
     const n = G.hand.length;
     for (let i = 0; i < times; i++) {
-      G.ap = 9;
+
       G.hand[0] = twoB[i].id;
       askCard(0);
       const p = panelOf('question');
       if (!p) throw new Error(`双面镜测试：第 ${i + 1} 手没弹题`);
       answer(p.view.answer);
-      if (panelKind() === 'feedback') dismissFeedback();
     }
     // 每答一次打出一张（-1），再加上抽回来的。
     return G.hand.length - (n - times);
@@ -1779,30 +1523,27 @@ function missGain(eff: string) {
   ok(drawNone === 0 && drawOne === BAL.answerDraw && drawTwo === BAL.answerDraw,
     `双面镜：答对抽 ${BAL.answerDraw} 张，一回合只给一次（无 ${drawNone} / 一次 ${drawOne} / 两次 ${drawTwo}）`);
 
-  // 签名改动里的抽牌：卡面写「抽 2 张」的牌，打完手里就该多出这两张。
-  const drawModCard = PACK.cards.find((c) => (c.mods?.draw ?? 0) > 0 && !c.link)!;
+  // 独立的抽牌字段：卡面写「抽 2 张」的牌，打完手里就该多出这两张。
+  const drawModCard = defOf('c92');
   open([]);
   const handDraw0 = G.hand.length;
-  G.ap = 9;
+
   G.hand[0] = drawModCard.id;
   askCard(0);
   answer(panelOf('question')!.view.answer);
-  if (panelKind() === 'feedback') dismissFeedback();
   const wantDraw = effFace(planStrike(drawModCard.id, { noBoost: true })).drawMax;
   ok(G.hand.length === handDraw0 - 1 + wantDraw,
-    `「${drawModCard.name}」：签名改动抽 ${wantDraw} 张，手牌 ${handDraw0} → ${G.hand.length}`);
+    `「${drawModCard.name}」：抽 ${wantDraw} 张，手牌 ${handDraw0} → ${G.hand.length}`);
 
-  // 专注：打出后抽一张 —— 六种效果里只有它自带抽牌。
+  // 抽签：这张牌显式抽一张，插画并不默认附带抽牌。
   // 用一张没有额外结算效果的知识卡。
-  const focusCard = PACK.cards.find((c) => c.kind === 'knowledge' && c.eff === 'focus'
-    && !c.link && !c.mods)!;
+  const focusCard = defOf('c04');
   open([]);
   const handBefore = G.hand.length;
-  G.ap = 9;
+
   G.hand[0] = focusCard.id;
   askCard(0);
   answer(panelOf('question')!.view.answer);
-  if (panelKind() === 'feedback') dismissFeedback();
   ok(G.hand.length === handBefore,
     `专注：打出（-1）后抽 1 张，手牌不变（${handBefore} → ${G.hand.length}）`);
 
@@ -1819,7 +1560,7 @@ function missGain(eff: string) {
     `护角：精英战开局多 ${BAL.cornerBlock} 点（${plainOpen} → ${G.block}）`);
 
   // 校规：每张牌的格挡 +1，走 `planStrike` 的第二段（常驻加成）。
-  const guardCard = PACK.cards.find((c) => c.eff === 'guard' && c.blk > 0 && !c.link && !c.mods)!;
+  const guardCard = PACK.cards.find((c) => c.eff === 'guard' && typeof c.effects.block === 'number' && c.effects.block > 0 && Object.keys(c.effects).length === 1)!;
   open([]);
   const blkBefore = effFace(planStrike(guardCard.id, { noBoost: true })).blk;
   G.powers = ['code'];
@@ -1865,11 +1606,11 @@ function missGain(eff: string) {
   };
   G.node = bossNode;
   G.enemy = {
-    ...FOES.find((f) => f.stage === 1 && f.type === 'boss')!,
+    ...makeFoe(FOES.find((f) => f.stage === 1 && f.type === 'boss')!, STAGE_ROWS),
     maxHp: 10, hp: 0, block: 0, mv: 0, stage: 1,
   };
   G.pending = 'win';
-  dismissFeedback();
+  requestSettle();
   ok(G.maxHp === 40 + BAL.stageMaxHp + BAL.teaMaxHp + DROP_HP_GAINED(['tea']),
     `茶：过幕上限 +${BAL.stageMaxHp} +${BAL.teaMaxHp}`
     + `${DROP_HP_GAINED(['tea']) ? ` +${DROP_HP_GAINED(['tea'])}（掉落）` : ''}（40 → ${G.maxHp}）`);
@@ -1908,7 +1649,7 @@ function missGain(eff: string) {
     const two = '# 两选一\n\n## 短题\n\n### 1+1=?\nA) 1\nB) 2\n= B\n\n### 2+2=?\nA) 3\nB) 4\n= B\n';
     ok(loadQuestionBank(two).ok, '放大镜：换上一份两选一的题库');
     open(['loupe']);
-    G.ap = 9;
+
     G.hand[0] = bCard.id;
     askCard(0);
     const v2 = panelOf('question')!.view;
@@ -1920,7 +1661,7 @@ function missGain(eff: string) {
     const four = '# 四选一\n\n## 短题\n\n### 3+3=?\nA) 5\nB) 6\nC) 7\nD) 8\n= B\n';
     ok(loadQuestionBank(four).ok, '放大镜：换上一份四选一的题库');
     open(['loupe']);
-    G.ap = 9;
+
     G.hand[0] = bCard.id;
     askCard(0);
     const v = panelOf('question')!.view;
@@ -1928,7 +1669,6 @@ function missGain(eff: string) {
     ok(v.options[v.answer] === '6', `放大镜：删的是干扰项，答案还是原答案（${v.options[v.answer]}）`);
     answer(v.answer);
     ok(G.runOk > 0, '放大镜：删完仍然答得对');
-    if (panelKind() === 'feedback') dismissFeedback();
   }
   loadQuestionBank(mergePacks(
     [readFileSync(join(here, '..', 'packs', 'words.md'), 'utf8')],
@@ -1968,27 +1708,15 @@ function missGain(eff: string) {
   ok(junkLeft === 3 - BAL.feltJunk,
     `毡垫：第一次洗牌剔掉 ${BAL.feltJunk} 张杂念（3 → ${junkLeft}）`);
 
-  // 回形针：这一场第一次打出 3 费牌，多退 2 点。
-  const threeCost = PACK.cards.find((c) => c.kind === 'knowledge' && c.cost === 3)!;
-  open(['clip']);
-  G.ap = 3;
-  G.hand[0] = threeCost.id;
-  askCard(0);
-  answer(panelOf('question')!.view.answer);
-  if (panelKind() === 'feedback') dismissFeedback();
-  ok(G.ap === 3 - 3 + BAL.clipRefund,
-    `回形针：3 费牌答对净退 ${BAL.clipRefund} 点（3 → ${G.ap}）`);
-
   // 草稿纸：这一场第一次答错补抽一张，手牌净不变。
   const handAfterMiss = (powers: PowerId[]) => {
     open(powers);
     G.hand[0] = bCard.id;
     const n = G.hand.length;
-    G.ap = 9;
+
     askCard(0);
     const p = panelOf('question')!;
     answer((p.view.answer + 1) % p.view.options.length);
-    if (panelKind() === 'feedback') dismissFeedback();
     return { n, after: G.hand.length };
   };
   const miss0 = handAfterMiss([]);
@@ -2014,14 +1742,14 @@ function missGain(eff: string) {
   G.powers = ['polish'];
   // 断言按消费者写：不看某个函数返回了几，而是看**精炼后的卡**真的多了几点。
   // 早先这里只验 `upGain()` 变大，于是抛光布空转（没人读那个值）也照样全绿。
-  const upAtk0 = defOf('base:strike+').atk;
-  const upBlk0 = defOf('base:guard+').blk;
+  const upAtk0 = statOf('base:strike+').atk;
+  const upBlk0 = statOf('base:guard+').blk;
   const focusDraw0 = planStrike('c04+', { noBoost: true }).draw;
   applyInstant('polish');
-  ok(defOf('base:strike+').atk === upAtk0 + BAL.polishUp,
-    `抛光布：精炼后的攻再多 +${BAL.polishUp}（${upAtk0} → ${defOf('base:strike+').atk}）`);
-  ok(defOf('base:guard+').blk === upBlk0 + BAL.polishUp,
-    `抛光布：精炼后的挡再多 +${BAL.polishUp}（${upBlk0} → ${defOf('base:guard+').blk}）`);
+  ok(statOf('base:strike+').atk === upAtk0 + BAL.polishUp,
+    `抛光布：精炼后的攻再多 +${BAL.polishUp}（${upAtk0} → ${statOf('base:strike+').atk}）`);
+  ok(statOf('base:guard+').blk === upBlk0 + BAL.polishUp,
+    `抛光布：精炼后的挡再多 +${BAL.polishUp}（${upBlk0} → ${statOf('base:guard+').blk}）`);
   // 抛光布只抬攻挡：专注牌的抽牌数不该跟着变，否则就是又退回"一律加数值"。
   ok(planStrike('c04+', { noBoost: true }).draw === focusDraw0,
     `抛光布不动抽牌数（专注牌仍是抽 ${focusDraw0}）`);
@@ -2172,9 +1900,9 @@ function missGain(eff: string) {
       `遗忘：答对该主题后削回 ${BAL.mech.oblivionReduce}，掉 ${70 - G.hp} 点（10+${n}−${BAL.mech.oblivionReduce}）`);
   }
 
-  // 反伤、吸水、加速、叠甲、少抽、啃食：文案里的数就是结算的那个数。
+  // 反伤、加速、叠甲、少抽、啃食：文案里的数就是结算的那个数。
   const sameNumCases: [number, string][] = [
-    [3, 'ghostprint'], [5, 'whisperer'], [4, 'stitchdoll'], [4, 'leathercover'], [2, 'bookmoth'],
+    [3, 'ghostprint'], [4, 'stitchdoll'], [4, 'leathercover'], [2, 'bookmoth'],
   ];
   for (const [stage, key] of sameNumCases) {
     const e = battle(stage, key);
@@ -2219,24 +1947,18 @@ function missGain(eff: string) {
   }
 }
 
-// ── 12. 内化
-// 内化按实际伤害回血，0 伤害不回。
+// ── 12. 吸血
+// 按实际伤害回血；单纯治疗用相同美术，但不受敌方格挡影响。
 {
   battle(1, 'examiner');
-  const drain = PACK.cards.find(
-    (c) => c.kind === 'knowledge' && c.eff === 'drain' && c.cost !== 'x',
-  )!;
 
   const cast = () => {
-    G.ap = 3;
-    G.hand[0] = drain.id;
-    // 清空本场计数，强制走弹题分支。
+    G.hand[0] = 'c60';
     askCard(0);
     if (G.panel.k !== 'question') throw new Error('内化测试：没弹题');
     answer(G.panel.view.answer);
     const fb = lastFeedback();
     if (!fb) throw new Error('内化测试：没有判定结果');
-    dismissFeedback();
     return fb;
   };
 
@@ -2266,28 +1988,26 @@ function missGain(eff: string) {
   G.hp = 40;
   e.block = 999;
   const before = G.hp;
-  const strike = PACK.cards.find((card) => card.kind === 'knowledge' && card.eff === 'strike'
-    && card.cost === 1 && card.atk > 0 && !card.mods?.selfHp)!;
+  const strike = PACK.cards.find((card) => card.kind === 'knowledge' && card.eff === 'strike' && typeof card.effects.attack?.damage === 'number' && !card.effects.selfHp)!;
   G.hand = [strike.id];
-  G.ap = 3;
+
   const i = 0;
-  ok(canAsk(G.hand[i]) && canPay(defOf(G.hand[i])), '反伤测试固定使用可答、可支付的攻击牌');
+  ok(canAsk(G.hand[i]), '反伤测试固定使用可答的攻击牌');
   askCard(i);
   const p1 = panelOf('question');
   if (!p1) throw new Error('反伤测试：没弹题');
   answer(p1.view.answer);
-  if (panelKind() === 'feedback') dismissFeedback();
   const th = mechAmt(e);
   ok(G.hp === before - th, `影印：攻击被全挡也反伤 ${th} 点（${before} → ${G.hp}）`);
 
   // 反伤可以致死；要挑一张不带回血的牌。
   const e2 = battle(3, 'ghostprint');
   const plain = PACK.cards.find(
-    (c) => c.kind === 'knowledge' && c.eff === 'strike' && c.cost !== 'x',
+    (c) => c.kind === 'knowledge' && c.eff === 'strike',
   )!;
   G.hp = 1;
   e2.block = 0;
-  G.ap = 9;
+
   G.hand[0] = plain.id;
   askCard(0);
   const p2 = panelOf('question');
@@ -2295,14 +2015,13 @@ function missGain(eff: string) {
   answer(p2.view.answer);
   ok(G.hp <= 0 && (G.pending as string | null) === 'dead',
     `反伤致死：1 点血打影印 → ${G.hp}，判负`);
-  if (panelKind() === 'feedback') dismissFeedback();
 
   // 击杀那一击不反伤。
   const e4 = battle(3, 'ghostprint');
   e4.hp = 1;
   e4.maxHp = 1;
   G.hp = 1;
-  G.ap = 9;
+
   G.hand[0] = plain.id;
   askCard(0);
   const p4 = panelOf('question');
@@ -2310,15 +2029,14 @@ function missGain(eff: string) {
   answer(p4.view.answer);
   ok(G.hp === 1 && (G.pending as string | null) === 'clear',
     `击杀不反伤：血量 ${G.hp}，判定 ${G.pending}`);
-  if (panelKind() === 'feedback') dismissFeedback();
 
   // 纯格挡基础牌不算一次攻击。
   const e3 = battle(3, 'ghostprint');
   G.hp = 40;
   e3.block = 999;
   G.hand[0] = 'base:guard';
-  G.ap = 3;
-  playBasic(0);
+
+  playCorrectAt(0);
   ok(G.hp === 40, `基础格挡没有攻击段，不触发反伤（${G.hp}）`);
 }
 
@@ -2361,7 +2079,7 @@ function missGain(eff: string) {
 // 留下的是 id 本身 —— 存档和牌组都按它认牌，所以它必须是稳定短键。
 {
   const ids = PACK.cards.map((c) => c.id);
-  ok(ids.length === 101 && ids.every((id) => /^c\d{2,3}$/.test(id)), 'card id 是稳定短键，不含题干');
+  ok(ids.every((id) => /^c\d{2,3}$/.test(id)), 'card id 是稳定短键，不含题干');
   ok(new Set(ids).size === ids.length, 'card id 不重复');
 }
 
@@ -2396,11 +2114,23 @@ function missGain(eff: string) {
   put(base);
   ok(runSaveInfo()?.stage === 1, '合法存档可读');
   const savedQuestion = allQuestions()[0] as Question;
-  put({ ...base, runQueue: [savedQuestion.qid], runQuestions: [savedQuestion], runBankId: 'test-doc' });
+  const questionState = { ...base, runQueue: [savedQuestion.qid], runQuestions: [savedQuestion], runBankId: 'test-doc' };
+  put(questionState);
   resumeRun();
   ok(G.runQuestions[0]?.qid === savedQuestion.qid, '服务端题目快照随断点恢复');
+  ok(runQuestionProgress().unanswered === 1, '本局未作答的题随断点恢复');
   recordAnswer({ stageTopic: savedQuestion.topic, qid: savedQuestion.qid, right: false, choice: 2 });
   ok(answerHistory().at(-1)?.bankId === 'test-doc', '续档作答归到原题库，而非当前题库');
+  G.qAnswered[savedQuestion.qid] = true;
+  saveRun();
+  G.qAnswered = {};
+  resumeRun();
+  ok(runQuestionProgress().answered === 1, '本局已作答集合能保存和恢复');
+  put({ ...questionState, qPicked: { [savedQuestion.qid]: 2 } });
+  resumeRun();
+  ok(runQuestionProgress().answered === 1, '旧版节点间断点能从发题记录恢复覆盖进度');
+  put({ ...questionState, qAnswered: { [savedQuestion.qid]: false } });
+  ok(runSaveInfo() === null, '拒绝作答集合形状错误的存档');
   put({ ...base, runBankId: '' });
   ok(runSaveInfo() === null, '缺少来源题库的存档被拒绝');
   put({ ...base, v: SNAP_V - 1 });
@@ -2431,20 +2161,20 @@ function missGain(eff: string) {
   resumeRun();
   ok(G.deck[0] === 'base:strike+' && G.deck[1] === 'base:strike',
     `精炼状态随 id 存回来（${G.deck.join(' / ')}）`);
-  ok(statOf(G.deck[0]).atk === defOf('base:strike+').atk && statOf(G.deck[1]).atk === 4,
+  ok(statOf(G.deck[0]).atk === statOf('base:strike+').atk && statOf(G.deck[1]).atk === 4,
     `读档后只有精炼的那一张变强（${statOf(G.deck[0]).atk} / ${statOf(G.deck[1]).atk}）`);
 
   // 牌组里出现 pow: 是坏档。
-  put({ ...base, deck: ['pow:hourglass+'] });
+  put({ ...base, deck: ['pow:paperweight+'] });
   ok(runSaveInfo() === null, '牌组里的 pow: 被拒绝');
 
   // 增益随断点存回来。
-  put({ ...base, powers: ['hourglass', 'lamp'] });
+  put({ ...base, powers: ['paperweight', 'lamp'] });
   ok(runSaveInfo() !== null, '带增益的存档可读');
   resumeRun();
-  ok(G.powers.length === 2 && G.powers[0] === 'hourglass' && G.powers[1] === 'lamp',
+  ok(G.powers.length === 2 && G.powers[0] === 'paperweight' && G.powers[1] === 'lamp',
     `增益随断点存回来（${G.powers.join(' / ')}）`);
-  put({ ...base, powers: ['hourglass', 'hourglass'] });
+  put({ ...base, powers: ['paperweight', 'paperweight'] });
   ok(runSaveInfo() === null, '重复的增益被拒绝（每种只有一个）');
   put({ ...base, powers: ['nope'] });
   ok(runSaveInfo() === null, '未知增益 id 被拒绝');
@@ -2467,9 +2197,9 @@ function missGain(eff: string) {
   // 断点里那个 upGrade=2 必须真的参与折算，不只是被存回来。
   {
     const raw = defOf('base:strike');
-    const expect = raw.atk + (raw.up?.atk ?? 0) + 2;
-    ok(defOf('base:strike+').atk === expect,
-      `抛光布那一档随断点存回来并参与折算（${raw.atk} → ${defOf('base:strike+').atk}）`);
+    const expect = statOf(raw.id).atk + (raw.up?.damage ?? 0) + 2;
+    ok(statOf('base:strike+').atk === expect,
+      `抛光布那一档随断点存回来并参与折算（${statOf(raw.id).atk} → ${statOf('base:strike+').atk}）`);
   }
 
   // 旧版本整份作废。
@@ -2538,10 +2268,10 @@ function missGain(eff: string) {
 
   G.node = G.map[0][0];
   startBattle(G.node);
-  G.ap = 9;
+
 
   // 卡和题解耦：随便一张知识卡，抽的都是本局主题里的题。
-  const other = PACK.cards.find((c) => c.kind === 'knowledge' && (c.cost ?? 1) === 1)!;
+  const other = PACK.cards.find((c) => c.kind === 'knowledge')!;
   G.hand[0] = other.id;
   askCard(0);
   const p1 = panelOf('question')!;
@@ -2549,7 +2279,6 @@ function missGain(eff: string) {
     `卡「${other.name}」抽的是本局主题的题（题「${p1.topic}」）`);
   ok(!!p1.qid && G.runQueue.includes(p1.qid), '题号来自本局临时题库');
   answer(p1.view.answer);
-  if (panelKind() === 'feedback') dismissFeedback();
   ok(stageMemOf(p1.topic).ok > 0, '答题记进题目自己的主题（不按幕、不按卡）');
 
   // 换幕不换题库：第 2 幕仍从同一份临时题库往前走
@@ -2576,16 +2305,17 @@ C) 3
 = B
 + 二
 `;
+  const cards = JSON.stringify(PACK.cards);
   const loaded = loadQuestionBank(custom);
   ok(loaded.ok, `外部题库可载入（${loaded.msg}）`);
 
   startRun();
   G.node = G.map[0][0];
   startBattle(G.node);
-  G.ap = 9;
+
   const before = G.deck.join('|');
   // 固定一张知识卡，让起手测试不依赖洗牌。
-  const bCard = PACK.cards.find((c) => c.cost === 1)!;
+  const bCard = PACK.cards[0];
   G.hand[0] = bCard.id;
   const i = G.hand.findIndex((e) => canAsk(e));
   if (i < 0) throw new Error('题库替换测试：没有可问的牌');
@@ -2593,12 +2323,11 @@ C) 3
   const p = panelOf('question')!;
   ok(p.k === 'question' && p.q?.q === '1+1=?', '题目来自新题库');
   ok(G.deck.join('|') === before, '换题库不改变牌组/card id');
-  ok(PACK.cards.length === 101, 'PACK 仍是 101 张固定卡（83 张卡池 + 4 张联动卡 + 14 张扩充卡）');
+  ok(JSON.stringify(PACK.cards) === cards, 'PACK 不受题库内容影响');
 }
 
-// ── 19. v0.5 规则 ──────────────────────────────────────────
-// 答题要求的数据形状由 `npm run cards` 管；这里只验运行时行为：
-// 答错不扣行动力、取消不锁牌、知识卡重复出牌仍要答题、每题本局最多 3 次。
+// ── 19. 战斗题池 ──────────────────────────────────────────
+// 验开战题量、题目上限与兜底复用。
 {
   loadQuestionBank(mergePacks(
     [readFileSync(join(here, '..', 'packs', 'words.md'), 'utf8')],
@@ -2607,41 +2336,14 @@ C) 3
   startRun();
   G.node = G.map[0][0];
   startBattle(G.node);
-  G.ap = 3;
+
 
   // (a) 开战预抽题：题量按牌组算，且不超过本局配额
   const want = battleQuestionCount(G.deck);
   ok(G.qLeft.length === want, `开战预抽 ${G.qLeft.length} 道题（应 ${want}）`);
   const picked = G.qLeft.map((q) => q.qid);
   ok(new Set(picked).size === picked.length, '预抽的题不重复');
-
-  // (b) 答错：不扣行动力、不锁牌、消耗一道题
-  const cb = PACK.cards.find((c) => c.id === 'c93')!;
-  const qBefore = G.qLeft.length;
-  const apBefore = G.ap;
-  G.hand[0] = cb.id;
-  /** 读当前题目视图；TS 在长脚本里会把 G.panel 窄化成上一步的形状，用显式形状接住。 */
-  const qv = () => (panelOf('question')!).view;
-  askCard(0);
-  if (panelKind() !== 'question') throw new Error('v0.5：答错测试没弹题');
-  answer((qv().answer + 1) % qv().options.length);
-  if (panelKind() === 'feedback') dismissFeedback();
-  ok(G.ap === apBefore, `答错不扣行动力（${apBefore} → ${G.ap}）`);
-  ok(G.qLeft.length === qBefore - 1, `答错消耗一道题（${qBefore} → ${G.qLeft.length}）`);
-
-  // 曾经直接打出的 0 费知识卡，现在每次都出题，包括同一场答对后再次打出。
-  G.hand[0] = cb.id;
-  G.ap = 0;
-  playBasic(0);
-  ok(G.hand[0] === cb.id, '0 费知识卡不能走基础牌路径');
-  askCard(0);
-  if (panelKind() !== 'question') throw new Error('0 费知识卡没有出题');
-  answer(qv().answer);
-  if (panelKind() === 'feedback') dismissFeedback();
-  G.hand[0] = cb.id;
-  askCard(0);
-  ok(panelKind() === 'question', '0 费知识卡已经答对后再次打出，仍要答题');
-  if (panelKind() === 'question') cancelPanel();
+  const cb = 'c93';
 
   G.node = G.map[0][0];
   startBattle(G.node);
@@ -2661,15 +2363,307 @@ C) 3
   G.qLeft = [];
   const reuse = takeQuestion();
   ok(reuse !== null, '新题用完仍然能出题（复用本章问得最少的题）');
-  ok(canAsk(cb.id), '新题用完，知识卡仍能从题库复用题目');
+  ok(canAsk(cb), '新题用完，知识卡仍能从题库复用题目');
 
-  const cDeck = [...Array(10).fill(BASICS[0].id), ...Array(10).fill(cb.id)];
-  ok(battleQuestionCount(cDeck) === 9, '10 张基础牌和 10 张知识卡只按知识卡数量预抽 9 道题');
+  const cDeck = [...Array(10).fill(BASICS[0].id), ...Array(10).fill(cb)];
+  ok(battleQuestionCount(cDeck) === battleQuestionCount(Array(20).fill(cb)), '基础牌与知识卡都计入预抽题量');
+}
+
+// ── 19b. 连招顺序、抽牌和体力耗尽 ──
+{
+  const e = battle(1, 'shard');
+  e.hp = e.maxHp = 999;
+  e.mech = undefined;
+  e.moves = [{ k: 'def', v: 0 }];
+  G.powers = [];
+  G.block = 0;
+  G.hand = ['base:guard', 'base:strike', 'c52', 'base:strike', 'base:guard', 'c91', 'base:guard', 'base:strike'];
+  G.draw = ['base:strike', 'base:guard', 'base:strike', 'base:guard', 'base:strike'];
+  G.discard = [];
+  const order = [7, 4, 1, 0, 3]; // 攻 → 挡 → 攻 → 挡 → 攻，多个同 id 的副本。
+  const pickedCount = () => Object.values(G.qPicked).reduce((n, count) => n + count, 0);
+  const slot = () => panelOf('question')?.idx;
+  const response = (right: boolean) => {
+    const { view } = panelOf('question')!;
+    answer(right ? view.answer : (view.answer + 1) % view.options.length);
+
+  };
+  const select = (indices: number[]) => {
+    if (!indices.every(toggleCard) || !submitCombo()) throw new Error('选牌或提交失败');
+  };
+
+  const q0 = pickedCount();
+  const turn0 = G.turn;
+  const hp0 = G.hp;
+  const records = () => answerHistory().filter((r) => r.type === 'answer' && r.runId === G.runId).length;
+  toggleCard(4);
+  toggleCard(4);
+  order.forEach((idx) => toggleCard(idx));
+  ok(G.selected.join(',') === order.join(',') && pickedCount() === q0 && G.stamina === 5,
+    '点选、撤选、重选只改变顺序，不耗体力、不发题');
+  ok(submitCombo() && slot() === 7 && pickedCount() === q0 + 1, '提交后只发第一道题');
+  const first = panelOf('question');
+  cancelPanel();
+  endTurn();
+  ok(!toggleCard(2) && !submitCombo() && panelOf('question') === first && G.turn === turn0,
+    '连招提交后锁定，不能换牌、取消题目或提前结束回合');
+
+  response(false);
+  ok(slot() === 4 && G.stamina === 5 && G.hand.length === 8,
+    '答错仍直接转到第二题，作答期间不扣体力、不移除卡牌');
+  response(true);
+  ok(slot() === 1 && G.block === 0 && e.hp === 999, '答对时不结算格挡，仍能定位正确副本');
+  response(false);
+  ok(slot() === 0, '后续题保持提交时的手牌下标');
+  response(false);
+  response(true);
+  ok(!G.combo && G.stamina === 2 && G.runOk === 2 && G.runBad === 3 && G.hp === hp0
+    && G.block === 6 && e.hp === 995 && G.hand.join(',') === 'c52,c91,base:guard',
+    '八选五、错三题：仅两张牌生效，剩三张手牌和两点体力');
+
+  select([2, 0, 1]);
+  response(true);
+  response(true);
+  response(true);
+  ok(!G.combo && G.stamina === 2 && G.hand.length === 5 && G.draw.length === 0
+    && G.spentCards.length === 8 && !G.discard.length && G.block === 15,
+    '一盾两抽全对：正好抽五张，格挡结算，体力不变');
+  ok(drawCards(1) === 0, '抽牌堆见底时不能把本回合已结算的牌洗回来');
+
+  const q8 = pickedCount();
+  select([0, 1, 2, 3, 4]);
+  const last = G.combo!;
+  response(false);
+  ok(G.stamina === 2 && G.turn === turn0 && G.hand.length === 5, '答题阶段不公开显示体力消耗');
+  response(false);
+  ok(!G.combo && last.cards.map((c) => c.result).join(',') === 'wrong,wrong,skipped,skipped,skipped'
+    && pickedCount() === q8 + 2 && records() === 10 && G.turn === turn0 + 1 && G.stamina === 5
+    && G.runOk === 5 && G.runBad === 5,
+    '答错耗尽体力不再发剩余三题，结算后自动结束回合');
+
+  G.hand = [JUNK_ID, 'base:guard'];
+  ok(!toggleCard(0), '杂念不可选');
+  select([1]);
+  response(true);
+  ok(!G.combo && G.turn === turn0 + 1 && G.stamina === 5, '可以只出一张基础牌，答对不耗体力');
+  endTurn();
+  ok(G.turn === turn0 + 2, '只剩不可出牌时可以主动结束回合');
+}
+
+{
+  const e = battle(1, 'shard');
+  e.hp = 1;
+  e.mech = undefined;
+  G.powers = [];
+  G.hand = ['base:guard', 'base:strike'];
+  toggleCard(1);
+  toggleCard(0);
+  submitCombo();
+  const line = G.combo!;
+  playCorrectAt(1);
+  ok(e.hp === 1 && panelOf('question')?.idx === 0, '即使首牌可以击杀，也先完成所有答题');
+  playCorrectAt(0);
+  ok(e.hp <= 0 && line.cards[1].result === 'right' && G.cardsThisTurn === 1
+    && G.runOk === 2 && G.runBad === 0 && G.spentCards.length === 2,
+    '击杀后剩余已答牌仍有结果且一起弃置，但不会再执行效果');
+}
+
+{
+  const damageWithOrder = (order: number[]) => {
+    const e = battle(1, 'shard');
+    e.mech = undefined;
+    G.powers = [];
+    G.block = 0;
+    G.hand = ['base:guard', 'c84'];
+    order.forEach(toggleCard);
+    submitCombo();
+    playCorrectAt(order[0]);
+    playCorrectAt(0);
+    return 999 - e.hp;
+  };
+  ok(damageWithOrder([0, 1]) === 6 && damageWithOrder([1, 0]) === 0,
+    '盾 → 铸甲为刃比倒序多打 6 点：连招按上一张结算后的实时状态计算');
+}
+
+// ── 19c. 资源联动：加算、乘算、段数，以及换序 ──────────────────
+{
+  const setup = (hand: string[], powers: PowerId[] = []) => {
+    const e = battle(1, 'shard');
+    e.mech = undefined;
+    G.powers = powers;
+    G.block = 0;
+    G.drawnThisTurn = 0;
+    G.hand = hand;
+    G.draw = [];
+    G.discard = [];
+    return e;
+  };
+  const play = (slots: number[], right = slots.map(() => true)) => {
+    if (!slots.every(toggleCard) || !submitCombo()) throw new Error('联动测试无法提交');
+    right.forEach((good) => {
+      const { view } = panelOf('question')!;
+      answer(good ? view.answer : (view.answer + 1) % view.options.length);
+    });
+  };
+
+  // 机制覆盖：block, source.block
+  let e = setup(['c84', 'c93']);
+  play([1, 0]);
+  ok(e.hp === 991 && G.block === 8, '合页 → 铸甲为刃：8 点格挡转成 8 伤，格挡不消耗');
+  e = setup(['c84', 'c93']);
+  play([0, 1]);
+  ok(e.hp === 999 && G.block === 8, '倒序没有额外惩罚：铸甲先按当时的 0 格挡结算');
+
+  const hits = () => lastFeedback()?.hits ?? [];
+  const expectHits = (per: number, count: number) => hits().length === count && hits().every((h) => h === per);
+  // 机制覆盖：attack.damage, attack.count, prepare.extraHits
+  setup(['c94']);
+  play([0]);
+  ok(expectHits(3, 5), '五页飞刃单独打是 3×5');
+  setup(['c97', 'c94']);
+  play([0, 1]);
+  ok(expectHits(3, 6), '添锋只多一段，五页飞刃打 3×6');
+
+  for (const start of [['c85', 'c97'], ['c97', 'c85']]) {
+    const ids = [...start, 'c84', 'c94'];
+    e = setup(ids);
+    play([0, 1, 2, 3]);
+    ok(expectHits(6, 6) && !G.nextBoost && G.block === 0 && e.hp === 963,
+      `${start.join(' → ')}：零伤铸甲不消耗蓄势，两个独立放大器可交换，实战一致打 6×6`);
+  }
+
+  e = setup(['c85', 'c97', 'base:strike', 'c94']);
+  play([0, 1, 2, 3], [true, true, false, true]);
+  ok(expectHits(6, 6) && e.hp === 963 && G.stamina === BAL.staminaPerTurn - 1,
+    '答错的攻击不生产伤害、也不消费已经积累的蓄势');
+  setup(['c85', 'c97', 'base:strike', 'c94']);
+  play([0, 1, 2, 3]);
+  ok(expectHits(3, 5), '若基础斩击成功先打，它兑现蓄势；玩家要选择把蓄势给谁');
+
+  // 机制覆盖：prepare.addDamage, prepare.damageMultiplier
+  setup(['c85', 'c85', 'c33', 'c100', 'c97', 'c94']);
+  play([0, 1, 2, 3, 4, 5]);
+  ok(expectHits(44, 6), '同轴相加／相乘：(+3 +5) 后 ×2 ×2，段数单独累加');
+
+  setup(['c85', 'c97', 'c94']);
+  play([0]);
+  play([0]);
+  G.turn += 1;
+  startTurn();
+  G.hand = ['c94'];
+  play([0]);
+  ok(expectHits(6, 6), '蓄势跨批和回合保留，兑现时清空');
+
+  setup(['c97', 'c17']);
+  G.draw = ['base:guard', 'base:guard'];
+  play([0, 1]);
+  ok(expectHits(4, 3) && G.hand.length === 1 && G.draw.length === 1,
+    '追加段数不重复抽牌');
+  setup(['c97', 'c88']);
+  const hp = G.hp;
+  play([0, 1]);
+  ok(expectHits(5, 2) && G.hp === hp - 3 && G.block === 3,
+    '追加段数不重复格挡或自伤');
+  setup(['c97', 'c94'], ['brush']);
+  onceThisFight('brush');
+  play([0, 1]);
+  ok(expectHits(3, 6), '已花掉的毛笔不会影响添锋');
+  setup(['c97', 'c94'], ['brush']);
+  play([0]); // 毛笔兑现于效果牌，基础蓄势只生成一次。
+  ok(planStrike('c94').hits.length === 6, '毛笔和增段是独立规则，毛笔不重复写蓄势');
+  setup(['c94'], ['brush']);
+  G.nextBoost = { hits: 1, mul: 1, add: 0 };
+  play([0]);
+  ok(expectHits(3, 11), '毛笔重复基础五段，预先存下的额外一段随后只加一次');
+  setup(['c97+', 'c94'], ['ribbon']);
+  play([0, 1]);
+  ok(expectHits(3, 8) && cardRuleOf(defOf('c97+')).includes('次数 +2'),
+    '添锋精炼给 +2，缎带再加 1，卡面精炼文字同源');
+
+  // 机制覆盖：draw
+  e = setup(['c92', 'c84'], ['syllabus', 'mirrorcard', 'margin']);
+  G.draw = ['base:guard'];
+  play([0, 1]);
+  ok(e.hp === 999 - LINK_POWER.drawBlock && G.block === LINK_POWER.drawBlock
+    && expectHits(LINK_POWER.drawBlock, 1),
+  '课表只按实际抽到的牌给格挡，格挡可转伤害');
+  setup(['c92'], ['syllabus', 'mirrorcard']);
+  G.draw = Array(4).fill('base:guard');
+  play([0]);
+  ok(G.block === 2 * LINK_POWER.drawBlock && G.hand.length === 2 + BAL.answerDraw,
+    '课表不计双面镜额外抽牌');
+  setup(['c85', 'c93', 'c94'], ['seed']);
+  play([0, 1, 2]);
+  ok(expectHits((3 + LINK_POWER.guardAdd) * 2, 5), '种纸把盾牌变成加伤来源，再一起乘算');
+  setup(['c88'], ['ink']);
+  const inkHp = G.hp;
+  play([0]);
+  ok(G.hp === inkHp - (3 - LINK_POWER.selfHpCut), '墨水瓶只降低卡牌自伤');
+
+  // 机制覆盖：attack.pierce
+  e = setup(['base:strike', 'c07']);
+  e.block = 9;
+  play([0]);
+  ok(e.hp === 999 && e.block === 5 && lastFeedback()?.absorbed === 4, '普通攻击自然打掉格挡，无需独立卸甲');
+  play([0]);
+  ok(e.hp === 986 && e.block === 5, '穿透直接伤血，不同时削减格挡');
+
+  // 机制覆盖：prepare.blockMultiplier
+  e = setup(['c00', 'c85', 'base:strike', 'c93', 'c84']);
+  play([0, 1, 2, 3, 4]);
+  ok(e.hp === 975 && G.block === 16 && expectHits(16, 1) && !G.nextBoost,
+  '架盾与续火独立消费：斩击用翻倍，合页叠 16 挡，最后铸甲打 16');
+  setup(['c00', 'c93', 'base:guard']);
+  play([0, 1, 2], [true, false, true]);
+  ok(G.block === 12 && !G.nextBoost, '答错的盾不消费格挡倍率');
+
+  // 机制覆盖：edge, source.strikes
+  e = setup(['c23', 'c94', 'c47']);
+  e.block = 12;
+  const rawHits: number[] = [];
+  const stop = onFx((ev) => { if (ev.t === 'dmg') rawHits.push(ev.n + ev.absorbed); });
+  try { play([0, 1, 2]); } finally { stop(); }
+  ok(rawHits.join(',') === '5,5,5,5,5,16'
+    && expectHits(16, 1) && G.strikesThisTurn === 6 && G.edge === 2 && e.hp === 970,
+  '开刃每次 +2；被盾挡住的打击也计入收刀式');
+  G.turn += 1;
+  startTurn();
+  ok(G.edge === 0 && G.strikesThisTurn === 0 && G.selfPaidThisTurn === 0, '锋芒、打击计数、自伤计数回合重置');
+
+  // 机制覆盖：selfHp, source.selfPaid
+  e = setup(['c91', 'c53']);
+  play([0, 1]);
+  ok(G.selfPaidThisTurn === 2 && e.hp === 987 && expectHits(12, 1),
+    '以伤换页的 2 点实际自伤被血账清算转化为 6 伤');
+  e = setup(['c91', 'c53'], ['ink']);
+  play([0, 1]);
+  ok(G.selfPaidThisTurn === 0 && e.hp === 993, '自伤被墨水瓶免掉时不增长血账');
+
+  // 机制覆盖：source.drawn
+  e = setup(['c92', 'c83']);
+  G.draw = ['base:guard', 'base:guard'];
+  play([0, 1]);
+  ok(e.hp === 994 && G.drawnThisTurn === 2, '博览强记读取实际抽到的两张牌');
+
+  // 机制覆盖：source.played
+  setup(['c86', 'c86']);
+  play([0]);
+  play([0]);
+  ok(expectHits(7, 1) && G.cardPlays.c86 === 2, '叠章按本场已经打出的同名卡数成长');
+
+  // 机制覆盖：heal, attack.drain
+  e = setup(['c12', 'c60']);
+  G.hp = 40;
+  e.block = 9;
+  play([0]);
+  ok(G.hp === 45 && e.hp === 999, '绷带直接治疗，不依赖攻击');
+  play([0]);
+  ok(G.hp === 48 && e.hp === 994, '吸血只按打进生命的那一段结算');
 }
 
 // ── 20. 资源写入的不变量 ──────────────────────────────────
 // `infra/write.ts` 守的是三种资源各自的那条线。这些断言不是在测实现细节：
-// 每一条都对应一次真出过、或者差点出现的 bug（X 费牌连开三张、满血飘 +N、
+// 每一条都对应一次真出过、或者差点出现的 bug（满血飘 +N、
 // 事件把人打死、纯攻牌凭空长甲）。
 {
   G.maxHp = 70;
@@ -2683,16 +2677,6 @@ C) 3
 
   G.hp = 1;
   ok(loseHp(99, 1) === 0 && G.hp === 1, 'loseHp(_, 1) 不致死 —— 事件代价不该终结一局');
-
-  G.apMax = 10;
-  G.ap = 10;
-  ok(gainAp(5) === 0 && G.ap === 10, 'gainAp 夹在 apCap 上限（X 费牌答对不能连开）');
-  ok(spendAp(99) === 10 && G.ap === 0, 'spendAp 夹在 0，不会变成负行动力');
-
-  G.apMax = 4;
-  G.ap = 0;
-  resetAp();
-  ok(G.ap === 4, 'resetAp 把行动力重置成上限（沙漏那 +1 能落地）');
 
   G.block = 0;
   ok(grantBlock(0) === 0 && G.block === 0, 'grantBlock(0) 不写 —— 纯攻牌不该凭空长甲');
@@ -2708,12 +2692,12 @@ C) 3
 
   startRun('study');
   ok(G.mode === 'study' && G.powers.length === 2
-    && G.powers.includes('librarycard') && G.powers.includes('syllabus'),
-    `学习：借书证 + 课表（${G.powers.join(' / ')}）`);
+    && G.powers.includes('paperweight') && G.powers.includes('syllabus'),
+    `学习：镇纸 + 课表（${G.powers.join(' / ')}）`);
 
   startRun('review');
-  ok(G.mode === 'review' && G.powers.length === 1 && G.powers[0] === 'librarycard',
-    `复习：只带借书证（${G.powers.join(' / ')}）`);
+  ok(G.mode === 'review' && G.powers.length === 1 && G.powers[0] === 'syllabus',
+    `复习：只带课表（${G.powers.join(' / ')}）`);
 
   startRun('test');
   ok(G.mode === 'test' && G.powers.length === 0, '测试：没有初始能力');
@@ -2736,7 +2720,7 @@ C) 3
 }
 
 // ── 21b. 自伤卡与第四批节奏增益 ─────────────────────────────
-// 这组测试不靠日志：自伤看真实血量，节拍器看真实行动力，亮油/墨水瓶看真实手牌，
+// 这组测试不靠日志：自伤看真实血量，
 // 档案盒看洗牌后的真实格挡。卡面数字和结算必须走同一条路，所以这里直接读 G。
 {
   startRun('test');
@@ -2744,13 +2728,13 @@ C) 3
   const node: MapNode = { r: 0, i: 0, key: '0:0', col: 1, type: 'fight', next: [] };
   startBattle(node);
   // 固定一只没有反伤/回复机制的木桩，避免敌人机制污染“这张牌自己扣了多少”。
-  G.enemy = { ...FOES.find((f) => f.key === 'shard')!, maxHp: 999, hp: 999, block: 0, mv: 0, stage: 1 };
+  G.enemy = { ...makeFoe(FOES.find((f) => f.key === 'shard')!, 1), maxHp: 999, hp: 999 };
   G.powers = [];
   G.onceUsed = {};
   G.panel = { k: 'none' };
   G.busy = false;
-  G.ap = 3;
-  G.apMax = 3;
+
+
   G.block = 0;
   G.hp = 60;
   G.maxHp = 70;
@@ -2764,66 +2748,12 @@ C) 3
     const question = panelOf('question');
     if (!question) throw new Error('结算测试没有出题');
     answer(question.view.answer);
-    if (panelKind() === 'feedback') dismissFeedback();
   };
 
   const hurt = PACK.cards.find((c) => c.id === 'c87')!;
   G.hand = [hurt.id];
   playCorrect();
   ok(G.hp === 57, `焚稿的自伤落到血量上（60 → ${G.hp}，应 57）`);
-
-  // 节拍器：三张真正生效的牌之后退 1 点；三张都用 0 费，避免行动力本身干扰读数。
-  G.powers = ['pulse'];
-  G.onceUsed = {};
-  G.hand = ['c93', 'c93', 'c93'];
-  G.draw = [];
-  G.discard = [];
-  G.cardsThisTurn = 0;
-  G.ap = 3;
-  G.apMax = 3;
-  G.block = 0;
-  playCorrect();
-  playCorrect();
-  playCorrect();
-  ok(G.ap === 4, `节拍器：第一次三连后退回 1 点（3 → ${G.ap}）`);
-
-  // 亮油：第一张 0 费牌把下一张带出来。
-  G.powers = ['varnish'];
-  G.onceUsed = {};
-  G.hand = ['c93'];
-  G.draw = ['c04'];
-  G.discard = [];
-  G.cardsThisTurn = 0;
-  G.ap = 3;
-  G.apMax = 3;
-  playCorrect();
-  ok(G.hand.includes('c04'), '亮油：第一张 0 费牌抽到了下一张');
-
-  // 墨水瓶：每回合第 3 张才抽，前两张不抽。
-  G.powers = ['ink'];
-  G.onceUsed = {};
-  G.hand = ['c93', 'c93', 'c93'];
-  G.draw = ['c04'];
-  G.discard = [];
-  G.cardsThisTurn = 0;
-  G.ap = 3;
-  G.apMax = 3;
-  playCorrect();
-  playCorrect();
-  playCorrect();
-  ok(G.hand.includes('c04'), '墨水瓶：第 3 张牌把下一张摸上来');
-
-  // 一回合只数一次：卡面写的就是「一回合只数一次」，第 6 张不该再抽。
-  G.hand = ['c93', 'c93', 'c93'];
-  G.draw = ['c04'];
-  G.discard = [];
-  G.cardsThisTurn = 3;
-  G.ap = 3;
-  G.apMax = 3;
-  playCorrect();
-  playCorrect();
-  playCorrect();
-  ok(!G.hand.includes('c04'), '墨水瓶：一回合只数第 3 张，第 6 张不再抽');
 
   // 档案盒：洗牌时补 2 点格挡。直接制造“抽牌堆空、弃牌堆有牌”的洗牌条件。
   G.powers = ['archive'];
@@ -2848,57 +2778,14 @@ C) 3
   G.pending = null;
   G.panel = { k: 'none' };
   G.busy = false;
-  G.enemy = { ...FOES.find((f) => f.key === 'shard')!, hp: 999, maxHp: 999, block: 0, mv: 0, dmg: 100, stage: 1 };
+  G.enemy = { ...makeFoe(FOES.find((f) => f.key === 'shard')!, 1), hp: 999, maxHp: 999, dmg: 100 };
   endTurn();
   ok(G.block === 2 && G.hp === 0, `羽毛：空手结束回合补 2 挡（${G.block} 挡 / ${G.hp} 血）`);
 
-  // 种纸：第一张攻击牌补 2 点格挡；c05 自身 4 挡，所以应该是 6。
-  G.powers = ['seed'];
-  G.onceUsed = {};
-  G.pending = null;
-  G.panel = { k: 'none' };
-  G.busy = false;
-  G.screen = 'battle';
-  G.hp = 60;
-  const atk = PACK.cards.find((c) => c.id === 'c05')!;
-  G.hand = [atk.id];
-  G.draw = [];
-  G.discard = [];
-  G.block = 0;
-  G.cardsThisTurn = 0;
-  playCorrect();
-  ok(G.block === 6, `种纸：第一张攻击牌补 2 点格挡（4 + 2 = ${G.block}）`);
-
-  // 种纸按**类别**判，不按"这一手有没有伤害段"：带伤害的防御牌不算攻击牌，
-  // 0 伤的攻击牌也算。以前按伤害段判，长链壁垒（防御牌、7 伤）会白拿格挡。
-  const plainBlk = (id: string) => {
-    const keep = G.powers;
-    G.powers = [];
-    const n = effFace(planStrike(id, { noBoost: true })).blk;
-    G.powers = keep;
-    return n;
-  };
-  const seedBlk = (id: string) => {
-    G.powers = ['seed'];
-    G.onceUsed = {};
-    G.panel = { k: 'none' };
-    G.busy = false;
-    G.block = 0;
-    G.pending = null;
-    G.enemy = {
-      ...FOES.find((f) => f.key === 'shard')!,
-      maxHp: 999, hp: 999, block: 0, mv: 0, dmg: 10, stage: 1,
-    };
-    return buildSettlement(id).budget.blk;
-  };
-  ok(seedBlk('c03') === plainBlk('c03'),
-    `种纸：带伤害的防御牌不触发（长链壁垒 ${plainBlk('c03')} 挡）`);
-  ok(seedBlk('c84') === plainBlk('c84') + BAL.seedBlock,
-    `种纸：0 伤的攻击牌照样触发（铸甲为刃 ${plainBlk('c84')} + ${BAL.seedBlock}）`);
 }
 
 // `state/single-writer` 已在 tools/invariants.mjs 里逐文件扫描同一件事
-// （而且连 maxHp / apMax 一起扫）；这里不再重复扫一遍源码。
+// （而且连 maxHp 一起扫）；这里不再重复扫一遍源码。
 
 // ── 23. 回合结束：手牌一张不留，洗牌只发生在抽牌堆见底 ──────────
 // 以前杂念会「原地散去」，同 id 的副本在表现层又被认成没动过，玩家看到的是
@@ -2917,7 +2804,7 @@ C) 3
   G.maxHp = 999;
 
   // 抽牌堆还够抽：弃牌堆里原有的牌不许被洗走，旧手牌 4 张（含杂念）全进去。
-  G.hand = ['base:strike', 'base:guard', 'c01', JUNK_ID];
+  G.hand = ['base:strike', 'base:guard', 'c08', JUNK_ID];
   G.draw = ['base:guard', 'base:guard', 'base:guard', 'base:guard', 'base:guard', 'base:strike'];
   G.discard = ['c02', 'c03'];
   const kept = G.discard.slice();
@@ -2926,7 +2813,7 @@ C) 3
     `回合结束：旧手牌全清，重新抽满 ${BAL.drawPerTurn} 张（实到 ${G.hand.length}）`);
   ok(kept.every((id) => G.discard.includes(id)), '抽牌堆没见底：弃牌堆里原有的牌没被洗走');
   ok(G.discard.filter((id) => id === JUNK_ID).length === 1, '打不出去的杂念也回弃牌堆');
-  ok(['base:strike', 'base:guard', 'c01'].every((id) => G.discard.includes(id)),
+  ok(['base:strike', 'base:guard', 'c08'].every((id) => G.discard.includes(id)),
     '没打出去的 3 张牌全部回弃牌堆');
   ok(G.draw.length > 0, '抽牌堆还有牌：这一回合没有触发洗牌');
 

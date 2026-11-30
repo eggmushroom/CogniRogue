@@ -1,9 +1,8 @@
-import type { CardCost, CardDef, CardId, CardLink, EffMods, PowerId } from '../model/types';
-import { EFFS } from '../model/effects';
+import type { CardAmount, CardDef, CardId, PowerId } from '../model/types';
+import { baseAmount } from '../model/effects';
 import { G } from '../infra/state';
 import { PACK } from './pack';
 import { BASICS } from './basics';
-import { costOf } from './cost';
 
 /**
  * 手牌定义只有一种形状：`CardDef`。PACK / BASICS / JUNK 是三个**池**，不是三套框架：
@@ -14,8 +13,8 @@ import { costOf } from './cost';
  * 增益（能力牌）不在这张表里，它走 `PowerDef`，见 `model/data.ts` 的 `POWERS`。
  */
 const JUNK: CardDef = {
-  id: '__junk', name: '杂念', atk: 0, blk: 0, ask: 0,
-  eff: 'strike', junk: true, kind: 'junk',
+  id: '__junk', name: '杂念', effects: {},
+  eff: 'strike', kind: 'junk',
 };
 
 export const JUNK_ID = JUNK.id;
@@ -39,59 +38,38 @@ export const isUpgraded = (id: CardId): boolean => id.endsWith(UP_MARK);
 /** 把一张牌变成它的精炼版本。已经精炼过的原样返回（不会变成 `++`）。 */
 export const upgradedId = (id: CardId): CardId => (isUpgraded(id) ? id : id + UP_MARK);
 
-/**
- * 把一张定义按它的 `up` 声明折成精炼版本。
- *
- * `up` 说明这张牌该长在哪：只写 `{ draw: 1 }` 的牌精炼后只多抽一张，不碰攻挡 ——
- * 「抽 1 张的牌精炼成抽 2 张」不能靠底数硬凑。
- *
- * 抛光布（`G.upGrade`）抬的是**这张牌已经声明要加的那几格**：声明了 atk 就 atk 多给，
- * 声明了 blk 就 blk 多给，两边都声明就两边都给。不能退回「一律攻挡各 +N」——
- * 那正是这次要消灭的规则，而且会让纯专注牌凭空长出攻击。
- *
- * 这里**没有**「没写 `up` 就默认 +N」的分支：`npm run cards` 强制每张牌都写 `up`。
- * 留一条默认路径曾经把抛光布变成空转 —— 默认分支永远走不到，`G.upGrade` 写了也没人读。
- */
+function bumpAmount(amount: CardAmount | undefined, delta: number): CardAmount | undefined {
+  if (!delta || amount === undefined) return amount;
+  const base = Math.max(0, baseAmount(amount) + delta);
+  return typeof amount === 'number' ? base : { ...amount, base };
+}
+
+/** 精炼只改指定轴；抛光布只抬已声明要升级的单次伤害或基础格挡。 */
 function applyUp(d: CardDef): CardDef {
   const u = d.up;
-  const extra = G.upGrade;
-  const dAtk = u?.atk !== undefined ? u.atk + extra : 0;
-  const dBlk = u?.blk !== undefined ? u.blk + extra : 0;
-  const mods: EffMods | undefined = u && (
-    u.healPer !== undefined || u.draw !== undefined || u.selfHp !== undefined || u.times !== undefined
-  )
-    ? {
-      ...d.mods,
-      ...(u.healPer !== undefined ? { healPer: (d.mods?.healPer ?? 0) + u.healPer } : {}),
-      ...(u.draw !== undefined ? { draw: (d.mods?.draw ?? EFFS[d.eff].draw ?? 0) + u.draw } : {}),
-      // 自伤可以降到 0，但不该变成回血：负数没有意义。
-      ...(u.selfHp !== undefined ? { selfHp: Math.max(0, (d.mods?.selfHp ?? 0) + u.selfHp) } : {}),
-      ...(u.times !== undefined ? { times: (d.mods?.times ?? EFFS[d.eff].times) + u.times } : {}),
-    }
-    : d.mods;
-
-  const link: CardLink | undefined = u && d.link && (u.grow !== undefined || u.nextMul !== undefined)
-    ? {
-      ...d.link,
-      ...(u.grow !== undefined ? { grow: (d.link.grow ?? 0) + u.grow } : {}),
-      ...(u.nextMul !== undefined ? { nextMul: (d.link.nextMul ?? 1) + u.nextMul } : {}),
-    }
-    : d.link;
-
-  // 降费只对固定费用有意义：X 费没有"降到几点"这回事，写在上面的 up.cost 会被忽略。
-  const baseCost = costOf(d);
-  const cost = u?.cost && baseCost !== 'x'
-    ? (Math.max(0, (baseCost as number) - u.cost) as CardCost)
-    : d.cost;
-
-  return {
-    ...d,
-    atk: Math.max(0, d.atk + dAtk),
-    blk: Math.max(0, d.blk + dBlk),
-    ...(mods !== d.mods ? { mods } : {}),
-    ...(link !== d.link ? { link } : {}),
-    ...(cost !== d.cost ? { cost } : {}),
+  if (!u) return d;
+  const e = d.effects;
+  const attack = e.attack && {
+    ...e.attack,
+    damage: bumpAmount(e.attack.damage, u.damage === undefined ? 0 : u.damage + G.upGrade)!,
+    count: e.attack.count + (u.count ?? 0),
+    ...(u.drain !== undefined ? { drain: (e.attack.drain ?? 0) + u.drain } : {}),
   };
+  const p = e.prepare;
+  const q = u.prepare;
+  const prepare = p && q ? {
+    addDamage: (p.addDamage ?? 0) + (q.addDamage ?? 0),
+    damageMultiplier: (p.damageMultiplier ?? 1) + (q.damageMultiplier ?? 0),
+    extraHits: (p.extraHits ?? 0) + (q.extraHits ?? 0),
+    blockMultiplier: (p.blockMultiplier ?? 1) + (q.blockMultiplier ?? 0),
+  } : p;
+  return { ...d, effects: {
+    ...e, attack, block: bumpAmount(e.block, u.block === undefined ? 0 : u.block + G.upGrade),
+    draw: (e.draw ?? 0) + (u.draw ?? 0),
+    heal: (e.heal ?? 0) + (u.heal ?? 0),
+    selfHp: Math.max(0, (e.selfHp ?? 0) + (u.selfHp ?? 0)),
+    edge: (e.edge ?? 0) + (u.edge ?? 0), prepare,
+  } };
 }
 
 /**
@@ -104,7 +82,7 @@ const UP_BY_ID = new Map<string, CardDef>();
 
 /**
  * 查表。**带 `+` 的 id 返回已经折过 `up` 的定义**，所以
- * `defOf` / `costOf` / `planStrike` / 卡面全都自动读到精炼后的数值，
+ * `defOf` / `planStrike` / 卡面全都自动读到精炼后的数值，
  * 不需要每个调用点各自再问一次"这张精炼过没有"。
  */
 export const defOf = (id: CardId | null | undefined): CardDef => {
@@ -153,5 +131,5 @@ export function deckCopies(): Record<string, number> {
  */
 export function statOf(id: CardId) {
   const d = defOf(id);
-  return { atk: d.atk || 0, blk: d.blk || 0 };
+  return { atk: baseAmount(d.effects.attack?.damage), blk: baseAmount(d.effects.block) };
 }

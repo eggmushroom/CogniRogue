@@ -3,7 +3,7 @@ import type { Move, PowerId } from '../core/model';
 import { PACK } from '../core/cards';
 import { G } from '../core/infra';
 import {
-  EVENTS, dismissFeedback, endRun, enterNode, openCardPick, startRun,
+  EVENTS, endRun, enterNode, openCardPick, openReward, startRun,
 } from '../core/journey';
 import { applyInstant } from '../core/cards';
 import { answer, askCard, canAsk } from '../core/combat';
@@ -29,7 +29,7 @@ export function devJump() {
   }
   // 素材图集：不需要开局，是一张独立的质量检验页
   if (d === 'atlas') { G.screen = 'atlas'; return; }
-  // 地图/战斗的截图要能指定幕：?dev=map&stage=4
+  // 地图/战斗的截图要能指定幕：?dev=map&stage=4、?dev=battle&stage=4
   const qs = Number(new URLSearchParams(location.search).get('stage') || 0);
   const stageArg = Number.isInteger(qs) && qs >= 1 && qs <= STAGES.length ? qs : 0;
   const gotoStage = (n: number) => {
@@ -95,7 +95,7 @@ export function devJump() {
     // `&id=atlas`：`desc` 是可选的，没有说明的增益走另一条排版（面板更矮），
     // 两种高度都得能拍到，否则这条分支只有等玩家抽到才第一次被看见。
     const want = (new URLSearchParams(location.search).get('id') ?? 'lamp') as PowerId;
-    G.powers.push('hourglass', want);
+    G.powers.push('paperweight', want);
     // 拾取即结算的增益要真的落地，否则藏书那一屏永远拍不到它该带的卡。
     // 对非 instant 的增益 `applyInstant` 是空操作，所以这里不必再判 scope。
     const out = applyInstant(want);
@@ -105,33 +105,32 @@ export function devJump() {
   if (d === 'power') {
     startRun();
     // 顶上那一排增益是**这一局已经拿到的**，截图要能看出排布，所以先塞两个
-    G.powers.push('hourglass', 'lamp');
+    G.powers.push('paperweight', 'lamp');
     enterNode(G.map[0][0].key);
     return;
   }
 
-  startRun();
+  // 默认战斗预览展示学习模式的课表和镇纸；其他调试场景沿用各自的配置。
+  startRun(d === 'battle' ? 'study' : null);
+  gotoStage(stageArg);
   enterNode(G.map[0][0].key);
   // 联动卡演示：四张联动卡摊在手里，用 c04 真实抽一张验证抽牌数联动
   if (d === 'links') {
     G.hand = ['c83', 'c84', 'c85', 'c86', 'c86', 'c04'];
-    G.ap = G.apMax = 9;
     G.enemy!.maxHp = G.enemy!.hp = 999;
     G.enemy!.block = 0;
     G.busy = false;
     return;
   }
-  // 点开一张**能出题的知识卡**，而不是写死下标 0：手牌是洗过的，
-  // 0 号位有时是基础牌，截图就会随机拍成"没有面板的战斗画面"。
-  let askIdx = G.hand.findIndex((e) => canAsk(e));
-  if (askIdx < 0 && (d === 'question' || d === 'answer' || d === 'wrong')) {
-    // findIndex 只找**手牌里**的牌，可起手 5 张完全可能一张需答题的知识卡
-    // 都没有（约两成）。那时 ?dev=answer 会安静地拍成一张空战斗画面：
-    // 文档图就随机裂了。补一张 1 费知识卡到 0 号位，手牌数不变，
-    // 后面依旧走真人那条 askCard → answer 流程，没有任何特殊结算。
-    const seed = PACK.cards.find((c) => canAsk(c.id) && typeof c.cost === 'number' && c.cost >= 1);
-    if (seed) { G.hand[0] = seed.id; askIdx = 0; }
+  // 同一手牌可试叠盾转伤、抽牌，以及翻倍叠加额外打击。
+  if (d === 'orders' || d === 'synergy') {
+    G.hand = ['c93', 'c84', 'c85', 'c97', 'c94', 'c92'];
+    Object.assign(G.enemy!, { maxHp: 999, hp: 999, block: 0, mech: undefined });
+    G.block = 0;
+    return;
   }
+  // 所有可出牌都可以用来演示一道题。
+  const askIdx = G.hand.findIndex((e) => canAsk(e));
   // 和真人点下去看到的东西一致：一道题，四个选项，没有前置选择
   if (d === 'question') { if (askIdx >= 0) askCard(askIdx); }
   else if (d === 'answer') {
@@ -143,20 +142,13 @@ export function devJump() {
     if (askIdx >= 0) askCard(askIdx);
     const v = G.panel.k === 'question' ? G.panel.view : null;
     if (v) answer(v.answer === 0 ? 1 : 0);
-  } else if (d === 'xcard') {
-    // X 费牌：牌面上只有一个 X，得看答题面板怎么把它换算成"现在等于几"。
-    // 换一张真的 X 费知识卡进手牌，而不是靠抽牌运气。
-    const xid = PACK.cards.find((c) => c.cost === 'x')!.id;
-    G.hand[0] = xid;
-    G.ap = G.apMax;
-    askCard(0);
   } else if (d === 'reward') {
     // ?dev=reward&sticky=1：带着「便签」走真实的 openReward()，四选一那一屏
     // 才能稳定复现（卡片最多、最容易贴到面板边框的就是这一屏）。
     if (new URLSearchParams(location.search).get('sticky') === '1') G.powers.push('sticky');
     if (G.enemy) G.enemy.hp = 0;
     G.pending = 'clear';
-    dismissFeedback();
+    openReward();
   } else if (d === 'report') {
     // 只是为了让文档截图里不是一排 0：正常游戏里这些数字全部来自真实答题。
     // 章节掌握读的是 STAGE_MEM，所以这里造的是章节档案。
@@ -177,8 +169,8 @@ export function devJump() {
     G.stageBad = 6;
     G.floors = 5;
     G.stage = 3;
-    // 牌组里加一张 3 费卡：起手只给 0–1 费，所以这张一定是新卡种
-    G.deck.push(PACK.cards.find((c) => c.cost === 3)!.id);
+    const fresh = PACK.cards.find((c) => !G.deck.includes(c.id));
+    if (fresh) G.deck.push(fresh.id);
     endRun(true);
   }
 }

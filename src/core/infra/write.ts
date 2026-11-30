@@ -1,11 +1,9 @@
-import { BAL } from '../model/data';
 import { G } from './state';
-import { clamp } from './util';
 
 /**
- * 三种资源（生命 / 格挡 / 行动力）的唯一写入通道。
- * 不变量：ap 夹在 0..apCap；事件扣血下限 1；`setBlock` 是设值，`grantBlock` 是累加。
- * 函数返回实际生效的量。资源只能从这里写，`tools/stagecheck.ts` 的源码扫描断言会拦下绕过。
+ * 玩家资源的写入通道；体力的回合重置由 state.ts 负责。
+ * 不变量：体力不会低于 0；事件扣血下限 1；`setBlock` 是设值，`grantBlock` 是累加。
+ * 函数返回实际生效的量。架构检查由 `tools/invariants.mjs` 执行。
  */
 
 /** 加格挡；非正数返回 0，返回实际加了多少。 */
@@ -54,26 +52,7 @@ export function reviveHp(n: number): number {
   return G.hp;
 }
 
-/** 扣行动力，夹在 `0..BAL.apCap`；返回实际扣量。 */
-export function spendAp(n: number): number {
-  const before = G.ap;
-  G.ap = clamp(G.ap - n, 0, BAL.apCap);
-  return before - G.ap;
-}
-
-/** 加行动力，夹在 `0..BAL.apCap`；返回实际加量。 */
-export function gainAp(n: number): number {
-  const before = G.ap;
-  G.ap = clamp(G.ap + n, 0, BAL.apCap);
-  return G.ap - before;
-}
-
-/** 回合开始把行动力上限设成规则算出的值；当前值由 resetAp 跟上。 */
-export function setApMax(n: number): void {
-  G.apMax = clamp(Math.round(n), 0, BAL.apCap);
-}
-
-/** 回合开始把行动力重置成上限。 */
-export function resetAp(): void {
-  G.ap = clamp(G.apMax, 0, BAL.apCap);
+/** 答错消耗一点体力；没有任何出牌费用。 */
+export function loseStamina() {
+  G.stamina = Math.max(0, G.stamina - 1);
 }

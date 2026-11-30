@@ -102,7 +102,8 @@ const HANG = /^[，。、；：！？）」』】…—～%]$/;
  * 量词表只收项目里真的会写到的那些，不猜。
  */
 const TOKEN = new RegExp(
-  '\\d+(?:\\.\\d+)?\\s*(?:点|张|次|层|个|道|秒|下|格|条|名|只|倍|回合|步|幕|章|%)'
+  '(?:[+−×-]\\d+|\\d+×\\d+)(?:\\s*(?:点|张|次|倍|%))?'
+  + '|\\d+(?:\\.\\d+)?\\s*(?:点|张|次|层|个|道|秒|下|格|条|名|只|倍|回合|步|幕|章|%)'
   + '|[A-Za-z0-9@#%&+\\-*/=<>_.\'"()]+'
   + '|\\s+'
   + '|[\\s\\S]',
@@ -110,13 +111,13 @@ const TOKEN = new RegExp(
 );
 
 /** 中文按字断行、英文按词断行；够用，且没有依赖。 */
-export function wrapText(text: string, maxW: number): string[] {
+export function wrapText(text: string, maxW: number, measure = (s: string) => g.measureText(s).width): string[] {
   const tokens = text.match(TOKEN) ?? [];
   const lines: string[] = [];
   let line = '';
   for (const tk of tokens) {
     const test = line + tk;
-    if (g.measureText(test).width > maxW && line.trim()) {
+    if (measure(test) > maxW && line.trim()) {
       if (HANG.test(tk)) {
         line = test; // 标点跟着上一行走，超一点点比孤字成行好看
         continue;

@@ -31,11 +31,13 @@ const TIER = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3];
 export function makeFoe(tpl: FoeTpl, floor: number): Foe {
   const row = Math.max(1, Math.min(STAGE_ROWS, floor - (tpl.stage - 1) * STAGE_ROWS));
   const hp = tpl.hp + tpl.hpStep * TIER[row - 1] + BAL.foeHpAdd;
+  const baseDmg = tpl.dmg + BAL.foeDmgAdd;
   return {
     ...tpl,
     maxHp: hp,
     hp,
-    dmg: tpl.dmg + BAL.foeDmgAdd,
+    dmg: baseDmg,
+    baseDmg,
     block: 0,
     mv: 0,
   };
@@ -75,17 +77,17 @@ function attackOf(e: Foe) {
 }
 
 /** 下一步意图，画在敌人头顶；攻击写总伤，无修正时写「每段×段数」，多段格挡按总数吸收。 */
-export function intentText(e: Foe): { icon: 'attack' | 'shield' | 'junk' | 'buff'; text: string } {
+export function intentText(e: Foe): { icon: 'attack' | 'shield' | 'junk' | 'buff'; text: string; detail: string } {
   const m = moveOf(e);
   if (m.k === 'atk') {
     const f = attackOf(e);
     const plain = f.per * f.times;
     const text = f.times > 1 && f.total === plain ? `${f.per}×${f.times}` : `${f.total}`;
-    return { icon: 'attack', text };
+    return { icon: 'attack', text, detail: `下次行动造成 ${f.total} 点伤害。` };
   }
-  if (m.k === 'def') return { icon: 'shield', text: `+${m.v ?? 0}` };
-  if (m.k === 'jam') return { icon: 'junk', text: `${m.n ?? 1} 杂念` };
-  return { icon: 'buff', text: `攻击 +${m.v ?? 0}` };
+  if (m.k === 'def') return { icon: 'shield', text: `+${m.v ?? 0}`, detail: `获得 ${m.v ?? 0} 点格挡。` };
+  if (m.k === 'jam') return { icon: 'junk', text: `+${m.n ?? 1}`, detail: `往弃牌堆加入 ${m.n ?? 1} 张无法打出的杂念。` };
+  return { icon: 'buff', text: `+${m.v ?? 0}`, detail: `攻击伤害提高 ${m.v ?? 0} 点。` };
 }
 
 /**
@@ -125,10 +127,11 @@ function splitDamage(total: number, times: number): number[] {
 }
 
 export function endTurn() {
-  if (G.panel.k !== 'none' || G.pending || !G.enemy || G.busy) return;
+  if (G.panel.k !== 'none' || G.combo || G.pending || !G.enemy || G.busy) return;
   const e = G.enemy;
   // 回合结束：不管这几张牌用没用过、能不能用，一律回弃牌堆。
   // 先记下张数再清 —— 索引卡在 startTurn 里按「上回合剩几张」决定多抽几张。
+  G.selected = [];
   const handLeft = discardHand();
   e.block = 0;
   const s = foeSettlement();
@@ -169,13 +172,6 @@ export function endTurn() {
       guard = Math.max(0, guard - mechAmt(e));
     }
     planHeroHits(s, splitDamage(dmg, f.times), guard);
-    const taken = s.hits.reduce((n, h) => n + h.dealt, 0);
-
-    // 吸水：挡住不算命中，没挡住才抽走下回合的行动力。
-    if (e.mech === 'siphon' && taken > 0) {
-      const n = mechAmt(e);
-      s.instant.push(() => { G.apDown += n; });
-    }
   } else if (m.k === 'def') {
     const n = m.v ?? 0;
     s.instant.push(() => { e.block += n; });

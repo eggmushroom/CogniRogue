@@ -7,13 +7,15 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { BAL, MODE_BY_ID, POWER_BY_ID } from '../src/core/model';
-import type { CardDef, CardId, ModeId, PowerId } from '../src/core/model';
+import type { CardDef, ModeId, PowerId } from '../src/core/model';
+import { EMPTY_LINK } from '../src/core/combat/link';
+import { planCardStrike, planStrike } from '../src/core/combat/strike';
 import {
-  G, PACK, answer, ackCardGet, availableNodes, bankQuestionCount, canPay, canAsk, chooseEventOption, defOf, dismissFeedback,
-  endTurn, enterNode, forgetCard, loadQuestionBank, openCardPick, playBasic, restHeal,
+  G, PACK, answer, ackCardGet, availableNodes, bankQuestionCount, canAsk, chooseEventOption, defOf,
+  endTurn, enterNode, forgetCard, loadQuestionBank, openCardPick, restHeal,
   skipReward, startRun, takeCard, ackPower, askCard, mergePacks, upgradeCard, cardKind,
   resetStageMemory,
-  moveOf, cancelPanel, isUpgraded, JUNK_ID, setScheduler,
+  moveOf, cancelPanel, isUpgraded, setScheduler,
 } from '../src/core';
 
 // 无头模拟用同步调度：core 的 200ms 输入锁在这里不需要真的等。
@@ -21,7 +23,7 @@ setScheduler((_, fn) => fn());
 
 /**
  * 参数可覆盖，扫参不用改源码：
- *   npm run sim -- --hp=1.2 --dmg=1.3 --ap=5 --hand=6
+ *   npm run sim -- --hp=1.2 --dmg=1.3 --hand=6
  *   npm run sim -- --mode=study --boon=syllabus
  */
 
@@ -73,8 +75,8 @@ let BOON: PowerId | null = null;
  * 现在键必须在这里有一个分支，值必须能被那个分支理解。
  */
 const ARG_KEYS = [
-  'hp', 'dmg', 'ap', 'hand', 'runs', 'ad', 'cap', 'start', 'calm', 'take',
-  'deck', 'path', 'rf', 'rest', 'sm', 'smart', 'nopow', 'mode', 'boon',
+  'hp', 'dmg', 'hand', 'runs', 'ad', 'cap', 'start', 'calm', 'take',
+  'deck', 'path', 'rest', 'sm', 'smart', 'nopow', 'mode', 'boon',
 ];
 
 for (const arg of process.argv.slice(2)) {
@@ -99,13 +101,11 @@ for (const arg of process.argv.slice(2)) {
     case 'path': OLD_PATH = raw === 'old'; break;
     case 'hp': BAL.foeHpAdd = v; break;
     case 'dmg': BAL.foeDmgAdd = v; break;
-    case 'ap': BAL.baseAp = v; break;
     case 'hand': BAL.drawPerTurn = v; break;
     case 'ad': BAL.answerDraw = v; break;
     case 'cap': BAL.answerDrawCap = v; break;
     case 'start': BAL.startBlock = v; break;
     case 'calm': BAL.calmFirstTurn = v > 0; break;
-    case 'rf': BAL.refund = v > 0 ? 1 : 0; break;
     case 'smart': SMART = v > 0; break;
     case 'nopow': NOPOW = v > 0; break;
     case 'rest': BAL.restHp = v; break;
@@ -158,21 +158,15 @@ function bestNode(): string | null {
 }
 
 /**
- * 粗略的"这张牌值不值得占一个牌位"：攻/挡是主体，低费优先，
+ * 粗略的"这张牌值不值得占一个牌位"：攻/挡是主体，
  * 穿透 / 回血 / 抽牌加分。只用于模拟玩家的取卡选择，不是游戏规则。
  */
 function cardScore(c: CardDef): number {
-  const cost = c.cost === 'x' ? 2 : (c.cost ?? 1);
-  let score = (c.atk || 0) + (c.blk || 0) * 0.8;
-  if (c.eff === 'pierce') score += 2;
-  if (c.eff === 'drain') score += 1.5;
-  if (c.eff === 'focus') score += 1;
-  if (c.eff === 'guard') score += 0.8;
-  if (c.eff === 'chain') score += 0.5;
-  // 自伤是真的会进下一场的血量账；机器人如果只按攻/挡评分，会把
-  // 焚稿/断章当成无条件大牌，模拟就会替玩家做出一个人类不会做的选择。
-  score -= (c.mods?.selfHp ?? 0) * 5;
-  return score - cost * 1.2;
+  const { out, grant, edge } = planCardStrike(c.id, {}, { ...EMPTY_LINK, block: 8, drawnThisTurn: 5, strikesThisTurn: 3 });
+  return out.hits.reduce((n, h) => n + h, 0) + out.blk * 0.8 + (out.pierce ? 2 : 0)
+    + out.heal * 2 + Math.min(3, out.healPer) * out.hits.length + out.draw * 4
+    - out.selfHp * 5 + edge * 6
+    + (grant ? grant.add * 2 + grant.hits * 5 + (grant.mul - 1) * 8 + ((grant.guardMul ?? 1) - 1) * 5 : 0);
 }
 
 interface Stat {
@@ -192,15 +186,6 @@ interface Stat {
   misses: number;
   /** 一局里打出几张基础牌。它衡量"地板"被用得多不多 */
   basics: number;
-}
-
-/** 第 idx 张手牌该怎么打：知识卡→答题，基础牌→直接打。 */
-function advance(idx: number) {
-  const id = G.hand[idx];
-  if (!id) return;
-  const k = cardKind(defOf(id));
-  if (k === 'basic') playBasic(idx);
-  else if (canAsk(id)) askCard(idx);
 }
 
 function runOne(p: number, st: Stat) {
@@ -227,12 +212,16 @@ function runOne(p: number, st: Stat) {
       const view = panel.view;
       const ok = Math.random() < p;
       answers += 1;
-      if (ok) right += 1;
+      if (ok) {
+        right += 1;
+        if (cardKind(defOf(G.hand[panel.idx])) === 'basic') basics += 1;
+      }
       const wrong = (view.answer + 1 + Math.floor(Math.random() * (view.options.length - 1))) % view.options.length;
+      const turn = G.turn;
       answer(ok ? view.answer : wrong);
+      if (G.turn > turn) turns += 1;
       continue;
     }
-    if (panel.k === 'feedback') { dismissFeedback(); continue; }
     if (panel.k === 'reward') {
       // 真实玩家会拿牌，但不会每场都拿：拿的时候也不瞎点第一张，
       // 挑一张对当前牌组最划算的。增益不进牌组，所以整副牌都拿来答题用。
@@ -325,33 +314,14 @@ function runOne(p: number, st: Stat) {
     }
 
     if (G.screen === 'battle') {
-      // 费用之后，"手里有牌"不再等于"出得去"：3 费牌在只剩 1 点行动力时
-      // 连题都点不开。所有候选都要过一遍 canPay，否则模拟会卡在原地点同一张牌。
-      const pay = (id: CardId) => canPay(defOf(id));
-      if (G.ap > 0 && G.hand.length) {
-        // 挡不挡得住，是这个游戏每一回合真正的决定。机器人必须会挡：
-        // 只会打输出的话，模拟出来的"掉血量"是半个玩家，数值就全被带偏了。
-        const mv = G.enemy ? moveOf(G.enemy) : null;
-        const inc = mv && mv.k === 'atk' ? (G.enemy!.dmg + (mv.add ?? 0)) * (mv.times ?? 1) : 0;
-        if (inc - G.block >= 6) {
-          const gd = G.hand.findIndex((id) => {
-            const d = defOf(id);
-            if (id === JUNK_ID || !pay(id)) return false;
-            const k = cardKind(d);
-            if (k === 'knowledge') return d.eff === 'guard' && canAsk(id);
-            return k === 'basic' && (d.blk || 0) > 0;
-          });
-          if (gd >= 0) { advance(gd); continue; }
-        }
-        const ask = G.hand.findIndex((id) => canAsk(id) && pay(id));
-        if (ask >= 0) { askCard(ask); continue; }
-        // 基础牌：不答题、不可退款，但总比让行动力烂掉好。
-        // 它是这一局的地板，模拟不打出它，会把低水平的胜率算得比实际更狠。
-        const bas = G.hand.findIndex((id) => id !== JUNK_ID && defOf(id).kind === 'basic' && pay(id));
-        if (bas >= 0) { basics += 1; playBasic(bas); continue; }
-        // 手里只剩打不出的牌（付不起的、没有可答题的、只能等洗牌的）→ 结束回合。
-        // 快攻取消之后，剩下的行动力就是扔掉的，这是这一版的正常代价。
-      }
+      const mv = G.enemy ? moveOf(G.enemy) : null;
+      const inc = mv && mv.k === 'atk' ? (G.enemy!.dmg + (mv.add ?? 0)) * (mv.times ?? 1) : 0;
+      // 有明确伤害威胁时先保格挡，再打抽牌，让后续有更多选择。
+      const playable = G.hand.map((id, idx) => ({ id, idx })).filter(({ id }) => canAsk(id));
+      const guard = inc - G.block >= 6 && playable.find(({ id }) => planStrike(id).blk > 0);
+      const draw = playable.find(({ id }) => defOf(id).eff === 'focus');
+      const next = guard || draw || playable[0];
+      if (next && askCard(next.idx)) continue;
       endTurn();
       turns += 1;
       continue;

@@ -39,6 +39,8 @@ let flashColor = '';
 let flashA = 0;
 
 const MAX_P = 420;
+const DAMAGE_TEXT = 32;
+const BLOCK_TEXT = 22;
 
 export function shake(power: number) {
   shakeAmp = Math.max(shakeAmp, power);
@@ -61,6 +63,10 @@ export function floatText(
     life: opts.life ?? 1.1,
     max: opts.life ?? 1.1,
   });
+}
+
+export function damageText(x: number, y: number, n: number, color = '#ff9a92') {
+  if (n > 0) floatText(x, y, `-${n}`, color, DAMAGE_TEXT, { vy: -62 });
 }
 
 export function burst(
@@ -324,8 +330,11 @@ function land(s: Strike) {
     burst(x, y, stopped ? PRINT.ward : s.color, 15, { speed: 295, size: 4.5, grav: 280 });
     if (!stopped) burst(x, y, PRINT.parchment, 6, { speed: 210, size: 3, grav: 240 });
     shake(stopped ? 3 : 7);
-    floatText(x + 30 + s.seq * 34, y - 60 - s.seq * 46, String(s.dmg), '#fff0c2', 66, { vy: -110 });
-    if (s.absorbed > 0) floatText(x - 90, y + 30, `-${s.absorbed} 格挡`, C.blue, 34, { vy: -60, weight: 600 });
+    if (s.dmg > 0) {
+      floatText(x + 44 + (s.seq % 3) * 22, y - 26 - (s.seq % 2) * 24,
+        String(s.dmg), '#fff0c2', DAMAGE_TEXT, { vy: -64 });
+    }
+    if (s.absorbed > 0) floatText(x - 62, y + 24, `吸收 ${s.absorbed}`, C.blue, BLOCK_TEXT, { vy: -42, weight: 700 });
   } else if (s.blocked) {
     // 敌人确实出手了，但被格挡全接住。这里必须演"撞在盾上"而不是"挨了一下"：
     // 否则玩家叠了半天挡，画面上却什么都不发生，会以为这次格挡白叠了。
@@ -335,11 +344,12 @@ function land(s: Strike) {
     burst(x, y, C.blue, 10, { speed: 200, size: 3 });
     slash(x, y, -Math.PI / 4, withAlpha(C.blue, 0.6), 180);
     shake(5);
-    floatText(x, y - 40, '全挡下', C.blue, 38, { vy: -70, weight: 700 });
+    floatText(x, y - 30, `全挡下 · ${s.absorbed}`, C.blue, BLOCK_TEXT, { vy: -42, weight: 700 });
   } else {
     if (s.absorbed > 0) {
       heroGuardT = 0.07;
       shieldPrint(x + 38, y, 132);
+      floatText(x + 66, y + 18, `吸收 ${s.absorbed}`, C.blue, BLOCK_TEXT, { vy: -42, weight: 700 });
     }
     hKnock = 1;
     hFlash = 1;
@@ -348,7 +358,7 @@ function land(s: Strike) {
     star(x, y, C.red);
     flash(C.red, 0.15);
     shake(18);
-    floatText(x, y - 40, `-${Math.max(1, s.dmg)}`, '#ff9a92', 62, { vy: -90 });
+    damageText(x - 18, y - 30, s.dmg);
   }
 }
 
@@ -361,12 +371,12 @@ function star(x: number, y: number, color: string) {
 function gainBlock(x: number, y: number, n: number) {
   shieldPrint(x, y, 132);
   burst(x, y + 22, PRINT.ward, 7, { speed: 85, size: 3, grav: 105, life: 0.38 });
-  floatText(x, y - 46, `+${n}`, PRINT.ward, 32, { vy: -58, weight: 600 });
+  floatText(x, y - 36, `+${n}`, PRINT.ward, BLOCK_TEXT, { vy: -44, weight: 700 });
 }
 
 export function heal(x: number, y: number, n: number) {
   burst(x, y, C.green, 18, { speed: 160, size: 4, grav: -120 });
-  floatText(x, y - 50, `+${n}`, C.green, 42, { vy: -80, weight: 700 });
+  floatText(x, y - 40, `+${n}`, C.green, 26, { vy: -54, weight: 700 });
 }
 
 /* ── 敌人动作 ── */
@@ -420,7 +430,7 @@ export interface EnemyActSpec {
  * 这里只画这一段：节拍由 `SEG_MS` 决定，表现层不再自己排 `setTimeout`。
  */
 export function enemyStrike(o: {
-  n: number; absorbed: number; seq: number; times: number; totalAbsorbed: number;
+  n: number; absorbed: number; seq: number;
   from: Vec; to: Vec; follow: () => Vec;
 }): number {
   poseKind = 'atk';
@@ -440,9 +450,6 @@ export function enemyStrike(o: {
     seq: o.seq,
     blocked,
   });
-  if (o.seq === o.times - 1 && o.totalAbsorbed > 0) {
-    floatText(o.to.x, o.to.y - 110, `吸收 ${o.totalAbsorbed}`, C.blue, 30, { vy: -50, weight: 600 });
-  }
   return 0.5;
 }
 
@@ -794,14 +801,15 @@ export function draw() {
 
   for (const t of texts) {
     const k = t.life / t.max;
-    const pop = k > 0.82 ? 1 + (k - 0.82) * 3.2 : 1;
+    const pop = k > 0.82 ? 1 + (k - 0.82) * 1.2 : 1;
     g.save();
     g.globalAlpha = Math.min(1, k * 2.2);
     g.translate(t.x, t.y);
     g.scale(pop, pop);
     g.font = font(t.size, t.weight, FONT_NUM);
     g.textAlign = 'center';
-    g.lineWidth = 7;
+    g.lineJoin = 'round';
+    g.lineWidth = Math.max(2, t.size * 0.12);
     g.strokeStyle = 'rgba(0,0,0,.72)';
     g.strokeText(t.text, 0, 0);
     g.fillStyle = t.color;

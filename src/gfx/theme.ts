@@ -27,6 +27,10 @@ export const C = {
   // 数字比正文大了 3px 却读不出来，等于白放大。数值要压得住自己那张卡。
   numDmg: '#ffc684',
   numBlk: '#a6dcff',
+  numHeal: '#c3e6a8',
+  numDraw: '#ddcdfa',
+  numCost: '#ffab9a',
+  numRule: '#ffe3a8',
 
   // 血量条专用：旧纸 / 铜 / 朱砂 / 灰紫，都是降过饱和的档案色。
   // 原先直接拿 green / gold / red 填胶囊，荧光色在深蓝黑底上比立绘还亮：

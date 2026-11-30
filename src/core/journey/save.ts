@@ -13,7 +13,7 @@ import type { GameState, MapNode, ModeId, PowerId } from '../model/types';
  * `v: 8` + 字符串 key，升版本时全都要跟着改，漏一处就变成"合法存档读不出来"。
  * 版本号只有这里一处真值，谁能读到就引用它。
  */
-export const SNAP_V = 14;
+export const SNAP_V = 15;
 export const SAVE_KEY = `cognirogue.run.v${SNAP_V}`;
 
 /** 断点里要保存的 GameState 字段；`Pick` 让新增字段要么显式纳入，要么明确不存。 */
@@ -25,6 +25,8 @@ type SavedFields = Pick<GameState,
 
 interface Snapshot extends SavedFields {
   v: typeof SNAP_V;
+  /** 可选：旧断点只在节点间落盘，可用该断点的发题记录补回。 */
+  qAnswered?: GameState['qAnswered'];
   /** 「每幕一次」「整局一次」的增益记账；不存则读档后可再用。每场一次的不存 */
   onceStage: string[];
   onceRun: string[];
@@ -77,6 +79,7 @@ export function saveRun() {
     runBankId: G.runBankId,
     runId: G.runId,
     runCursor: G.runCursor,
+    qAnswered: G.qAnswered,
     qSolved: G.qSolved,
     onceStage: usedIds(G.onceStage),
     onceRun: usedIds(G.onceRun),
@@ -132,6 +135,7 @@ export function resumeRun(): boolean {
     runOk: s.runOk, runBad: s.runBad, stageOk: s.stageOk, stageBad: s.stageBad, floors: s.floors,
     // 主题与临时题库都要复原：重建一份池子会让读档后的题和存档前不一样
     topics: s.topics, runQueue: s.runQueue, runQuestions: s.runQuestions, runCursor: s.runCursor,
+    qAnswered: s.qAnswered ?? Object.fromEntries(s.runQueue.filter((qid) => s.qPicked[qid] > 0).map((qid) => [qid, true])),
     qSolved: s.qSolved, runBankId: s.runBankId, runId: s.runId,
     stageTopic: runLabel(s.topics),
   });
@@ -222,6 +226,8 @@ function readSnapshot(): Snapshot | null {
       && typeof q.explain === 'string')) return null;
   if (s.runQueue.length !== s.runQuestions.length
     || s.runQueue.some((qid, i) => qid !== s.runQuestions[i]?.qid)) return null;
+  if (s.qAnswered !== undefined &&
+    (!isRecord(s.qAnswered) || !Object.values(s.qAnswered).every((value) => value === true))) return null;
   // 不认识的 id 直接判坏档，静默忽略会让那张牌读档后再可用
   for (const key of ['onceStage', 'onceRun'] as const) {
     const v = s[key];

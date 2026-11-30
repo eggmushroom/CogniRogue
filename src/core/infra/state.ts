@@ -11,17 +11,17 @@ import type { GameState, Panel } from '../model/types';
 export function newRunState(): GameState {
   return {
     screen: 'title', mode: null, stage: 1, stageTopic: '', panel: { k: 'none' }, deck: [], powers: [],
-    hp: BAL.baseHp, maxHp: BAL.baseHp, block: 0, ap: BAL.baseAp, apMax: BAL.baseAp,
+    hp: BAL.baseHp, maxHp: BAL.baseHp, block: 0, stamina: BAL.staminaPerTurn, selected: [], combo: null, spentCards: [],
     turn: 1, enemy: null, draw: [], discard: [], hand: [],
     map: [], pos: null, node: null, seen: {}, eventsSeen: [],
-    qLeft: [], pendingQuestion: null, qPicked: {}, topics: [], runQueue: [], runQuestions: [], runBankId: '', runId: '', runCursor: 0, qSolved: {},
+    qLeft: [], qPicked: {}, topics: [], runQueue: [], runQuestions: [], runBankId: '', runId: '', runCursor: 0, qAnswered: {}, qSolved: {},
     topicWrong: {}, okThisTurn: 0, topOkTopic: null,
-    markerRefund: 0, syllabusTurn: 0,
     onceUsed: {}, onceStage: {}, onceRun: {},
     carryBlock: 0, upGrade: 0,
     answerDraws: 0, answerDrawsThisTurn: 0,
-    drawnThisTurn: 0, cardsThisTurn: 0, cardPlays: {}, nextBoost: null,
-    apDown: 0, drawCut: 0,
+    drawnThisTurn: 0, strikesThisTurn: 0, selfPaidThisTurn: 0, edge: 0,
+    cardsThisTurn: 0, cardPlays: {}, nextBoost: null,
+    drawCut: 0,
     runOk: 0, runBad: 0, stageOk: 0, stageBad: 0, floors: 0,
     pending: null, pendingCost: 0, pendingHeal: 0, busy: false,
   };
@@ -51,9 +51,14 @@ export function panelOf<K extends Panel['k']>(k: K): Extract<Panel, { k: K }> | 
 export function resetTurnState() {
   G.okThisTurn = 0;
   G.topOkTopic = null;
-  G.markerRefund = 0;
+  G.stamina = BAL.staminaPerTurn;
+  G.selected = [];
+  G.combo = null;
   G.answerDrawsThisTurn = 0;
   G.drawnThisTurn = 0;
+  G.strikesThisTurn = 0;
+  G.selfPaidThisTurn = 0;
+  G.edge = 0;
   G.cardsThisTurn = 0;
 }
 
@@ -71,19 +76,16 @@ export function resetBattleFields() {
   G.draw = [];
   G.discard = [];
   G.hand = [];
-  G.syllabusTurn = 0;
   G.cardPlays = {};
   G.nextBoost = null;
-  G.drawnThisTurn = 0;
-  G.cardsThisTurn = 0;
-  G.apDown = 0;
+  resetTurnState();
+  G.spentCards = [];
   G.drawCut = 0;
   // 索引贴/事件留下的跨回合或跨节点残账不能带进下一场。
   G.carryBlock = 0;
   G.pendingCost = 0;
   G.pendingHeal = 0;
   G.qLeft = [];
-  G.pendingQuestion = null;
 }
 
 /** 本局错得最多的主题，只算一次。 */
