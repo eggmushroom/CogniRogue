@@ -1,0 +1,81 @@
+import { defOf } from '../../core/cards';
+import { planStrike } from '../../core/combat/strike';
+import { G } from '../../core/infra';
+import { buyShopOffer, leaveShop, shopOfferBlocker } from '../../core/journey';
+import { POWER_BY_ID } from '../../core/model';
+import type { Panel, ShopOffer } from '../../core/model';
+import { drawArtIcon } from '../../gfx/art/icons';
+import { playBattleSound } from '../../gfx/battle-audio';
+import { g, VH, VW } from '../../gfx/canvas';
+import { C, FONT_NUM, FONT_TITLE, PRESS } from '../../gfx/theme';
+import { action, cutRule, drawCard, panel, text } from '../../gfx/ui';
+import { hover, onClick } from '../../input';
+import { box, heading } from './common';
+import { drawRelicItem } from './relics';
+
+export function drawShop(p: Extract<Panel, { k: 'shop' }>) {
+  const w = 1384, h = 644, pad = 44;
+  const x = (VW - w) / 2, y = (VH - h) / 2;
+  const left = x + pad;
+  const right = x + w - pad;
+  box(x, y, w, h, C.gold, null);
+  heading('商店', left, y + 52);
+  drawArtIcon('coin', right - 132, y + 52, 20, C.gold);
+  text(`金币 ${G.gold}`, right - 112, y + 52, { size: 19, color: C.gold, weight: 600 });
+  cutRule(left, y + 88, w - pad * 2, C.gold, 0.4);
+
+  const cardW = 910, relicW = 340, relicX = right - relicW;
+  const cw = 214, ch = 292, gap = 18, cy = y + 136;
+  const stock = p.offers.map((offer, i) => ({ offer, i }));
+  const cards = stock.filter(entry => entry.offer.k === 'card');
+  const relics = stock.filter(entry => entry.offer.k === 'relic');
+  const start = left + (cardW - cards.length * (cw + gap) + gap) / 2;
+  text('知识卡', left, y + 112, { size: 17, color: C.ink2, family: FONT_TITLE, weight: 600 });
+  text('宝物', relicX, y + 112, { size: 17, color: C.ink2, family: FONT_TITLE, weight: 600 });
+  text('限购 1 件', right, y + 112, { size: 13, color: C.dim, align: 'right' });
+  if (!cards.length) {
+    text('没有可购买的知识卡。', left + cardW / 2, cy + ch / 2,
+      { size: 17, color: C.dim, align: 'center' });
+  }
+  cards.forEach(({ offer, i }, j) => {
+    const cx = start + j * (cw + gap);
+    g.save();
+    if (offer.sold) g.globalAlpha *= 0.42;
+    drawCard(cx, cy, cw, ch, defOf(offer.id), planStrike(offer.id, { noBoost: true }), {
+      highlighted: !offer.sold && hover(cx, cy, cw, ch),
+    });
+    g.restore();
+
+    purchase(cx, cy + ch + 8, cw, offer, i);
+  });
+  if (!relics.length) text('没有新的宝物。', relicX + 16, cy + 25, { size: 17, color: C.dim });
+  relics.forEach(({ offer, i }, j) => {
+    const ry = cy + j * 208;
+    drawRelicItem(POWER_BY_ID[offer.id], relicX, ry, relicW, 152, { muted: offer.sold, details: true });
+    purchase(relicX, ry + 160, relicW, offer, i);
+  });
+
+  cutRule(left, y + 564, w - pad * 2, C.gold, 0.24);
+  if (p.notice) {
+    drawArtIcon('check', left + 9, y + 600, 18, C.gold);
+    text(p.notice, left + 28, y + 600, { size: 16, color: C.ink2, maxW: right - left - 224 });
+  }
+  action(right - 172, y + 580, 172, 40, '离开商店', leaveShop, 'ghost', { size: 16 });
+
+  function purchase(bx: number, by: number, bw: number, offer: ShopOffer, i: number) {
+    const block = shopOfferBlocker(offer);
+    const disabled = { sold: '已售出', copies: '已达副本上限', owned: '已拥有', relicLimit: '已达本店限购', gold: '金币不足' };
+    const label = block ? disabled[block] : offer.k === 'relic' ? '购买宝物' : '购买';
+    const lit = !block && hover(bx, by, bw, 40);
+    panel(bx, by, bw, 40, { radius: 4, fill: lit ? C.panelHi : PRESS.groove, stroke: lit ? C.goldDim : C.line });
+    if (!offer.sold) {
+      const ink = block ? C.dim : C.gold;
+      drawArtIcon('coin', bx + 20, by + 20, 16, ink);
+      text(String(offer.price), bx + 36, by + 20, { size: 16, color: ink, weight: 600, family: FONT_NUM });
+    }
+    text(label, bx + bw - 16, by + 20, { size: 15, color: block ? C.dim : C.ink, align: 'right', weight: 600 });
+    if (!block) onClick(bx, by, bw, 40, () => {
+      if (G.panel === p && buyShopOffer(i)) playBattleSound('purchase');
+    }, label);
+  }
+}

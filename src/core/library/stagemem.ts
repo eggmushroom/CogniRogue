@@ -73,6 +73,7 @@ function applyRecord(record: AnswerRecord) {
   const stat = (e.q[record.qid] ??= { ok: 0, bad: 0, attempts: [] });
   stat[field] += 1;
   stat.attempts.push(record.choice);
+  stat.lastRight = record.right;
 }
 
 export function stageMemOf(topic: string): StageMemEntry {
@@ -162,23 +163,24 @@ export function recordAnswer(a: { stageTopic: string; qid: string; right: boolea
 /**
  * 一道题累计**答对**过几次（只数对，不数错）。
  *
- * 退役判据读它，不另存一份计数：同一个数字存两处，迟早出现
- * 「记忆说答对 3 次、题库说还能抽」的矛盾。不存在的题返回 0，
- * 所以这里**不**用 `stageMemOf()` —— 那是写路径，会顺手建一个空条目。
- *
- * 答错不消耗寿命：没学会的题会一直回来，这就是错题重练，不用另做错题本。
+ * 读同一份掌握记录，不额外维护计数。不存在的题返回 0，不创建空条目。
  */
 export function rightCount(topic: string, qid: string): number {
   return STAGE_MEM[topic]?.q[qid]?.ok ?? 0;
 }
 
 /**
- * 一道题累计答错过几次。只给题库面板看「这道题我栽过」用 —— 判据不读它：
- * 寿命只由答对次数决定，答错不扣也不加（没学会的题本来就会回来）。
- * 同样走只读路径，不建空条目。
+ * 一道题累计答错过几次。与答对次数一起用于掌握判定，走只读路径。
  */
 export function wrongCount(topic: string, qid: string): number {
   return STAGE_MEM[topic]?.q[qid]?.bad ?? 0;
+}
+
+/** 最新一次作答的结果；旧记忆没有结果时，用历史上是否答对过兜底。 */
+export function lastAnswerRight(topic: string, qid: string): boolean | undefined {
+  const stat = STAGE_MEM[topic]?.q[qid];
+  if (!stat || stat.ok + stat.bad === 0) return undefined;
+  return stat.lastRight ?? (stat.ok > 0);
 }
 
 /**

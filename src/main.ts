@@ -1,8 +1,9 @@
 import './style.css';
 import { SHIPPED_PACK } from './core/builtin';
-import { EFFS, POWER_BY_ID } from './core/model';
+import { EFFS } from './core/model';
 import { beginFrame, g, initCanvas, toLogic, VH, VW } from './gfx/canvas';
 import { loadArt } from './gfx/assets';
+import { battleBackdrop } from './gfx/stage-backdrop';
 import * as FX from './gfx/fx';
 import { bindBattleAudio, playBattleSound, playCardSound, playGuardGlow } from './gfx/battle-audio';
 import { beginTransition, drawTransition, reduceMotion } from './gfx/motion';
@@ -60,13 +61,13 @@ const victoryProgress = () => victory ? victory.elapsed / DEFEAT_OUT : null;
 
 // 无头运行直接结算；浏览器等连招收牌和最后一击后播放退场。
 setSettleHandler(() => {
+  if (modalOpen()) return;
   if (!battleWon() || !G.enemy) {
     if (G.screen === 'battle' && G.pending === 'dead') playBattleSound('defeat');
     settlePending();
     return;
   }
   if (victory?.foe === G.enemy) return;
-  G.panel = { k: 'none' };
   victory = { foe: G.enemy, elapsed: 0 };
   setInputLock(true);
 });
@@ -122,11 +123,6 @@ onFx((e) => {
       });
       break;
     }
-    case 'fizzle': {
-      // 答错只盖章、播失误声，不演人物出手。
-      playBattleSound('fizzle');
-      break;
-    }
     case 'hurt':
       // 事件扣血：这时候没有敌人，只做自身受伤的反馈。
       if (!e.fromCard && G.screen === 'battle' && e.n > 0) playBattleSound('hurt', e.n);
@@ -163,7 +159,7 @@ onFx((e) => {
       break;
     }
     case 'heal': {
-      if (!e.fromCard && G.screen === 'battle' && e.n > 0) playBattleSound('heal');
+      if (!e.fromCard && (G.screen === 'battle' || G.panel.k === 'rest') && e.n > 0) playBattleSound('heal');
       const at = heroTarget();
       if (!modalOpen()) FX.heal(at.x, at.y - 40, e.n);
       break;
@@ -173,10 +169,8 @@ onFx((e) => {
       if (!modalOpen()) FX.heal(ENEMY.x, ENEMY.y + 180, e.n);
       break;
     case 'power': {
-      // 捡到增益：画面上方飘一行字，否则玩家只能靠数值倒推。
-      const pw = POWER_BY_ID[e.id];
-      // 落在画面中央上方：敌人头顶是意图气泡。
-      if (pw) FX.floatText(760, 150, `${pw.name} 生效`, pw.color, 30, { vy: -42 });
+      // 掉落面板已展示名称与效果，不再用飘字重复提示。
+      playBattleSound('relic');
       break;
     }
     case 'note':
@@ -271,11 +265,11 @@ function frame(now: number) {
   setInputLock(combatHold || exitLocked || !navigationReady);
   setWheelShield(sidePanelOpen() || exitLocked || !navigationReady);
   if (exitLocked || !navigationReady) { clearWheel(); consumeDragY(); }
-  beginFrame();
+  const battle = G.screen === 'battle';
+  beginFrame(battle ? battleBackdrop(G.stage) : undefined);
 
   const sh = FX.shakeOffset();
   const layer = worldLayer(G.panel.k);
-  const battle = G.screen === 'battle';
   // 背景固定在画幅内；答题保留战场，其余浮层只留背景，不靠重遮罩挡字。
   if (battle) {
     // 底部扇形牌组可以探出场景，不应画进等比留黑的区域。
@@ -284,7 +278,7 @@ function frame(now: number) {
     g.rect(0, 0, VW, VH);
     g.clip();
   }
-  drawSceneBackdrop(G.screen, t, G.stage);
+  drawSceneBackdrop(G.screen, t);
   g.save();
   g.translate(sh.x, sh.y);
   if (layer === 'full') {

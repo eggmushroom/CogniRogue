@@ -11,25 +11,25 @@ import { reduceMotion, type QuestionMotion } from '../gfx/motion';
 import { BAL, MODES, POWER_BY_ID } from '../core/model';
 import { clamp, G, shuffle } from '../core/infra';
 import { curFloor } from '../core/map';
+import { bankTopicTitle, isRetired, sourceBank } from '../core/library';
 import {
-  activeBankId, allQuestions, isRetired, listBanks, requestRunPool,
-  serviceOnline, sourceBank,
-  bankTopicTitle,
-} from '../core/library';
-import {
-  BASICS, STARTER_PAIR, defOf, isUpgraded, upgradedId,
+  BASICS, basicDeck, defOf, isUpgraded, upgradedId,
   rulesStatic, UP_MARK,
 } from '../core/cards';
 import { answer } from '../core/combat';
 import { basicsSummary, planStrike } from '../core/combat/strike';
 import {
-  ackCardGet, ackPower, canPayHp, cancelPreview, chooseEventOption, forgetCard,
+  ackCardGet, ackPower, cancelPreview, cardPickSlots, chooseEventOption,
+  copyPickedCard, eventOptionBlocker, forgetCard,
   openCardPick, previewUpgrade,
-  restHeal, restWanted, startRun, skipReward, takeCard, upgradeCard,
+  restHeal, restWanted, startReview, startStudy, skipReward, takeCard, upgradeCard,
 } from '../core/journey';
-import type { ModeId, PowerDef, Question, QView } from '../core/model';
+import type { CardPickMode, Panel, Question, QView } from '../core/model';
 import { drawPackPanel, drawPlanPanel, drawSettingsPanel } from './overlay/library';
 import { box, heading, overflowAffordance, resetScroll, scrollArea } from './overlay/common';
+import { drawShop } from './overlay/shop';
+import { drawEndTest, drawTestDeck, TEST_CATALOG_SCROLL } from './overlay/test';
+import { drawRelicList, RELIC_SCOPE } from './overlay/relics';
 import { drawReport } from './report';
 import { drawGrowth } from './growth';
 import { questionCard, type QuizFlipCard } from './battle';
@@ -39,9 +39,13 @@ export function drawOverlay(t: number, entry: QuestionMotion | null = null, age 
   quizFrameInfo = quizIdleFrame;
   switch (p.k) {
     case 'question': return drawQuestion(p.idx, p.q, p.view, entry);
-    case 'boon': return drawBoon();
+    case 'boon': return drawBoon(p.msg);
     case 'topic': return drawTopics(p);
+    case 'test-deck': return drawTestDeck(p);
+    case 'test-end': return drawEndTest(p);
     case 'reward': return drawReward(age);
+    case 'shop': return drawShop(p);
+    case 'relics': return drawRelicList(p.from?.powers ?? G.powers);
     case 'powerdrop': return drawPowerDrop(age);
     case 'cardget': return drawCardGet();
     case 'rest': return drawRest(t);
@@ -84,13 +88,18 @@ const QUIZ_FOOTER = 44;
 const QUIZ_PAD = 32;
 const QUIZ_MARGIN = 64;
 
-let quizOptions: readonly string[] | undefined;
+let lastQuiz: { question: string; options: readonly string[]; layout: ReturnType<typeof layoutQuiz> } | undefined;
 
 function quizPanel(question: string, options: readonly string[]) {
-  if (quizOptions !== options) {
-    quizOptions = options;
-    resetScroll('quiz-body');
-  }
+  if (lastQuiz?.options !== options) resetScroll('quiz-body');
+  else if (lastQuiz.question === question) return lastQuiz.layout;
+  // 题面是出题快照。悬停、滚动、翻面时重用布局，不在每帧重新处理长题干与代码。
+  const layout = layoutQuiz(question, options);
+  lastQuiz = { question, options, layout };
+  return layout;
+}
+
+function layoutQuiz(question: string, options: readonly string[]) {
   const width = QW - QUIZ_PAD * 2;
   const stem = layoutMarkdown(question, width, 26, 700);
   const choices = options.map((option) => {
@@ -224,13 +233,15 @@ function drawReward(age: number) {
   revealRule(x + 44, y + 122, w - 88, C.gold, age);
 
   heading('战斗结束', x + 44, y + 66,
-    isElite ? '精英倒下了。挑一张卡，之后还会掉一个增益。'
+    isElite ? '精英倒下了。选牌之后领取宝物。'
       : p.ledger ? '账本翻开了：这一屏多一个选项，选中的牌直接精炼。'
         : '挑一张放进牌组。');
-  if (G.lastBattleXp > 0) {
-    text('本场经验 +' + G.lastBattleXp + ' XP', x + w - 44, y + 68,
-      { size: 17, color: C.gold, weight: 700, align: 'right' });
-  }
+  const earnings = [
+    p.gold ? `金币 +${p.gold}` : '',
+    G.lastBattleXp > 0 ? `经验 +${G.lastBattleXp} XP` : '',
+  ].filter(Boolean).join(' · ');
+  if (earnings) text(earnings, x + w - 44, y + 68,
+    { size: 17, color: C.gold, weight: 700, align: 'right' });
 
   // 张数是活的；四张时按可用宽度等比缩放，保留面板左右两侧的留白。
   const n = p.cards.length;
@@ -262,7 +273,8 @@ function drawReward(age: number) {
     });
     g.restore();
     onClick(px, cy, cw, ch, () => {
-      if (takeCard(i)) playBattleSound('select');
+      // 精英奖励会接着亮出宝物，优先让掉落提示响一次。
+      if (takeCard(i) && G.panel.k !== 'powerdrop') playBattleSound('select');
     }, 'rewardcard');
   });
 
@@ -270,18 +282,7 @@ function drawReward(age: number) {
   text('牌组会变厚。', x + w / 2 + 40, y + h - 46, { size: 13, color: C.faint });
 }
 
-/* ── 增益掉落 ─────────────────────────────────────────────── */
-
-/** 增益多久兑现一次，用玩家读得懂的话；作用域内部名不对玩家露出。 */
-function scopeLine(scope: PowerDef['scope']): string {
-  switch (scope) {
-    case 'always': return '整局常驻，每次结算都算。';
-    case 'fight': return '整局常驻，但每场战斗只兑现一次。';
-    case 'stage': return '整局常驻，但每一幕只兑现一次。';
-    case 'run': return '整局常驻，整局只兑现一次，用完就没了。';
-    default: return '拾取即结算，之后不再触发。';
-  }
-}
+/* ── 宝物掉落 ─────────────────────────────────────────────── */
 
 function revealRule(x: number, y: number, w: number, color: string, age: number) {
   const k = reduceMotion() ? 1 : easeOut(clamp(age / 0.36, 0, 1));
@@ -302,7 +303,11 @@ function drawPowerDrop(age: number) {
   const effect = wrapText(pw.card, width);
   g.font = font(14);
   const details = pw.desc ? wrapText(pw.desc, width) : [];
-  if (G.lastBattleXp > 0) details.push('本场战斗经验 +' + G.lastBattleXp + ' XP');
+  const earnings = [
+    p.gold ? `金币 +${p.gold}` : '',
+    G.lastBattleXp > 0 ? `经验 +${G.lastBattleXp} XP` : '',
+  ].filter(Boolean).join(' · ');
+  if (earnings) details.push(earnings);
   const rowTop = 99;
   const effectTop = 42;
   const detailTop = effectTop + effect.length * 24 + 4;
@@ -311,7 +316,7 @@ function drawPowerDrop(age: number) {
   const x = (VW - w) / 2;
   const y = (VH - h) / 2;
   box(x, y, w, h, pw.color, null);
-  heading('获得增益', x + pad, y + 42, scopeLine(pw.scope));
+  heading('获得宝物', x + pad, y + 42, RELIC_SCOPE[pw.scope]);
   revealRule(x + pad, y + rowTop - 10, w - pad * 2, pw.color, age);
 
   const tx = x + pad + size + gap;
@@ -320,7 +325,7 @@ function drawPowerDrop(age: number) {
   text(pw.name, tx, ty + 12, { size: 24, weight: 700, family: FONT_TITLE, color: pw.color });
   effect.forEach((ln, i) => text(ln, tx, ty + effectTop + i * 24, { size: 17 }));
   details.forEach((ln, i) => text(ln, tx, ty + detailTop + i * 21, {
-    size: 14, color: G.lastBattleXp > 0 && i === details.length - 1 ? C.gold : C.dim,
+    size: 14, color: earnings && i === details.length - 1 ? C.gold : C.dim,
   }));
   action(x + w / 2 - 92, y + h - 62, 184, 44, '知道了', () => ackPower());
 }
@@ -331,7 +336,7 @@ function drawPowerDrop(age: number) {
  * 把刚进牌组的那几张牌摆出来。
  *
  * 事件给的是随机卡，选项上只能写「获得一张随机知识卡」—— 卡名要到选完才知道；
- * 增益「藏书」更是一次塞三张。只报名字，玩家仍然不知道那张牌打出来是几点。
+ * 宝物「藏书票」也会给牌。只报名字，玩家仍然不知道那张牌打出来是几点。
  * 这一屏让他看见牌面本身。
  *
  * 没有"要不要"：卡在发的时候就进牌组了，按哪里都是同一个结果。
@@ -352,7 +357,7 @@ function drawCardGet() {
   const y = (VH - h) / 2;
   box(x, y, w, h, C.gold, null);
 
-  heading(n === 1 ? '拿到一张卡' : `拿到 ${n} 张卡`, x + 44, y + 66);
+  heading(p.title ?? (n === 1 ? '拿到一张卡' : `拿到 ${n} 张卡`), x + 44, y + 66);
 
   const x0 = x + (w - rowW) / 2;
   p.ids.forEach((id, i) => {
@@ -370,7 +375,7 @@ function drawCardGet() {
     text(ln, x + 60, y + top + chh + 34 + i * 24, { size: 14, color: C.ink2 });
   });
 
-  action(x + w / 2 - 110, y + h - 84, 220, 50, '知道了', () => ackCardGet(), 'primary');
+  action(x + w / 2 - 110, y + h - 84, 220, 50, p.returnShop ? '返回商店' : '知道了', ackCardGet, 'primary');
 }
 
 /* ── 复习点 ───────────────────────────────────────────────── */
@@ -382,12 +387,12 @@ function drawRest(t: number) {
   const y = (VH - h) / 2;
   box(x, y, w, h, C.cyan, null);
 
-  heading('复习', x + 44, y + 66, '这一层没有敌人。休息，或者动一动牌组。');
+  heading('复习', x + 44, y + 66, `第 ${curFloor()} 层 · 休息，或者动一动牌组。`);
 
   const opts: Array<{ t: string; s: string; fn: () => void; col: string }> = [
     // 回复量走 restWanted()：它和 restHeal() 是同一个算法，修书胶、地图册都算进去了。
     // 近似满血时会被当前生命截断，但那是结算时的事，这里报的是「这一下给多少」。
-    { t: '休息', s: `回复 ${restWanted()} 点生命`, col: C.green, fn: restHeal },
+    { t: '休息', s: `最多回复 ${restWanted()} 点生命`, col: C.green, fn: restHeal },
     // 下面两条说明都压在两行内：wrapText 按 240px 折，长句会把最后一个
     // 括号挤成孤零零一行（以前「遗忘」末尾只剩「删）」两个字）。
     // 精炼的方向由每张牌自己的 `up` 决定，界面不承诺具体加多少。
@@ -428,7 +433,7 @@ function drawRest(t: number) {
 /* ── 选一张牌 ─────────────────────────────────────────────── */
 
 /**
- * 精炼 / 遗忘面板。
+ * 精炼 / 遗忘 / 复制面板。
  *
  * 精炼分两态：先在**未精炼的牌**里挑一张（列表里画的都是原样），
  * 点中之后切到预览态 —— 这时才画「精炼后会变成什么样」，再由玩家确认或返回。
@@ -437,7 +442,7 @@ function drawRest(t: number) {
  * 遗忘只有一态：点哪张删哪张，本来就没有"之后"。
  * 取消不付 `G.pendingCost`，选了才付。
  */
-function drawCardPick(mode: 'up' | 'rm') {
+function drawCardPick(mode: CardPickMode) {
   const p = G.panel;
   const pick = p.k === 'cardpick' ? p.pick : undefined;
   if (mode === 'up' && pick !== undefined) { drawUpPreview(pick); return; }
@@ -445,13 +450,15 @@ function drawCardPick(mode: 'up' | 'rm') {
   const h = 740;
   const x = (VW - w) / 2;
   const y = 90;
+  const copy = mode === 'copy';
   box(x, y, w, h, mode === 'up' ? C.gold : C.purple);
 
   const pending = G.pendingCost;
-  heading(mode === 'up' ? '精炼哪一张' : '遗忘哪一张', x + 44, y + 66,
+  heading(mode === 'up' ? '精炼哪一张' : copy ? '复制哪一张' : '遗忘哪一张', x + 44, y + 66,
     mode === 'up'
       ? '挑一张，下一页会显示它精炼后的样子。基础牌也能精炼。'
-      : '移除后这张卡本局不会再出现。牌组会更薄，也更好抽；基础牌也能丢。');
+      : copy ? '点选即复制，副本保留精炼状态。'
+        : '移除后这张卡本局不会再出现。牌组会更薄，也更好抽；基础牌也能丢。');
   if (pending > 0) {
     // heading 的副标题基线在 y+100，代价提示要和它同一行、靠右对齐。
     // 早先放在 (x+44, y+106)，两行只差 6px，带代价的事件里会直接叠成一团。
@@ -461,12 +468,11 @@ function drawCardPick(mode: 'up' | 'rm') {
   }
 
   // 每一份副本单独一格；精炼按张，`i`（牌组下标）才是身份。
-  const items = G.deck
-    .map((id, i) => ({ id, i, d: defOf(id) }))
-    .filter((o) => mode === 'rm' || !isUpgraded(o.id))
+  const items = cardPickSlots(mode)
+    .map(i => ({ id: G.deck[i], i, d: defOf(G.deck[i]) }))
     .sort((a, b) => a.d.name.localeCompare(b.d.name) || a.i - b.i);
 
-  // 尺寸按"开局 10 张刚好两排、不用滚"反推。
+  // 初始牌组能放进两排，不用滚动。
   const cols = 5;
   const cw = 196;
   const ch = 248;
@@ -487,14 +493,14 @@ function drawCardPick(mode: 'up' | 'rm') {
     const hv = hover(px, py, cw, ch);
     // 列表里一律画原样：这里是"还没精炼的牌"，画强化后的样子会先把答案说掉。
     drawCard(px, py, cw, ch, o.d, planStrike(o.id, { noBoost: true }), {
-      highlighted: hv,
+      highlighted: hv, up: copy && isUpgraded(o.id),
     });
     // 热区只登记当前露在列表里的那一段；按整卡登记会点到被裁掉的牌。
     const top = Math.max(py, area.y0);
     const bot = Math.min(py + ch, area.y0 + area.h);
     if (bot > top) {
       onClick(px, top, cw, bot - top, () => {
-        const picked = mode === 'up' ? previewUpgrade(o.i) : forgetCard(o.i);
+        const picked = mode === 'up' ? previewUpgrade(o.i) : copy ? copyPickedCard(o.i) : forgetCard(o.i);
         if (picked) playBattleSound('select');
       }, 'pick', o.i);
     }
@@ -503,7 +509,7 @@ function drawCardPick(mode: 'up' | 'rm') {
   overflowAffordance(area, x + 30, w - 60);
 
   if (!items.length) {
-    text(mode === 'up' ? '所有能精炼的牌都精炼过了。' : '没有可以移除的牌。',
+    text(mode === 'up' ? '所有能精炼的牌都精炼过了。' : copy ? '没有可以复制的牌。' : '没有可以移除的牌。',
       x + w / 2, y + h / 2, { size: 17, align: 'center', color: C.faint });
   } else if (area.max > 0) {
     text('滚轮查看更多', x + w / 2, y + h - 26, { size: 12, align: 'center', color: C.faint });
@@ -580,10 +586,9 @@ function drawEvent() {
   const oy = textY + bodyH + 26;
   p.ev.opts.forEach((o, i) => {
     const by = oy + i * 88;
-    // 付不起的选项压暗且不注册热区：`chooseEventOption()` 里也会拦，
-    // 但那一下不解释原因，玩家会以为点了没反应。这里把原因写在副标题。
-    const affordable = canPayHp(o.payHp ?? 0);
-    const hv = affordable && hover(x + 44, by, w - 88, 74);
+    // 规则入口与界面共用限制；不可选时在副标题解释原因。
+    const blocked = eventOptionBlocker(o);
+    const hv = !blocked && hover(x + 44, by, w - 88, 74);
     roundRect(x + 44, by, w - 88, 74, 10);
     g.fillStyle = hv ? withAlpha(C.purple, 0.16) : 'rgba(255,255,255,.03)';
     g.fill();
@@ -591,11 +596,10 @@ function drawEvent() {
     g.lineWidth = hv ? 1.8 : 1.2;
     g.stroke();
     text(o.t, x + 70, by + 26, {
-      size: 19, weight: 600, color: affordable ? (hv ? C.ink : C.ink2) : C.faint,
+      size: 19, weight: 600, color: blocked ? C.faint : hv ? C.ink : C.ink2,
     });
-    text(affordable ? o.sub() : `付不起：还差 ${(o.payHp ?? 0) - (G.hp - 1)} 点生命`,
-      x + 70, by + 52, { size: 13, color: affordable ? C.dim : C.red });
-    if (affordable) onClick(x + 44, by, w - 88, 74, () => chooseEventOption(i), 'eventopt');
+    text(blocked ?? o.sub(), x + 70, by + 52, { size: 13, color: blocked ? C.red : C.dim });
+    if (!blocked) onClick(x + 44, by, w - 88, 74, () => chooseEventOption(i), 'eventopt');
   });
 }
 
@@ -646,21 +650,21 @@ function drawGallery(title: string, list: string[]) {
 /* ── 开局前：选模式 ───────────────────────────────────────── */
 
 /**
- * 开局三选一；模式只决定初始增益数量，不改价码和卡面。
+ * 开局三选一；学习直接进入章节，复习和测试先选范围。
  *
  * 三张卡读的是 MODES 自带的身色与徽记：模式是"身份"，不是"难度条"。
  * 之前刻意把三张都压成同色金边，结果它们既不像卡、也不像徽记，只像
- * 三个并排的网页按钮 —— 和战后选卡、增益掉落那一套语言断开。
+ * 三个并排的网页按钮 —— 和战后选卡、宝物掉落那一套语言断开。
  * 视觉细节全部交给 choiceCard()，这里只负责布局与命中。
  */
-function drawBoon() {
+function drawBoon(msg?: string) {
   const w = 1060;
   const h = 490;
   const x = (VW - w) / 2;
   const y = (VH - h) / 2;
   box(x, y, w, h, C.gold);
   heading('这次从哪个模式开始', x + 44, y + 62,
-    '差别只在开局带哪几个增益。');
+    '学习按题库顺序推进；复习和测试可以选主题。');
 
   const pad = 44;
   const gap = 26;
@@ -676,18 +680,22 @@ function drawBoon() {
       title: m.name,
       desc: m.desc,
       hovered: hover(cx, cy, cw, ch),
-      factLabel: `初始增益 · ${m.powers.length}`,
+      factLabel: `初始宝物 · ${m.powers.length}`,
       fact: m.powers.length
         ? m.powers.map((id) => POWER_BY_ID[id]?.name ?? id).join(' · ')
-        : '无 · 全靠路上捡',
+        : '无 · 固定牌组连续战斗',
       factMuted: !m.powers.length,
       descLines: 2,
       cta: ['点击选择', '从这里开始 →'],
     });
     // 这个 label 是冒烟测试点开局的入口：坐标可以改，名字不能改。
-    // 点击后进选主题，开局在那边发生。
-    onClick(cx, cy, cw, ch, () => { G.panel = { k: 'topic', mode: m.id, picks: [] }; }, `mode:${m.id}`);
+    onClick(cx, cy, cw, ch, () => {
+      if (m.id === 'study') {
+        if (!startStudy()) G.panel = { k: 'boon', msg: '当前题库没有可学习的题目，请切换或导入题库。' };
+      } else G.panel = { k: 'topic', mode: m.id, picks: [] };
+    }, `mode:${m.id}`);
   });
+  if (msg) text(msg, x + pad, y + h - 40, { size: 15, color: C.gold });
 
   text('选定后整局不变。',
     x + 44, y + h - 26, { size: 12, color: C.faint });
@@ -696,46 +704,24 @@ function drawBoon() {
 /* ── 开局前：选主题 ───────────────────────────────────────── */
 
 /**
- * 一局 2–5 个主题。勾选顺序就是出题顺序：先勾的主题先走完，才轮到下一个。
+ * 复习和测试可以只选一个主题。测试按勾选顺序，复习按错题优先。
  *
- * 每张牌子报两个数：「题」是这个主题一共有多少道，「可抽」是还没答对满
- * `BAL.retireAt` 次的。抽题逻辑对玩家是隐藏的，但"还剩多少"必须让他看见 ——
- * 题变少而不说明，玩家只会以为题库丢了。
+ * 测试全量覆盖；复习显示未掌握题量。
  */
-async function beginSelectedRun(p: { mode: ModeId | null; picks: string[]; msg?: string; loading?: boolean }) {
-  if (p.loading || p.picks.length < BAL.topicsMin) return;
-  p.loading = true;
-  p.msg = '';
-  const bankId = activeBankId();
-  const selectedBank = listBanks().find((bank) => bank.id === bankId);
-  if (selectedBank && !selectedBank.remote && !serviceOnline()) {
-    startRun(p.mode, [], p.picks);
+function beginSelectedRun(p: Extract<Panel, { k: 'topic' }>) {
+  if (!p.picks.length) return;
+  if (p.mode === 'review') {
+    if (!startReview(p.picks)) p.msg = '所选主题没有可复习的题。';
     return;
   }
-  const topics = [...p.picks];
-  const retired = allQuestions()
-    .filter(isRetired)
-    .map((q) => q.qid);
-  const result = await requestRunPool({
-    bankId, topics, retired, quota: BAL.runTopicQuota,
-  });
-  // 用户等待期间可能按 Esc 离开；迟到的响应不能启动新局并清掉原存档。
-  if (G.panel !== p) return;
-  if (result.ok && result.questions?.length) {
-    startRun(p.mode, [], topics, result.questions, bankId);
-    return;
-  }
-  if (selectedBank && !selectedBank.remote) {
-    startRun(p.mode, [], topics);
-    return;
-  }
-  p.loading = false;
-  p.msg = result.error || '没有取到本局题目，请重试。';
+  resetScroll(TEST_CATALOG_SCROLL);
+  G.panel = { k: 'test-deck', picks: p.picks.slice(), deck: basicDeck() };
 }
 
-function drawTopics(p: { mode: ModeId | null; picks: string[]; msg?: string; loading?: boolean }) {
+function drawTopics(p: Extract<Panel, { k: 'topic' }>) {
   const src = sourceBank();
-  const names = Object.keys(src.byTopic);
+  const names = Object.keys(src.byTopic).filter(name => src.byTopic[name].length > 0);
+  const testing = p.mode === 'test';
   const pad = 44;
   const gap = 16;
   const cardH = 96;
@@ -756,8 +742,9 @@ function drawTopics(p: { mode: ModeId | null; picks: string[]; msg?: string; loa
   const cw = (gridW - gap * (cols - 1)) / cols;
 
   box(x, y, w, h, C.gold);
-  heading('这一局练哪几个主题', x + pad, y + 66,
-    `选 ${BAL.topicsMin}–${BAL.topicsMax} 个。勾选顺序就是出题顺序，开局后整局不变。`);
+  heading(p.mode === 'review' ? '选择复习主题' : '选择测试主题', x + pad, y + 66,
+    p.mode === 'review' ? `选 1–${BAL.topicsMax} 个主题，优先复习未掌握的错题。`
+      : `选 1–${BAL.topicsMax} 个主题，勾选顺序就是出题顺序。`);
 
   const view = scrollArea(x + pad, y + 144, gridW, gridH, contentH, 'topic');
   names.forEach((name, i) => {
@@ -766,7 +753,7 @@ function drawTopics(p: { mode: ModeId | null; picks: string[]; msg?: string; loa
     // 滚出去的牌子必须一起失去热区，否则它会盖住下面那张的点击
     const shown = cy >= view.y0 - 1 && cy + cardH <= view.y0 + view.h + 1;
     const pool = src.byTopic[name] ?? [];
-    const left = pool.filter((q) => !isRetired(q)).length;
+    const left = testing ? pool.length : pool.filter((q) => !isRetired(q)).length;
     const at = p.picks.indexOf(name);
     const on = at >= 0;
     const hv = shown && hover(cx, cy, cw, cardH);
@@ -795,7 +782,7 @@ function drawTopics(p: { mode: ModeId | null; picks: string[]; msg?: string; loa
       text(ln, cx + 26, cy + 34 + k * 19,
         { size: 17, weight: 700, color: on ? C.ink : C.ink2, maxW: nameW });
     });
-    text(`${pool.length} 道 · 可抽 ${left}`, cx + 26, cy + cardH - 26,
+    text(testing ? `${pool.length} 道题` : `${pool.length} 道 · 未掌握 ${left}`, cx + 26, cy + cardH - 26,
       { size: 12, color: left ? C.dim : withAlpha(C.red, 0.85) });
 
     // 右下角写的是**出题顺序**，不是序号：这张牌是第几个被勾上的
@@ -804,7 +791,7 @@ function drawTopics(p: { mode: ModeId | null; picks: string[]; msg?: string; loa
         { size: 22, weight: 700, color: tint, align: 'right', family: FONT_TITLE });
     }
 
-    if (shown && !p.loading) {
+    if (shown) {
       onClick(cx, cy, cw, cardH, () => {
         const idx = p.picks.indexOf(name);
         if (idx >= 0) p.picks.splice(idx, 1);
@@ -818,7 +805,7 @@ function drawTopics(p: { mode: ModeId | null; picks: string[]; msg?: string; loa
   const fy = y + h - 64;
   const bw = 190;
 
-  if (!p.loading) {
+  if (names.length) {
     action(x + w - pad - bw * 2 - 14, fy, bw, 50, '随机挑几个', () => {
       const want = BAL.topicsMin
         + Math.floor(Math.random() * (BAL.topicsMax - BAL.topicsMin + 1));
@@ -826,16 +813,17 @@ function drawTopics(p: { mode: ModeId | null; picks: string[]; msg?: string; loa
     }, 'ghost', { size: 15 });
   }
 
-  if (p.picks.length >= BAL.topicsMin) {
-    action(x + w - pad - bw, fy, bw, 50, p.loading ? '准备题目…' : '开始这一局', () => { void beginSelectedRun(p); },
-      p.loading ? 'ghost' : 'primary', { size: 17, sub: `${p.picks.length} 个主题` });
+  if (p.picks.length) {
+    action(x + w - pad - bw, fy, bw, 50, testing ? '下一步：组牌' : '开始这一局', () => beginSelectedRun(p),
+      'primary', { size: 17, sub: `${p.picks.length} 个主题` });
   } else {
-    text(`至少选 ${BAL.topicsMin} 个主题`, x + w - pad, fy + 30,
+    text('至少选 1 个主题', x + w - pad, fy + 30,
       { size: 15, color: withAlpha(C.red, 0.9), align: 'right' });
   }
 
   text(`已选 ${p.picks.length} / ${BAL.topicsMax}`, x + pad, fy + 18, { size: 14, color: C.ink2 });
-  text(`同一道题答对 ${BAL.retireAt} 次之后不再抽到，但仍能在题库里看到。`,
+  text(testing ? '所选主题全部入池，只有每道题的首次作答计入成绩。'
+    : `答过至少 ${BAL.retireAt} 次且答对多于答错，视为已掌握。复习优先练未掌握的题。`,
     x + pad, fy + 42, { size: 12, color: C.faint });
   if (p.msg) text(p.msg, x + pad, fy - 12, { size: 13, color: C.red });
 }
@@ -850,34 +838,35 @@ function drawHelp() {
 
   const blocks: Array<[string, string[]]> = [
     ['先排牌，再答题', [
-      `开局 ${BASICS.length} 张基础牌（${basicsSummary()}），再加${STARTER_PAIR.map((id) => defOf(id).name).join('和')}。每张牌对应一道题。`,
+      `默认牌组有 ${BASICS.length} 张基础牌（${basicsSummary()}）。每张牌对应一道题。`,
       '按想要的顺序点选手牌；再点一次取消，重新选会排到末尾。提交后锁定顺序。',
       '整组答完才逐张盖章。悬停队列金色标记，可看这一组全答对时的牌效。',
       '攻击、格挡的蓄势各自叠加，留给下一张有对应效果的牌；答错不消耗，换场清空。',
-      '先用合页叠挡，再让铸甲为刃打出等量伤害，格挡不会减少。新抽到的牌从下一批开始选。',
+      '新抽到的牌从下一批开始选。',
     ]],
     ['体力只在答错时扣除', [
-      `每回合恢复 ${BAL.staminaPerTurn} 点体力，抽 ${rulesStatic().draw} 张牌（增益可增加抽牌）。`,
-      '答错：当前牌失效，扣 1 点体力。体力见底时，跳过未回答的牌并结束回合。',
-      '答对不消耗体力；可以多次提交，直到自己结束回合或没有牌可出。',
+      `每回合恢复 ${BAL.staminaPerTurn} 点体力，抽 ${rulesStatic().draw} 张牌（宝物可增加抽牌）。`,
+      '答错：当前牌失效，扣 1 点体力。体力耗尽后，跳过未回答的牌，不能再出牌。',
+      '答对不消耗体力。即使没牌或没体力，也要手动结束回合。',
       '1–4 选答案；空格 / 回车提交连招；未选牌时结束回合。',
     ]],
     ['题目跟章走，牌不绑定题目', [
-      `开局选 2–5 个主题，顺序即出题顺序。每个主题最多带 ${BAL.runTopicQuota} 道。`,
+      '学习按章节顺序开始，不用选题；复习和测试可自行选主题。',
       '新题用完会复用旧题，不会堵住连招；体力耗尽后没问的牌不计入答题记录。',
     ]],
-    ['战后奖励与增益', [
-      '基础牌可精炼或遗忘。知识卡主要来自战后选牌。',
-      '学习开局有课表与镇纸，复习只有课表，测试没有初始增益。',
-      '精英和幕 Boss 掉落的增益拾取即生效，不进牌组。双面镜等抽牌增益可以延续连招。',
+    ['战后奖励与宝物', [
+      '基础牌可精炼或遗忘。知识卡从战后奖励、商店、事件和部分宝物中随机获得。',
+      '学习开局有课表与镇纸，复习只有课表，测试没有初始宝物。',
+      '宝物不进牌组，同种只能持有一件。精英与过幕首领会掉落，商店也会出售。',
+      `商店最多陈列 ${BAL.economy.relicStock} 件未拥有的宝物，每件 ${BAL.economy.relicPrice} 金币，每家限购一件。`,
+      `开局有 ${BAL.economy.start} 金币；普通战、精英和过幕各给 ${BAL.economy.fight} / ${BAL.economy.elite} / ${BAL.economy.boss} 金币。余额跨幕保留。`,
     ]],
-    ['一百层，五幕', [
-      `整座塔 100 层，每 20 层是一幕，幕末一只 Boss。打赢会换一张新地图、血回满、生命上限 +${rulesStatic().stageMaxHp}。`,
-      '一幕一套物种：目录厅教你出牌、虫蛀区搅你的牌堆、报刊区靠反伤、修复室叠甲、禁书区挑你错得最多的主题。',
-      '层号越高，怪越厚、打得越疼。',
-      '地图一屏显示 8 层；滚轮或按住拖动可以看到整张 20 层，先看清上面是不是精英。',
-      '节点类型全部可见：战斗、精英、复习、事件、Boss。',
-      `复习点三选一：回复 ${Math.max(1, rulesStatic().restHp)} 点生命、精炼一张卡、或永久移除一张。`,
+    ['地图与无尽测试', [
+      '学习和复习走地图；测试可用已解锁的牌自组牌组，直接开战。',
+      '测试打赢后直接换敌并重抽手牌，生命不自动恢复，也没有战后掉落。',
+      '测试中可主动结束，阵亡自动结算；只有每道题的首次作答计入成绩。',
+      '节点类型全部可见：战斗、精英、复习、事件、商店、Boss。',
+      '复习点三选一：休息（楼层越高，回复越多）、精炼一张卡，或永久移除一张。',
       '精炼按张算：牌组里每份副本各占一格，只强化挑中的那一张，同名的另一张不动；精炼过的那张带一个 + 号。',
       '牌组会变厚。',
     ]],

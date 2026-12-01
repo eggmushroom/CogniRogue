@@ -77,7 +77,7 @@ export interface Settlement {
   /** 判定面板的说明文字：由各处直接追加，不再在收尾时拼第二份。 */
   notes: string[];
   foeAlive: boolean;
-  /** 答错且没有实际伤害时演「焰灭」。 */
+  /** 答错的补救资源不另播卡牌主音。 */
   wrong: boolean;
 }
 
@@ -302,8 +302,6 @@ export function settle(s: Settlement, opts: SettleOpts = {}) {
       };
       if (i === 0) land(); else after(i * SEG_MS, land);
     });
-  } else if (s.wrong) {
-    emit({ t: 'fizzle', eff: s.eff });
   }
 
   const tail = Math.max(last * SEG_MS, 0) + (s.wrong ? 220 : 60);

@@ -13,10 +13,11 @@ let scale = 1;
 let ox = 0;
 let oy = 0;
 let dpr = 1;
+let frameBackdrop: HTMLCanvasElement | undefined;
 
 export function initCanvas(canvas: HTMLCanvasElement) {
   el = canvas;
-  const c = canvas.getContext('2d', { alpha: false });
+  const c = canvas.getContext('2d');
   if (!c) throw new Error('浏览器不支持 canvas 2d');
   g = c;
   resize();
@@ -34,22 +35,43 @@ export function resize() {
   scale = Math.min(w / VW, h / VH);
   ox = (w - VW * scale) / 2;
   oy = (h - VH * scale) / 2;
+  positionBackdrop();
 }
 
-export function beginFrame() {
-  const w = window.innerWidth;
-  const h = window.innerHeight;
-  g.setTransform(dpr, 0, 0, dpr, 0, 0);
-  g.fillStyle = '#04050a';
-  g.fillRect(0, 0, w, h);
-  g.translate(ox, oy);
-  g.scale(scale, scale);
+function positionBackdrop() {
+  if (!frameBackdrop) return;
+  Object.assign(frameBackdrop.style, {
+    left: ox + 'px', top: oy + 'px', width: VW * scale + 'px', height: VH * scale + 'px',
+  });
+}
+
+/** 静态版画由浏览器合成，不随战场动效反复写进高 DPI 的前景画布。 */
+export function beginFrame(backdrop?: HTMLCanvasElement) {
+  if (backdrop !== frameBackdrop) {
+    frameBackdrop?.remove();
+    frameBackdrop = backdrop;
+    if (backdrop) {
+      backdrop.className = 'game-backdrop';
+      backdrop.setAttribute('aria-hidden', 'true');
+      positionBackdrop();
+      el.after(backdrop);
+    }
+  }
+  g.resetTransform();
+  if (backdrop) g.clearRect(0, 0, el.width, el.height);
+  else {
+    g.fillStyle = '#04050a';
+    g.fillRect(0, 0, el.width, el.height);
+  }
+  g.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * ox, dpr * oy);
   g.textBaseline = 'middle';
 }
 
 /** 只保留逻辑画幅，过渡缓存不会随屏幕分辨率或 DPR 增长。 */
 export function captureFrame(target: CanvasRenderingContext2D) {
   target.clearRect(0, 0, VW, VH);
+  // beginTransition 在 beginFrame 之前调用，这里合成的是上一帧实际使用的背景。
+  if (frameBackdrop) target.drawImage(frameBackdrop, 0, 0);
   target.drawImage(el, ox * dpr, oy * dpr, VW * scale * dpr, VH * scale * dpr, 0, 0, VW, VH);
 }
 

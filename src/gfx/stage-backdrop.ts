@@ -1,8 +1,8 @@
 import { stageOf } from '../core/model';
-import { g, VH, VW } from './canvas';
+import { VH, VW } from './canvas';
 import { C, withAlpha } from './theme';
 
-// 五幕共用一套版画材质，不共用构图。场景在首次进入时落版，战斗帧只搬运成品。
+// 五幕共用一套版画材质，不共用构图。场景在首次进入时落版。
 const prints = new Map<string, HTMLCanvasElement>();
 type Brush = ReturnType<typeof brush>;
 type Palette = readonly [shadow: string, wall: string, floor: string, material: string, edge: string, light: string];
@@ -354,19 +354,16 @@ function paintPrint(ctx: CanvasRenderingContext2D, scene: Scene) {
   box(0, 0, VW, VH, shade);
 }
 
-export function drawBattleBackdrop(stage: number) {
+export function battleBackdrop(stage: number) {
   const key = stageOf(stage).key;
   let print = prints.get(key);
   if (!print) {
     print = document.createElement('canvas');
     print.width = VW; print.height = VH;
     const ctx = print.getContext('2d', { alpha: false });
-    if (!ctx) {
-      g.fillStyle = C.void; g.fillRect(0, 0, VW, VH);
-      return;
-    }
+    if (!ctx) return;
     paintPrint(ctx, scenes[key] ?? scenes.catalogue);
     prints.set(key, print);
   }
-  g.drawImage(print, 0, 0);
+  return print;
 }

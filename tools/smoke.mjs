@@ -410,21 +410,17 @@ async function waitBoon(ms = 20000) {
   return '';
 }
 
-/**
- * 选主题：点前两个，再开始。三处开局都走它 ——
- * 漏一处就会卡在选主题那一屏，而症状是"点开始没反应"，很难看出漏了哪。
- */
-async function pickTopicsThenStart() {
+async function openEndlessDeck() {
   await clickLabel('topic:0');
   await clickLabel('topic:1');
-  await clickLabel('开始这一局');
-  // 本局题池由服务异步返回，点击落地不代表开局已经完成。
-  const started = Date.now();
-  while (Date.now() - started < 20000) {
-    if (await S('cog.state.screen') === 'map' && await S('cog.state.panel.k') === 'none') return;
-    await sleep(60);
-  }
-  throw new Error('开局未完成：' + JSON.stringify(await S('({ screen: cog.state.screen, panel: cog.state.panel })')));
+  await clickLabel('下一步：组牌');
+  if (!await waitFor('开始无尽测试')) throw new Error('没有打开默认牌组');
+}
+
+async function startEndless() {
+  await openEndlessDeck();
+  await clickLabel('开始无尽测试');
+  if (!await waitFor('结束测试')) throw new Error('没有进入无尽测试');
 }
 
 const S = (path) => evalJs(`(${path})`);
@@ -1377,60 +1373,105 @@ await step('划分计划：主题操作与退回', async () => {
   await pressKey('Escape', 'Escape', 27);
 }, async () => (await waitFor('开始游戏')) || (await waitFor('继续这一局')));
 
-await step('取消选题后忽略迟到的题池', async () => {
-  await evalJs(`(async () => {
-    const library = await import('/src/core/library/index.ts');
-    const fetch = window.fetch;
-    window.__restoreRunPool = () => { window.fetch = fetch; delete window.__releaseRunPool; };
-    window.fetch = (input, init) => {
-      const path = new URL(String(input), location.href).pathname;
-      if (path === '/api/health') return Promise.resolve(Response.json({ ok: true }));
-      if (path === '/api/run-pool') return new Promise((resolve) => {
-        const questions = library.sourceBank().byTopic[JSON.parse(init.body).topics[0]].slice(0, 1);
-        window.__releaseRunPool = () => resolve(Response.json({ ok: true, questions }));
-      });
-      return fetch(input, init);
-    };
-    await library.refreshServiceInfo();
-  })()`);
-  try {
-    await clickLabel('开始游戏');
-    await clickLabel(await waitBoon());
-    await clickLabel('topic:0');
-    await clickLabel('topic:1');
-    await clickLabel('开始这一局');
-    if (!await waitFor('准备题目…') || !await S('!!window.__releaseRunPool')) throw new Error('题池请求未进入等待');
-    if ((await libraryHits()).includes('topic:0')) throw new Error('等待题池时仍可修改所选主题');
-    await pressKey('Escape', 'Escape', 27);
-    if (!await waitBoon()) throw new Error('没有取消开局');
-    await evalJs('window.__releaseRunPool()');
-    await nextFrames();
-    if (await S('cog.state.panel.k') !== 'boon') throw new Error('迟到的题池响应启动了新局');
-    await pressKey('Escape', 'Escape', 27);
-  } finally {
-    await evalJs('window.__restoreRunPool()');
+await step('学习跳过选题进入完整塔、复习可只选一个主题', async () => {
+  await clickLabel('开始游戏');
+  await waitBoon();
+  await clickLabel('mode:study');
+  if (!await S(`cog.state.screen === 'map' && cog.state.mode === 'study' && cog.state.practice?.study
+    && cog.state.stage === 1 && cog.state.map.length === 20
+    && new Set(cog.state.runQuestions.map(q => q.topic)).size === cog.state.topics.length`)) {
+    throw new Error('学习没有跳过选题直接进入完整塔');
   }
+  await boot(URL_);
+  await clickLabel('继续这一局');
+  if (!await S(`cog.state.screen === 'map' && cog.state.practice?.study && cog.state.map.length === 20`)) {
+    throw new Error('刷新后无法恢复学习章节');
+  }
+  await evalJs(`(async () => { (await import('/src/core/journey/index.ts')).backToTitle(); })()`);
+  if (!await waitFor('开始新的一局')) throw new Error('从章节地图回到首页后，没有新局入口');
+  await clickLabel('开始新的一局');
+  await waitBoon();
+  await clickLabel('mode:review');
+  await clickLabel('topic:0');
+  await clickLabel('开始这一局');
+  if (!await S(`cog.state.screen === 'map' && cog.state.mode === 'review' && cog.state.topics.length === 1
+    && !!cog.state.practice && !cog.state.practice.study`)) {
+    throw new Error('单选主题未开启复习短关');
+  }
+  await evalJs(`(async () => {
+    const journey = await import('/src/core/journey/index.ts');
+    journey.clearRun(); journey.backToTitle();
+  })()`);
 }, () => waitFor('开始游戏'));
 
-await step('标题 → 选模式 → 选两个主题 → 开局', async () => {
+await step('无尽测试：选主题、自选牌组、击杀后直接换敌、主动结束', async () => {
   await clickLabel('开始游戏');
-  const label = await waitBoon();
-  if (!label) throw new Error('开局选模式没有出现');
-  await clickLabel(label);
-  globalThis.__mode = label.slice('mode:'.length);
-  await pickTopicsThenStart();
-}, async () => {
-  const st = await evalJs(`({
-    screen: cog.state.screen, mode: cog.state.mode, powers: cog.state.powers,
-    topics: cog.state.topics, queue: cog.state.runQueue.length,
-  })`);
-  // 模式必须真的兑现成初始能力：学习 2 张、复习 1 张、测试 0 张。
-  const want = st.mode === 'study' ? 2 : st.mode === 'review' ? 1 : 0;
-  // 选中的两个主题要真的变成这一局的临时题库，否则抽题会抽到没选的主题
-  return st.screen === 'map' && st.mode === globalThis.__mode && st.powers.length === want
-    && st.topics.length === 2 && st.queue > 0;
-});
-await step('地图 → 进节点', () => clickLabel('node'), async () => (await S('cog.state.screen')) === 'battle');
+  await waitBoon();
+  await clickLabel('mode:test');
+  await openEndlessDeck();
+  await pressKey('Escape', 'Escape', 27);
+  if (!await waitFor('下一步：组牌') || !await S('cog.state.panel.picks.length === 2')) {
+    throw new Error('从组牌返回丢失测试范围');
+  }
+  await clickLabel('下一步：组牌');
+  await clickLabel('test-remove:base:strike');
+  if (!await waitGone('开始无尽测试')) throw new Error('未凑满牌组仍可开局');
+  const add = (await libraryHits()).find(label => label.startsWith('test-add:c'));
+  if (!add) throw new Error('未展示可选知识卡');
+  await clickLabel(add);
+  await clickLabel('开始无尽测试');
+  if (!await waitHand()) throw new Error('无尽没有直接进入战斗');
+  const replace = add.slice('test-add:'.length);
+  if (!await S(`cog.state.mode === 'test' && cog.state.endless.kills === 0 && !cog.state.map.length
+    && cog.state.deck.includes(${JSON.stringify(replace)}) && cog.state.topics.length === 2
+    && !cog.state.powers.length && cog.state.runQuestions.every(q => cog.state.topics.includes(q.topic))`)) {
+    throw new Error('测试未使用所选主题或牌组');
+  }
+  const first = await S('cog.state.enemy.key');
+  const hp = await S('cog.state.hp - 7');
+  await evalJs(`cog.state.hp = ${hp}; cog.state.enemy.hp = 1; cog.state.hand[0] = "base:heavy"; true`);
+  await answerCardCorrectly(0);
+  for (let i = 0; i < 100 && !await S('cog.state.endless.kills === 1'); i++) await sleep(60);
+  if (!await waitHand() || !await S(`cog.state.endless.kills === 1 && cog.state.hp === ${hp}
+    && cog.state.enemy.key !== ${JSON.stringify(first)} && cog.state.panel.k === 'none'`)) {
+    throw new Error('击杀后没有直接换敌，或生命被刷新');
+  }
+
+  await clickCard(0);
+  if (!await waitFor('opt')) throw new Error('换敌后没有继续出题');
+  const qid = await S('cog.state.panel.qid');
+  await clickLabel('结束测试');
+  await clickLabel('继续挑战');
+  if (!await waitFor('opt') || await S('cog.state.panel.qid') !== qid) throw new Error('取消结束后没有恢复原题');
+  await clickLabel('结束测试');
+  await clickLabel('结束并结算');
+  if (!await waitFor('再来一局') || !await S(`cog.state.panel.data.test.reason === 'quit'
+    && cog.state.panel.data.test.kills === 1 && cog.state.panel.data.test.answered === 1
+    && cog.state.panel.data.test.firstCorrect === 1`)) {
+    throw new Error('主动结束的成绩不正确');
+  }
+}, () => waitFor('回到首页'));
+
+await step('无尽测试：角色阵亡后自动结算', async () => {
+  await clickLabel('再来一局');
+  await waitBoon();
+  await clickLabel('mode:test');
+  await startEndless();
+  await evalJs(`cog.state.hp = 1; cog.state.turn = 2; cog.state.enemy.moves = [{ k: 'atk' }]; true`);
+  await clickLabel('endturn');
+  if (!await waitFor('回到首页') || !await S(`cog.state.panel.data.test.reason === 'dead'
+    && cog.state.panel.data.test.kills === 0 && cog.state.panel.data.test.answered === 0`)) {
+    throw new Error('阵亡后没有自动结算，或误记了成绩');
+  }
+  await clickLabel('回到首页');
+}, () => waitFor('开始游戏'));
+
+// 完整塔仍可读旧断点，后续旧战斗的冒烟回归用无宝物的兼容路线。
+await evalJs(`(async () => { (await import('/src/core/journey/index.ts')).startRun('test'); })()`);
+await step('地图 → 进节点', async () => {
+  if (!await waitFor('node')) throw new Error('开局地图上的第一个节点没有落位');
+  await clickLabel('node');
+}, async () => (await S('cog.state.screen')) === 'battle');
 // 提交后第一张牌翻成题面。
 await step('选择一张知识卡并提交 → 翻成题面，落位后可作答', async () => {
   // 开局的手牌是从牌堆飞进来的，飞行途中没有热区（点它等于点空气），必须等它落地
@@ -1583,6 +1624,13 @@ await step('战斗飘字：伤害与格挡采用不同字号，全挡不额外�
   }
 }, async () => true);
 
+const VERDICT_RIGHT_MS = 176;
+const VERDICT_WRONG_MS = 124;
+const RETURN_CARD_MS = 116;
+const ROUTE_MS = 196;
+const PURCHASE_MS = 236;
+const RELIC_MS = 328;
+
 async function watchBattleSounds(card = 'base:strike') {
   await evalJs(`cog.state.hand[0] = ${JSON.stringify(card)};
     Object.assign(cog.state.enemy, { hp: 100, maxHp: 100, block: 0, mech: undefined });
@@ -1595,13 +1643,20 @@ async function watchBattleSounds(card = 'base:strike') {
 async function watchSounds() {
   await evalJs(`(() => {
     window.__battleSamples = [];
+    window.__audioStarts = [];
     window.__blockWhenSoundStarted = [];
+    window.__verdictSamples = [];
     const nativeStart = AudioBufferSourceNode.prototype.start;
     AudioBufferSourceNode.prototype.start = function (...args) {
       nativeStart.apply(this, args);
       if (this.buffer) {
-        __battleSamples.push(Math.round(this.buffer.duration * 1000));
+        const ms = Math.round(this.buffer.duration * 1000);
+        __battleSamples.push(ms);
+        __audioStarts.push({ ms, at: args[0] ?? 0 });
         __blockWhenSoundStarted.push(cog.state.block);
+        if (ms === ${VERDICT_RIGHT_MS} || ms === ${VERDICT_WRONG_MS}) {
+          __verdictSamples.push({ ms, phase: cog.state.combo?.phase, at: cog.state.combo?.at });
+        }
       }
     };
   })()`);
@@ -1638,7 +1693,7 @@ await step('战斗音效：玩家出手只播放穿刺，怪物接住攻击不�
     if (Date.now() > deadline) throw new Error('玩家攻击未结束');
     await nextFrames();
   }
-  await expectOnlyBattleSounds(96, 168);
+  await expectOnlyBattleSounds(VERDICT_RIGHT_MS, 96, 168);
 }, async () => true);
 
 await step('战斗音效：怪物出手无挥刃声，只反馈玩家受伤或盾被击中', async () => {
@@ -1656,7 +1711,7 @@ await step('战斗音效：怪物架盾、塞牌、强化、回血都静默', as
 }, async () => await S('__battleSamples.length === 0'));
 
 await boot(URL_ + '?dev=battle');
-await step('卡牌音效：悬停静音，选中知识牌只响一次', async () => {
+await step('卡牌音效：悬停静音，选中和撤回各响一次且可以区分', async () => {
   await ensureQuestions();
   await watchBattleSounds('c02');
   const point = await S(`(() => {
@@ -1666,6 +1721,10 @@ await step('卡牌音效：悬停静音，选中知识牌只响一次', async ()
   await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
   await nextFrames(3);
   await expectOnlyBattleSounds();
+  await selectCard(0);
+  await selectCard(0);
+  await expectOnlyBattleSounds(84, RETURN_CARD_MS);
+  await evalJs('__battleSamples.length = 0');
   await selectAudioQuizCard();
   await pressKey('Escape', 'Escape', 27);
   await expectOnlyBattleSounds();
@@ -1677,8 +1736,8 @@ await step('战斗音效：盾牌生成时播放光晕，不抢播也不播碰�
   const block = await S('cog.state.block');
   await playAudioQuizCard();
   await waitBattleSamples(520); // guard.wav
-  if (await S('__blockWhenSoundStarted[0]') <= block) throw new Error('格挡生成音在盾牌亮起前抢播');
-  await expectOnlyBattleSounds(520, 168);
+  if (await S('__blockWhenSoundStarted[__battleSamples.indexOf(520)]') <= block) throw new Error('格挡生成音在盾牌亮起前抢播');
+  await expectOnlyBattleSounds(VERDICT_RIGHT_MS, 520, 168);
 }, async () => true);
 
 await step('战斗音效：同一手攻击并生成格挡，只播穿刺，攻势被挡也一样', async () => {
@@ -1695,7 +1754,7 @@ await step('战斗音效：同一手攻击并生成格挡，只播穿刺，攻�
     if (enemyBlock === 0 ? after.hp >= before.hp : (after.hp !== before.hp || after.enemyBlock >= before.enemyBlock)) {
       throw new Error('攻击未按预期命中或被挡');
     }
-    await expectOnlyBattleSounds(96, 168);
+    await expectOnlyBattleSounds(VERDICT_RIGHT_MS, 96, 168);
   }
 }, async () => true);
 
@@ -1711,7 +1770,7 @@ await step('战斗音效：攻击叠加回血、自伤、抽牌，效果照算�
   if (after.hp !== before.hp + 6 - 2 || after.drawn !== before.drawn + 1) {
     throw new Error('回血、自伤或抽牌没有实际结算');
   }
-  await expectOnlyBattleSounds(96, 168);
+  await expectOnlyBattleSounds(VERDICT_RIGHT_MS, 96, 168);
 }, async () => true);
 
 await boot(URL_ + '?dev=battle');
@@ -1720,7 +1779,7 @@ await step('战斗音效：多段攻击保留每一段穿刺，附带抽牌静�
   await watchBattleSounds('c17');
   await evalJs(`cog.state.powers = ['mirrorcard']; cog.state.draw.push('base:guard')`);
   await playAudioQuizCard();
-  await expectOnlyBattleSounds(96, 96, 168);
+  await expectOnlyBattleSounds(VERDICT_RIGHT_MS, 96, 96, 168);
 }, async () => true);
 
 await boot(URL_ + '?dev=battle');
@@ -1729,7 +1788,7 @@ await step('卡牌音效：格挡压过同一手抽牌，回合末先弃牌落�
   await watchBattleSounds('c93');
   await evalJs(`cog.state.powers = ['mirrorcard']; cog.state.draw.push('base:guard')`);
   await playAudioQuizCard();
-  await expectOnlyBattleSounds(520, 168);
+  await expectOnlyBattleSounds(VERDICT_RIGHT_MS, 520, 168);
   await evalJs(`__battleSamples.length = 0;
     cog.state.enemy.moves = [{ k: 'def', v: 4 }]; cog.state.enemy.mv = 0`);
   if (!await waitFor('endturn')) throw new Error('卡牌结算后未恢复结束回合按钮');
@@ -1749,7 +1808,7 @@ await step('卡牌音效：格挡压过同一手抽牌，回合末先弃牌落�
 }, async () => true);
 
 await boot(URL_ + '?dev=battle');
-await step('战斗音效：答错保留焰灭声，不叠加补救格挡和抽牌', async () => {
+await step('战斗音效：错叉只响一声，不叠加焰灭、补救格挡和抽牌声', async () => {
   await ensureQuestions();
   await watchBattleSounds('c02');
   await evalJs(`cog.state.powers = ['eraser', 'scratch']; cog.state.draw.push('base:guard')`);
@@ -1759,7 +1818,7 @@ await step('战斗音效：答错保留焰灭声，不叠加补救格挡和抽�
   if (!await waitReady() || !await waitHand()) throw new Error('答错补抽的手牌没有停稳');
   const after = await S('({ block: cog.state.block, drawn: cog.state.drawnThisTurn })');
   if (after.block <= before.block || after.drawn !== before.drawn + 1) throw new Error('答错补救未结算');
-  await expectOnlyBattleSounds(146, 168); // fizzle.wav
+  await expectOnlyBattleSounds(VERDICT_WRONG_MS, 168);
 }, async () => true);
 
 await boot(URL_ + '?dev=reward');
@@ -1770,6 +1829,129 @@ await step('卡牌音效：拿走奖励牌时播放一次选牌声', async () =>
   await clickLabel('rewardcard');
   await expectOnlyBattleSounds(84);
   if (await S('cog.state.deck.length') !== before + 1) throw new Error('奖励牌未入牌组');
+}, async () => true);
+
+await boot(URL_ + '?dev=map');
+await step('地图音效：空白处无声，只在进入节点后播一次落印', async () => {
+  if (!await waitFor('node')) throw new Error('地图没有可前往的节点');
+  await watchSounds();
+  await clickLogical(1480, 808);
+  await expectOnlyBattleSounds();
+  await clickLabel('node');
+  if (!await waitHand() || await S('cog.state.screen') !== 'battle') throw new Error('没有进入战斗');
+  if (await S(`__battleSamples.filter(ms => ms === ${ROUTE_MS}).length`) !== 1) {
+    throw new Error('进入节点没有播放唯一的一次落印声');
+  }
+}, async () => true);
+
+await boot(URL_ + '?dev=shop');
+await step('商店：购买有金币声和入库反馈，已售商品不可重买也无声', async () => {
+  if (!await waitFor('购买')) throw new Error('商店没有可购买商品');
+  await watchSounds();
+  const buy = await S("cog.hots().find(h => h.label === '购买')");
+  const before = await S(`(() => {
+    const { panel, gold, deck, node } = cog.state;
+    const offer = panel.offers.find(o => o.k === 'card' && o.price <= gold);
+    return { gold, length: deck.length, offer, r: node.r, i: node.i };
+  })()`);
+  await clickLabel('购买');
+  await expectOnlyBattleSounds(PURCHASE_MS);
+  if (!await S(`cog.state.gold === ${before.gold - before.offer.price}
+    && cog.state.deck.length === ${before.length + 1}
+    && cog.state.deck.at(-1) === ${JSON.stringify(before.offer.id)}
+    && cog.state.panel.offers.some(o => o.id === ${JSON.stringify(before.offer.id)} && o.sold)
+    && cog.state.panel.notice.endsWith('已加入牌组')`)) {
+    throw new Error('购买没有正确扣款、入牌组或标记售出');
+  }
+  await clickLogical(buy.x + buy.w / 2, buy.y + buy.h / 2);
+  if (await S('cog.state.deck.length') !== before.length + 1) throw new Error('售出的牌可以重复购买');
+  await expectOnlyBattleSounds(PURCHASE_MS);
+  await pressKey('Escape', 'Escape', 27);
+  if (!await S(`cog.state.panel.k === 'none' && cog.state.screen === 'map'
+    && cog.state.pos.r === ${before.r} && cog.state.pos.i === ${before.i}`)) {
+    throw new Error('Esc 没有完成商店节点');
+  }
+  const snap = await S(`JSON.parse(localStorage.getItem(
+    Object.keys(localStorage).find(k => /^cognirogue\\.run\\.v\\d+$/.test(k))
+  ))`);
+  if (snap?.gold !== before.gold - before.offer.price || snap?.deck.at(-1) !== before.offer.id) {
+    throw new Error('金币与新卡没有一起保存');
+  }
+}, async () => true);
+
+await boot(URL_ + '?dev=shop');
+await step('宝物：购买藏书票、返回原库存、离店后在宝物列表查看', async () => {
+  if (!await waitFor('购买宝物')) throw new Error('商店没有可购买宝物');
+  await watchSounds();
+  const before = await S(`(() => {
+    const { panel, deck, powers, node } = cog.state;
+    const relics = panel.offers.filter(o => o.k === 'relic');
+    const price = relics[0].price;
+    const first = panel.offers.findIndex(o => o.k === 'relic');
+    const ex = panel.offers.findIndex(o => o.id === 'exlibris');
+    if (ex >= 0) [panel.offers[first], panel.offers[ex]] = [panel.offers[ex], panel.offers[first]];
+    else panel.offers[first] = { k: 'relic', id: 'exlibris', price };
+    cog.state.gold = price * 2;
+    return { gold: cog.state.gold, price, deck: deck.length, powers: powers.length, key: node.key,
+      ids: panel.offers.map(o => o.id).join(',') };
+  })()`);
+  await clickLabel('购买宝物');
+  await expectOnlyBattleSounds(PURCHASE_MS); // 商店宝物只响交易声，不叠加掉落提示。
+  if (!await S(`cog.state.panel.k === 'cardget' && cog.state.panel.returnShop.k === 'shop'
+    && cog.state.gold === ${before.gold - before.price}
+    && cog.state.powers.length === ${before.powers + 1} && cog.state.powers.includes('exlibris')
+    && cog.state.deck.length === ${before.deck} + cog.state.panel.ids.length`)) {
+    throw new Error('藏书票交易或即时赠牌没有结算');
+  }
+  if (!await waitFor('返回商店')) throw new Error('赠牌页面没有返回商店按钮');
+  await clickLabel('返回商店');
+  if (!await S(`cog.state.panel.k === 'shop' && cog.state.node.key === ${JSON.stringify(before.key)}
+    && cog.state.panel.offers.map(o => o.id).join(',') === ${JSON.stringify(before.ids)}
+    && cog.state.panel.offers.some(o => o.id === 'exlibris' && o.sold)
+    && !cog.hots().some(h => h.label === '购买宝物')`)) {
+    throw new Error('展示赠牌后没有回到原商店，或库存发生刷新');
+  }
+  await clickLabel('离开商店');
+  await clickLabel('查看宝物');
+  if (!await S("cog.state.panel.k === 'relics' && cog.state.powers.includes('exlibris')")) throw new Error('没有打开持有宝物列表');
+  await pressKey('Escape', 'Escape', 27);
+  const snap = await S(`JSON.parse(localStorage.getItem(
+    Object.keys(localStorage).find(k => /^cognirogue\\.run\\.v\\d+$/.test(k))
+  ))`);
+  if (await S('cog.state.panel.k') !== 'none' || snap?.gold !== before.gold - before.price || !snap?.powers.includes('exlibris')) {
+    throw new Error('关闭宝物列表未返回地图，或交易没有保存');
+  }
+}, async () => true);
+
+await step('宝物音效：精英奖励不叠放选牌声，过幕掉落等胜利尾音结束', async () => {
+  for (const type of ['elite', 'boss']) {
+    await boot(URL_ + '?dev=battle&stage=1');
+    await watchBattleSounds();
+    await evalJs(`cog.state.node.type = '${type}'; cog.state.enemy.hp = 1`);
+    await answerCardCorrectly(0);
+    if (type === 'elite') {
+      if (!await waitFor('rewardcard')) throw new Error('精英战未进入奖励');
+      await evalJs('__battleSamples.length = 0');
+      await clickLabel('rewardcard');
+      await expectOnlyBattleSounds(RELIC_MS);
+    }
+    if (!await waitFor('知道了') || await S('cog.state.panel.k') !== 'powerdrop') throw new Error('没有打开宝物掉落面板');
+    if (type === 'boss' && !await S(`(() => {
+      const win = __audioStarts.find(s => s.ms === 391);
+      const relics = __audioStarts.filter(s => s.ms === ${RELIC_MS});
+      return win && relics.length === 1 && relics[0].at >= win.at + 0.39;
+    })()`)) throw new Error('宝物提示没有避让胜利声');
+  }
+}, async () => true);
+
+await step('复习点音效：只在实际回复生命时播放', async () => {
+  for (const injured of [false, true]) {
+    await boot(URL_ + '?dev=rest');
+    await watchSounds();
+    if (injured) await evalJs('cog.state.hp = 30');
+    await clickLabel('休息');
+    await expectOnlyBattleSounds(...(injured ? [457] : []));
+  }
 }, async () => true);
 
 await boot(URL_ + '?dev=refine');
@@ -1794,9 +1976,9 @@ async function waitBattleSamples(...expected) {
 }
 
 await boot(URL_);
-await step('战斗音效：从设置关闭，刷新后仍静音', async () => {
+await step('游戏音效：从设置关闭后，战斗和地图都保持静音', async () => {
   await clickLabel('设置');
-  await clickLabel('战斗音效');
+  await clickLabel('游戏音效');
   try {
     if (await S('localStorage.getItem("cognirogue.impactSound")') !== 'off') {
       throw new Error('静音偏好没有保存');
@@ -1810,6 +1992,11 @@ await step('战斗音效：从设置关闭，刷新后仍静音', async () => {
     if (!await waitReady() || await S('cog.victory().striking || __battleSamples.length !== 0')) {
       throw new Error('打击未结束，或关闭后仍播放音效');
     }
+    await boot(URL_ + '?dev=map');
+    await watchSounds();
+    await clickLabel('node');
+    if (!await waitHand()) throw new Error('地图没有进入战斗');
+    await expectOnlyBattleSounds();
   } finally {
     await evalJs('localStorage.removeItem("cognirogue.impactSound")');
   }
@@ -2009,6 +2196,7 @@ await step('叠盾联动：同一手牌先叠盾多伤，倒序仍正常生效',
     await boot(URL_ + '?dev=battle');
     await ensureQuestions();
     await evalJs(`cog.state.block = 0; cog.state.draw = []; cog.state.discard = [];
+      cog.state.hand.splice(0, 2, ...${JSON.stringify(ids)});
       Object.assign(cog.state.enemy, { hp: 999, maxHp: 999, block: 0, mech: undefined });`);
     for (const id of ids) {
       const i = await S(`cog.state.hand.indexOf(${JSON.stringify(id)})`);
@@ -2107,7 +2295,7 @@ async function captureComboFace(id, run) {
     const seen = new Set();
     ctx.fillText = function (value, ...args) {
       const line = cog.state.combo;
-      if (line?.phase === 'effect' && line.cards[line.at].id === ${JSON.stringify(id)}) seen.add(value);
+      if (line?.phase === 'effect' && line.cards[line.at]?.id === ${JSON.stringify(id)}) seen.add(value);
       return original.call(this, value, ...args);
     };
     window.__finishComboFace = () => { ctx.fillText = original; return [...seen]; };
@@ -2242,13 +2430,16 @@ await step('战斗 HUD：左上增益、护盾蓝边、状态层数随值更新�
   await evalJs(`Object.assign(cog.state, { block: 10, powers: ['lamp'] });
     Object.assign(cog.state.enemy, { block: 7, mech: 'thorns', dmg: cog.state.enemy.baseDmg + 4 })`);
   await nextFrames(2);
-  const blueFrame = (cx) => S(`(() => {
-    const canvas = document.querySelector('#game');
-    const ctx = canvas.getContext('2d');
-    const box = canvas.getBoundingClientRect();
-    const p = cog.toScreen(${cx}, ${hpTop - 2});
-    const x = Math.floor((p.x - box.left) * canvas.width / box.width);
-    const y = Math.floor((p.y - box.top) * canvas.height / box.height);
+  const blueFrame = (cx) => S(`(async () => {
+    // 半透明护盾光的 RGB 不能当作屏幕上的颜色；取合成后的像素。
+    const {captureFrame, VW, VH} = await import('/src/gfx/canvas.ts');
+    const canvas = document.createElement('canvas');
+    canvas.width = VW;
+    canvas.height = VH;
+    const ctx = canvas.getContext('2d', {willReadFrequently: true});
+    captureFrame(ctx);
+    const x = Math.floor(${cx});
+    const y = Math.floor(${hpTop - 2});
     const pixels = ctx.getImageData(x, y - 2, 1, 5).data;
     return [0, 4, 8, 12, 16].some(i => pixels[i + 2] > 170 && pixels[i + 2] > pixels[i] + 32);
   })()`);
@@ -2376,12 +2567,12 @@ await step('连招叠牌：卡牌飞到上方时缩小，双方立绘尺寸固�
 }, () => true);
 
 await boot(URL_ + '?dev=battle');
-await step('五牌连招：先答完对、对、错、对、错，再逐张盖章和结算，整组最后弃置', async () => {
+await step('五牌连招：先盖完对、对、错、对、错，只保留对牌依次行动', async () => {
   await ensureQuestions();
   await evalJs(`Object.assign(cog.state, {
     hand: ['base:guard', 'base:strike', 'base:guard', 'base:strike', 'base:strike'],
     powers: [],
-  }); Object.assign(cog.state.enemy, { hp: 999, block: 0 })`);
+  }); Object.assign(cog.state.enemy, { hp: 999, block: 0, mech: undefined })`);
   const slots = [3, 1, 0, 2, 4];
   for (const idx of slots) await selectCard(idx);
   if (!await waitHand()) throw new Error('叠牌没有停稳');
@@ -2394,8 +2585,9 @@ await step('五牌连招：先答完对、对、错、对、错，再逐张盖�
   }
   if (await S('cog.state.panel.k') !== 'none') throw new Error('确认前不应出题');
   const snapshot = `({ hp: cog.state.enemy.hp, block: cog.state.block, stamina: cog.state.stamina,
-    hand: cog.state.hand, spent: cog.state.spentCards.length })`;
+    hand: cog.state.hand, spent: cog.state.spentCards.length, turn: cog.state.turn, move: cog.state.enemy.mv })`;
   const before = await S(snapshot);
+  await watchSounds();
   await clickLabel('submit-combo');
 
   const expected = ['right', 'right', 'wrong', 'right', 'wrong'];
@@ -2405,8 +2597,9 @@ await step('五牌连招：先答完对、对、错、对、错，再逐张盖�
     if (q.phase !== 'answer' || q.idx !== slots[i] || (i > 0 && q.flip)) {
       throw new Error('题目顺序不对，或后续题重复翻牌：' + JSON.stringify(q));
     }
-    if (JSON.stringify(await S(snapshot)) !== JSON.stringify(before) || await S('cog.fx().discard > 0')) {
-      throw new Error('答题期间提前执行了卡牌效果或弃牌');
+    if (JSON.stringify(await S(snapshot)) !== JSON.stringify(before)
+        || await S('cog.fx().discard > 0 || cog.battleLayout().cards.some(c => c.stamp)')) {
+      throw new Error('答题期间提前亮出对错、执行效果或弃牌');
     }
     if (i === expected.length - 1) await evalJs(`(() => {
       const trace = window.__comboReplay = [];
@@ -2415,8 +2608,12 @@ await step('五牌连招：先答完对、对、错、对、错，再逐张盖�
         const line = cog.state.combo;
         if (!line || performance.now() >= deadline) return;
         if (line.phase !== 'answer') {
+          const queue = cog.battleLayout().cards.filter(c => c.order >= 0).sort((a, b) => a.order - b.order);
           const play = { ...${snapshot}, phase: line.phase, at: line.at, locked: cog.locked(),
-            fx: cog.fx().discard, result: line.cards[line.at]?.result };
+            fx: cog.fx().discard, queue: queue.map(c => c.idx), stamps: queue.map(c => c.stamp ?? '-'),
+            focused: queue.filter(c => c.focused).map(c => c.idx),
+            enlarged: queue.filter(c => c.w > ${stack[0].w * 1.2}).map(c => c.idx),
+            result: line.cards[line.at]?.result };
           trace.push(play);
         }
         requestAnimationFrame(tick);
@@ -2428,53 +2625,91 @@ await step('五牌连招：先答完对、对、错、对、错，再逐张盖�
   }
 
   if (!await waitReady()) throw new Error('连招没有自动结算完');
+  const cues = await S('__verdictSamples');
+  if (cues.length !== expected.length || cues.some((cue, i) =>
+    cue.phase !== 'stamp' || cue.at !== i || cue.ms !== (expected[i] === 'right' ? VERDICT_RIGHT_MS : VERDICT_WRONG_MS))) {
+    throw new Error('判定音效没有跟随对错盖章逐张播放：' + JSON.stringify(cues));
+  }
   const frames = await S('window.__comboReplay');
   const verdicts = frames.filter((f, i) => f.phase === 'stamp'
     && (i === 0 || frames[i - 1].at !== f.at || frames[i - 1].phase !== f.phase));
-  const resolved = expected.map((_, i) => frames.findLast((f) => f.phase === 'effect' && f.at === i));
+  const actions = frames.filter((f) => f.phase === 'effect' && f.at >= 0);
+  const resolved = [0, 1, 3].map((i) => actions.findLast((f) => f.at === i));
   const sweep = frames.filter((f) => f.phase === 'discard');
   if (verdicts.map((f) => f.result).join() !== expected.join()
+      || verdicts.some((f, i) => f.stamps.join() !== expected.map((v, j) => j <= i ? v : '-').join())
+      || frames.findIndex((f) => f.phase === 'filter') <= frames.lastIndexOf(verdicts.at(-1))
+      || frames.findIndex((f) => f.phase === 'effect') <= frames.findLastIndex((f) => f.phase === 'stamp')
+      || !frames.some((f) => f.phase === 'filter' && f.fx === 2)
+      || [...new Set(actions.map((f) => f.at))].join() !== '0,1,3'
       || resolved.some((f) => !f)
-      || frames.some((f) => !f.locked || (f.phase !== 'discard'
-        && (f.hand.length !== 5 || f.spent !== before.spent || f.fx > 0)))
-      || !sweep.some((f) => f.fx === 5 && f.hand.length === 0 && f.spent === before.spent + 5)) {
+      || actions.some((f) => f.queue.join() !== '3,1,2' || f.stamps.join() !== 'right,right,right')
+      || frames.some((f) => !f.locked || (f.phase === 'stamp' && f.fx > 0))
+      || !sweep.some((f) => f.fx === 3 && f.hand.length === 0 && f.spent === before.spent + 5)) {
     throw new Error('盖章、结算和整组弃牌的次序不符：' + JSON.stringify({ verdicts, resolved, sweep: sweep[0] }));
   }
-  if (verdicts[0].hp !== before.hp
+  if (frames.some((f) => (f.phase === 'stamp' || f.phase === 'filter') && (f.focused.length || f.enlarged.length))
+      || resolved.some((f) => f.focused.join() !== String(slots[f.at]) || f.enlarged.join() !== f.focused.join())) {
+    throw new Error('只有当前生效的牌应该放大并高亮：' + JSON.stringify({ verdicts, resolved }));
+  }
+  if (frames.some((f) => (f.phase === 'stamp' || f.phase === 'filter')
+        && (f.hp !== before.hp || f.block !== before.block || f.stamina !== before.stamina))
       || resolved[0].hp >= before.hp || resolved[1].hp >= resolved[0].hp
-      || resolved[2].hp !== resolved[1].hp || resolved[2].block !== before.block
-      || resolved[3].block <= before.block || resolved[4].hp !== resolved[3].hp
-      || resolved[4].stamina !== before.stamina - 2) {
+      || resolved[2].hp !== resolved[1].hp || resolved[2].block <= before.block
+      || !sweep.every((f) => f.hp === resolved[2].hp && f.block === resolved[2].block && f.stamina === before.stamina - 2)) {
     throw new Error('有错牌发动，或正确的牌没有按顺序生效：' + JSON.stringify(resolved));
   }
-}, async () => await S('cog.state.hand.length === 0 && !cog.state.combo'));
+  const after = await S(snapshot);
+  if (after.hand.length || after.turn !== before.turn || after.move !== before.move) {
+    throw new Error('手牌打空后应留在当前回合，敌人不行动：' + JSON.stringify(after));
+  }
+}, async () => true);
 
-await step('手牌打空 → 可以结束回合', async () => {
-  globalThis.__turnBefore = await S('cog.state.turn');
+await step('手牌打空 → 长按确认不推进，点击结束回合才让敌人行动', async () => {
+  const turn = await S('cog.state.turn');
+  const move = await S('cog.state.enemy.mv');
   if (!await waitFor('endturn')) throw new Error('连招收尾后没有恢复结束回合');
+  await send('Input.dispatchKeyEvent', {
+    type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, autoRepeat: true,
+  });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+  await nextFrames(4);
+  if (!await S(`cog.state.turn === ${turn} && cog.state.enemy.mv === ${move}`)) {
+    throw new Error('连招收尾后，确认键长按的重复事件不应结束回合');
+  }
   await clickLabel('endturn');
   if (!await waitReady()) throw new Error('敌方回合未结算完');
-}, async () => (await S('cog.state.turn')) === globalThis.__turnBefore + 1);
+  if (!await S(`cog.state.turn === ${turn + 1} && cog.state.enemy.mv === ${move + 1}`)) {
+    throw new Error('手动结束后应恰好推进一个回合');
+  }
+}, async () => true);
 
 await boot(URL_ + '?dev=battle');
-await step('体力耗尽 → 跳过剩余题，整组弃置后自动进入敌方回合', async () => {
+await step('体力耗尽 → 跳过剩余题，等手动结束；敌人只在点击后行动', async () => {
   await ensureQuestions();
-  await evalJs("cog.state.hand = ['base:guard', 'base:strike']; cog.state.enemy.moves = [{ k: 'def', v: 0 }]; cog.state.stamina = 1");
+  await evalJs("cog.state.hand = ['base:guard', 'base:strike']; cog.state.powers = []; cog.state.enemy.moves = [{ k: 'def', v: 3 }]; cog.state.enemy.mech = undefined; cog.state.stamina = 1");
   await selectCard(0);
   await selectCard(1);
   if (!await waitFor('submit-combo')) throw new Error('没有提交按钮');
   await clickLabel('submit-combo');
   if (!await waitFor('opt')) throw new Error('提交后没有出题');
-  const before = await S('({ picked: JSON.stringify(cog.state.qPicked), bad: cog.state.runBad, turn: cog.state.turn })');
+  const snapshot = `({ picked: JSON.stringify(cog.state.qPicked), bad: cog.state.runBad, turn: cog.state.turn,
+    move: cog.state.enemy.mv, stamina: cog.state.stamina, hand: cog.state.hand.length, combo: cog.state.combo })`;
+  const before = await S(snapshot);
   await clickLabel('opt', await S('(cog.state.panel.view.answer + 1) % cog.state.panel.view.options.length'));
   if (!await S('cog.state.combo?.cards[1].result === "skipped" && cog.state.panel.k === "none"')) {
     throw new Error('体力不足时没有跳过剩余牌');
   }
-  if (!await waitReady()) throw new Error('敌方回合没有结束');
-  const after = await S('({ picked: JSON.stringify(cog.state.qPicked), bad: cog.state.runBad, turn: cog.state.turn, stamina: cog.state.stamina, combo: cog.state.combo })');
+  if (!await waitReady() || !await waitFor('endturn')) throw new Error('结算后没有恢复结束回合按钮');
+  const after = await S(snapshot);
   if (after.picked !== before.picked || after.bad !== before.bad + 1
-      || after.turn !== before.turn + 1 || after.stamina !== 5 || after.combo) {
-    throw new Error('耗尽后多发了题或回合未正确恢复：' + JSON.stringify(after));
+      || after.turn !== before.turn || after.move !== before.move || after.stamina !== 0 || after.hand || after.combo) {
+    throw new Error('耗尽后应跳过余题并留在当前回合：' + JSON.stringify(after));
+  }
+  await clickLabel('endturn');
+  if (!await waitReady() || !await S(`cog.state.turn === ${before.turn + 1}
+      && cog.state.enemy.mv === ${before.move + 1} && cog.state.stamina === 5`)) {
+    throw new Error('手动结束后，敌人没有行动或体力没有恢复');
   }
 }, async () => true);
 
@@ -2729,7 +2964,7 @@ await step('精炼面板：待选列表画原样，点开才显示精炼后', as
 await boot(URL_ + '?dev=refine');
 await step('精炼面板：滚轮能滚动列表', async () => {
   if (!await waitFor('pick')) throw new Error('精炼面板没有打开');
-  // 开局 10 张刚好两排、不用滚；补到 14 张，列表才会真的溢出（max > 0）
+  // 初始牌组能放进两排；补到 14 张，列表才会真的溢出（max > 0）。
   await evalJs(`(() => {
     const d = cog.state.deck;
     while (d.length < 14) d.push('base:guard');
@@ -2968,22 +3203,17 @@ await step('断点：刷新之后首页能「继续这一局」，回到同一�
   return true;
 });
 
-// 开新局必须把断点清掉，否则死了以后首页会举着一个「继续」骗人点进去 ——
-// 点进去还是那座已经塌了的塔。这里走真实的清档路径（startRun 第一行就 clearRun）。
+// 无尽测试不续档，与原有地图断点互不覆盖。
 await boot(URL_);
-await step('开新的一局 → 断点清掉，再刷新首页不再提「继续」', async () => {
+await step('无尽开局不覆盖原有地图断点', async () => {
   if (!await waitFor('开始新的一局')) throw new Error('首页没有「开始新的一局」');
   await clickLabel('开始新的一局');
-  const bl = await waitBoon();
-  if (!bl) throw new Error('开局选模式没有出现');
-  await clickLabel(bl);
-  await pickTopicsThenStart();
-  if ((await S('cog.state.screen')) !== 'map') throw new Error('没有进入地图');
-  // 再刷一次：首页应该退回"没有存档"的那套版式
+  if (!await waitBoon()) throw new Error('开局选模式没有出现');
+  await clickLabel('mode:test');
+  await startEndless();
   await boot(URL_);
 }, async () => {
-  const n = await evalJs(`cog.hots().filter((h) => h.label === '继续这一局').length`);
-  return n === 0 && (await S('cog.state.screen')) === 'title';
+  return await waitFor('继续这一局') && (await S('cog.state.screen')) === 'title';
 });
 
 /* ── 机制联动回归：前一张牌真的改变后一张牌的数值 ──────────────
@@ -3068,6 +3298,23 @@ await step('联动：护甲与抽牌数变化立刻改写攻击底数', async ()
 });
 
 await boot(URL_ + '?dev=battle');
+await step('万页齐鸣：选入队列保持当前伤害，结算与卡面一致', async () => {
+  await ensureQuestions();
+  await evalJs(`cog.state.hand[0] = 'c102';
+    cog.state.drawnThisBattle = 5;
+    Object.assign(cog.state.enemy, { hp: 999, maxHp: 999, block: 0, mech: undefined });`);
+  if (!await waitHand()) throw new Error('手牌没有落位');
+  const hits = () => S('cog.battleLayout().cards.find(c => c.idx === 0)?.hits?.join()');
+  if (await hits() !== '5,5,5,5') throw new Error('手牌没有显示已累计的抽牌加成');
+  await selectCard(0);
+  if (!await waitHand() || await hits() !== '5,5,5,5') throw new Error('排队错误地重置了抽牌加成');
+  await clickLabel('submit-combo');
+  if (!await waitFor('opt')) throw new Error('万页齐鸣没有出题');
+  await clickLabel('opt', await S('cog.state.panel.view.answer'));
+  if (!await waitReady()) throw new Error('万页齐鸣未完成结算');
+}, () => S('cog.state.enemy.hp === 979'));
+
+await boot(URL_ + '?dev=battle');
 await step('长代码题 → 选项可滚动到并作答，自动播放结算', async () => {
   await waitHand();
   const idx = await ensureKnowledge();
@@ -3115,10 +3362,10 @@ await step('结算 → 查看成长档案 → 切换五档预览 → 返回结�
 await step('结算 → 再来一局 → 重新选模式', async () => {
   globalThis.__floorBefore = await S('cog.state.floors');
   await clickLabel('再来一局');
-  const label = await waitBoon();
-  if (!label) throw new Error('再来一局没有回到模式选择');
+  if (!await waitBoon()) throw new Error('再来一局没有回到模式选择');
+  const label = 'mode:test';
   await clickLabel(label);
-  await pickTopicsThenStart();
+  await startEndless();
   globalThis.__mode2 = label.slice('mode:'.length);
 }, async () => {
   const st = await evalJs(`({ p: cog.state.panel.k, floor: cog.state.floors, mode: cog.state.mode })`);
@@ -3268,15 +3515,26 @@ await step('击败敌人 → 最后一击与退场播完后才显示奖励', asy
 
 await step('五幕战场 → 按幕换景，答题保留所在幕背景', async () => {
   // 取队列、立绘和面板之外的布景像素；不把手牌随机性算进场景签名。
-  const sample = (xs) => evalJs(`(() => {
-    const canvas = document.querySelector('#game');
-    const ctx = canvas.getContext('2d');
-    const dpr = canvas.width / innerWidth;
+  const sample = (xs) => evalJs(`(async () => {
+    const {captureFrame, VW, VH} = await import('/src/gfx/canvas.ts');
+    const canvas = document.createElement('canvas');
+    canvas.width = VW;
+    canvas.height = VH;
+    const ctx = canvas.getContext('2d', {willReadFrequently: true});
+    captureFrame(ctx);
     return JSON.stringify([132, 318, 468, 583].map(y =>
-      ${JSON.stringify(xs)}.map(x => {
-        const p = cog.toScreen(x, y);
-        return Array.from(ctx.getImageData(Math.floor(p.x * dpr), Math.floor(p.y * dpr), 1, 1).data);
-      })));
+      ${JSON.stringify(xs)}.map(x => Array.from(ctx.getImageData(x, y, 1, 1).data))));
+  })()`);
+  const aligned = () => evalJs(`(async () => {
+    const {VW, VH} = await import('/src/gfx/canvas.ts');
+    const layers = document.querySelectorAll('.game-backdrop');
+    if (layers.length !== 1) return false;
+    const box = layers[0].getBoundingClientRect();
+    const a = cog.toScreen(0, 0);
+    const b = cog.toScreen(VW, VH);
+    return Math.abs(box.left - a.x) < 1 && Math.abs(box.top - a.y) < 1
+      && Math.abs(box.right - b.x) < 1 && Math.abs(box.bottom - b.y) < 1
+      && document.elementFromPoint((a.x + b.x) / 2, (a.y + b.y) / 2)?.id === 'game';
   })()`);
   const prints = new Set();
   for (let stage = 1; stage <= 5; stage++) {
@@ -3284,6 +3542,7 @@ await step('五幕战场 → 按幕换景，答题保留所在幕背景', async 
     if (!await evalJs(`cog.state.screen === 'battle' && cog.state.stage === ${stage}`)) {
       throw new Error('预览未进入第 ' + stage + ' 幕战斗');
     }
+    if (!await aligned()) throw new Error('背景尺寸、层级或点击穿透不正确');
     prints.add(await sample([118, 490, 911, 1460]));
   }
   if (prints.size !== 5) throw new Error('不同幕复用了同一张战场背景');
@@ -3297,6 +3556,13 @@ await step('五幕战场 → 按幕换景，答题保留所在幕背景', async 
     questionPrints.add(await sample([1460, 1540]));
   }
   if (questionPrints.size !== 2) throw new Error('答题时丢失了所在幕的战场背景');
+
+  await send('Emulation.setDeviceMetricsOverride', { width: 1100, height: 950, deviceScaleFactor: 2, mobile: false });
+  await nextFrames(3);
+  if (!await aligned()) throw new Error('缩放窗口后背景没有跟随战斗画幅');
+  await evalJs(`Object.assign(cog.state, { screen: 'title', panel: { k: 'none' } }); true`);
+  await nextFrames(3);
+  if (await evalJs("document.querySelector('.game-backdrop') !== null")) throw new Error('标题页残留战场背景');
 }, async () => true);
 
 ws.close();

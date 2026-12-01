@@ -1,12 +1,11 @@
 import { FOES, mechAmt } from '../model/data';
-import type { CardId, MapNode } from '../model/types';
+import type { CardId, Foe, MapNode } from '../model/types';
 import { G, resetBattleFields } from '../infra/state';
 import { pick, shuffle } from '../infra/util';
 import { runPool } from '../library/stage';
 import { floorOf } from '../map/gen';
 import { shuffleOptions } from '../library/question';
-import { baseIdOf, defOf } from '../cards/registry';
-import { STARTER_PAIR } from '../cards/starter';
+import { defOf } from '../cards/registry';
 import { clearOnceUsed, onceThisFight } from '../cards/powers';
 import { cardKind } from '../cards/kinds';
 import { startTurn } from './deck';
@@ -23,19 +22,16 @@ export function startBattle(nd: MapNode) {
     pick(pool.length ? pool : FOES.filter((f) => f.type === nd.type)),
     floorOf(G.stage, nd.r),
   );
+  beginBattle(e);
+}
 
+/** 无尽测试直接交接下一只敌人，不经过地图节点。 */
+export function beginBattle(e: Foe) {
   G.screen = 'battle';
   resetBattleFields();
   G.lastBattleXp = 0;
   G.enemy = e;
   G.draw = shuffle(G.deck);
-  // 第一场就能试出两种牌序；之后仍按普通抽牌规则。旧存档没有的牌不凭空补。
-  if (G.stage === 1 && nd.r === 0) {
-    for (const id of STARTER_PAIR) {
-      const i = G.draw.findIndex((c) => baseIdOf(c) === id);
-      if (i >= 0) G.draw.push(...G.draw.splice(i, 1));
-    }
-  }
 
   drawBattleQuestions();
   // fog：本场每回合少抽一张。记在场上，手牌上限 / 动画读同一个数。
@@ -94,7 +90,11 @@ export function nextComboQuestion() {
 
   const idx = line.slots[line.at];
   const q = takeQuestion();
-  if (!q) return replayCombo(line);
+  if (!q) {
+    // 已学完整份题库也要能走完塔，不复用掌握题，不虚构答题结果。
+    if (G.practice?.study) for (let at = line.at; at < line.cards.length; at++) line.cards[at].result = 'direct';
+    return replayCombo(line);
+  }
   let view = shuffleOptions(q);
   // 放大镜只在这一场第一次有足够选项时生效。
   if (view.options.length >= 3 && onceThisFight('loupe')) {

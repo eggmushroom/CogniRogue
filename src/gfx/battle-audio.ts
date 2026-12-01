@@ -10,8 +10,14 @@ import discardUrl from '../../assets/sfx/discard.wav';
 import guardUrl from '../../assets/sfx/guard.wav';
 import healUrl from '../../assets/sfx/heal.wav';
 import fizzleUrl from '../../assets/sfx/fizzle.wav';
+import verdictRightUrl from '../../assets/sfx/verdict-right.wav';
+import verdictWrongUrl from '../../assets/sfx/verdict-wrong.wav';
 import victoryUrl from '../../assets/sfx/victory.wav';
 import defeatUrl from '../../assets/sfx/defeat.wav';
+import returnCardUrl from '../../assets/sfx/return-card.wav';
+import routeUrl from '../../assets/sfx/route.wav';
+import purchaseUrl from '../../assets/sfx/purchase.wav';
+import relicUrl from '../../assets/sfx/relic.wav';
 
 // Vite embeds these short clips in the standalone HTML.
 const clips = {
@@ -25,8 +31,14 @@ const clips = {
   guard: { url: guardUrl, gain: 0.26 },
   heal: { url: healUrl, gain: 0.50 },
   fizzle: { url: fizzleUrl, gain: 0.55 },
+  verdictRight: { url: verdictRightUrl, gain: 0.37 },
+  verdictWrong: { url: verdictWrongUrl, gain: 0.41 },
   victory: { url: victoryUrl, gain: 0.53 },
   defeat: { url: defeatUrl, gain: 0.58 },
+  returnCard: { url: returnCardUrl, gain: 0.19 },
+  route: { url: routeUrl, gain: 0.24 },
+  purchase: { url: purchaseUrl, gain: 0.27 },
+  relic: { url: relicUrl, gain: 0.31 },
 };
 type Cue = keyof typeof clips;
 const kinds = Object.keys(clips) as Cue[];
@@ -37,6 +49,7 @@ const VOLUME = 0.86;
 let enabled = readStore(KEY) !== 'off';
 let ctx: AudioContext | undefined;
 let bus: GainNode | undefined;
+let victoryEndsAt = 0;
 const sounds = new Map<Cue, AudioBuffer>();
 const prefetched = new Map<Cue, Promise<ArrayBuffer | null>>();
 const decoding = new Set<Cue>();
@@ -139,7 +152,11 @@ export function playBattleSound(kind: Cue, force?: number, segment = 0) {
     }
     hit.connect(level).connect(bus);
     hit.onended = () => { hit.disconnect(); level.disconnect(); };
-    hit.start();
+    const now = ctx.currentTime;
+    // 过幕时胜利与宝物同时结算，让拾取声等胜利尾音落下再响。
+    const startAt = kind === 'relic' ? Math.max(now, victoryEndsAt) : now;
+    hit.start(startAt);
+    if (kind === 'victory') victoryEndsAt = startAt + sample.duration / hit.playbackRate.value + 0.04;
   } catch {
     // An interrupted audio device should not interrupt the animation.
   }

@@ -29,7 +29,6 @@ export type GameEvent =
   /** 敌人非攻击动作（举盾 / 塞牌 / 强化 / 观察）。 */
   | { t: 'enemyAct'; k: 'def' | 'jam' | 'buff' | 'calm'; n: number }
   | { t: 'power'; id: PowerId }
-  | { t: 'fizzle'; eff?: Eff }
   /**
    * 一句已经算完的结算话术。给「选完牌才收的代价」这类**没有对应状态条**的写入用：
    * 生命条会变，但玩家不知道自己为什么掉了 10 点。文案由 core 给，表现层只负责显示。

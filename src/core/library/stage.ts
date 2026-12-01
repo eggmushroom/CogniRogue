@@ -1,39 +1,50 @@
 import { G } from '../infra/state';
 import { BAL } from '../model/data';
-import type { Question, QuestionBank } from '../model/types';
+import type { ChapterRef, Question, QuestionBank } from '../model/types';
 import { allQuestions, flattenBank, sourceBank } from './bank';
-import { STAGE_MEM, rightCount } from './stagemem';
+import { STAGE_MEM, rightCount, wrongCount } from './stagemem';
 import { selectRunQuestions } from './pool';
 
 /**
  * 本局的**临时题库**。
  *
- * 一局开局时从选中的几个主题里各取一批题，拼成一条有序队列，整局共用这一份池子，
- * 五幕都从它里面抽 —— 幕不再绑定主题（以前五幕对应五章，选 2 个主题就没法摆了）。
+ * 完整塔开局从选中的主题各取一批题，拼成五幕共用的队列。
+ * 章节学习快照含整个题库，各章连续排列；复习快照含自选主题。
  *
  * 队列按主题**连续**排：先把第一个主题走完，再走下一个。所以一局会自然形成
  * 「先啃完这一章，再进下一章」的节奏，而不是几个主题打散混在一起。
  *
  * 池子在开局定死，是**快照**：题库的异步更新永远污染不了当前局，
- * 新题要等下一局开局才会进池。退役也只在建池时生效，局内重复由
- * `MAX_PICK_PER_RUN` 管 —— 局内再筛一次退役会让池子提前见底。
+ * 新增题要等下一局才进池。学习模式按实时答题记忆过滤已经掌握的题。
  */
 
 /**
- * 这道题还能不能抽到：**答对**满 `BAL.retireAt` 次就退役。答错不算。
+ * 已掌握：至少答过 `BAL.retireAt` 次，而且答对严格多于答错。
  *
- * 按题目自己的主题查记忆。题池回退到全部题目时按 `G.stageTopic` 查会记错账 ——
- * 主题轮换之后，同一个 qid 在不同幕会被当成两个不同的题。
+ * 按题目自己的主题查记忆，不能使用界面显示标签。
  *
  * 退役判据只读浏览器里的答题记忆；在线建池时，前端把退役题号交给服务端。
  * 答题事件另行同步给服务端，供题库增量更新读取。
  */
 export function isRetired(q: Question): boolean {
-  return rightCount(q.topic, q.qid) >= BAL.retireAt;
+  const right = rightCount(q.topic, q.qid);
+  const wrong = wrongCount(q.topic, q.qid);
+  return right + wrong >= BAL.retireAt && right > wrong;
+}
+
+/** 当前学习章节由第一个还没掌握的题决定，不和楼层或 Boss 绑定。 */
+export function currentStudyChapter(questions = G.runQuestions, topics = G.topics): ChapterRef | undefined {
+  const first = questions.find(q => !isRetired(q));
+  if (!first) return undefined;
+  return { index: topics.indexOf(first.topic) + 1, total: topics.length, title: first.topicTitle ?? first.topic };
+}
+
+export function studyTopicLabel(): string {
+  return currentStudyChapter()?.title ?? '题库已掌握';
 }
 
 /**
- * 题库有多少题、其中多少道已经答对满 `BAL.retireAt` 次、
+ * 题库有多少题、其中多少道已经掌握、
  * 累计答过多少次、对了多少次。
  *
  * 只数**所查看的题库里出现的主题**：章节记忆按主题名存，切到另一份题库之后，

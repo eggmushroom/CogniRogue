@@ -60,9 +60,15 @@ function rowSize(r: number): number {
  * 抽不到就重抽；真抽不到（n 超过上一行的覆盖能力）时以上一行各列为中心
  * 铺开，宁可少放几个 —— 少一个节点，好过多一条横贯的假路。
  */
-function rowCols(n: number, prev: number[]): number[] {
+function rowCols(n: number, prev: number[], shopParent?: number): number[] {
   const all = Array.from({ length: MAP_COLS }, (_, i) => i);
   const near = (c: number) => prev.some((p) => Math.abs(c - p) <= 1);
+  if (shopParent !== undefined) {
+    // 商店行预留可从同一个上游节点抵达的两列，确保有路绕开店。
+    const fork = shuffle(all.filter((c) => Math.abs(c - shopParent) <= 1)).slice(0, 2);
+    return fork.concat(shuffle(all.filter((c) => near(c) && !fork.includes(c))).slice(0, n - 2))
+      .sort((a, b) => a - b);
+  }
   for (let k = 0; k < 32; k++) {
     const cols = shuffle(all).slice(0, n).sort((a, b) => a - b);
     if (cols.every(near)) return cols;
@@ -91,32 +97,38 @@ function diversify(row: MapNode[], allowRest: boolean) {
 
 /**
  * 生成一幕地图。固定三行：入口战斗（0）、复习点（18）、Boss（19）；
- * 中间 17 行按本幕 `mix` 抽类型。精英不在前 5 行，复习点不连着出。
+ * 中间 17 行按本幕 `mix` 抽类型，早段、晚段各留一处可绕开的商店。
  */
-export function genStage(stage = G.stage): MapNode[][] {
+export function genStage(stage = G.stage, size = MAP_ROWS): MapNode[][] {
   const def = stageOf(stage);
   const entry = Math.floor(MAP_COLS / 2);
   const rows: MapNode[][] = [[{ col: entry, type: 'fight' } as MapNode]];
+  const shopRows = size === MAP_ROWS ? [pick([5, 6, 7, 8]), pick([12, 13, 14, 15, 16])]
+    : size >= 5 ? [Math.floor(size / 2)] : [];
   let cols = [entry];
   let lastRest = false;
   let elites = 0;
 
-  for (let r = 1; r < MAP_ROWS - 1; r++) {
+  for (let r = 1; r < size - 1; r++) {
     // 一行能长出几个节点，取决于上一行铺得开不开：每个父节点左右各带一列。
     // 不设这个上限，rowCols 的"每个都贴着上一行"就永远抽不出来，
     // 只能落到补边那条路上 —— 而那正是长横线的来源。
     const cap = Math.min(MAP_COLS, rows[r - 1].length * 2);
-    cols = rowCols(Math.min(rowSize(r), cap), cols);
+    const shopParent = shopRows.includes(r) ? pick(cols) : undefined;
+    const width = rowSize(r);
+    cols = rowCols(Math.min(shopParent === undefined ? width : Math.max(2, width), cap), cols, shopParent);
+    const shopCol = shopParent === undefined ? -1 : pick(cols.filter((c) => Math.abs(c - shopParent) <= 1));
     const rowRest = lastRest;
     const row = cols.map((c) => {
       let type: NodeType;
-      if (r === MAP_ROWS - 2) type = 'rest';
+      if (c === shopCol) type = 'shop';
+      else if (r === size - 2) type = 'rest';
       else if (r === 1) type = roll() <= 55 ? 'fight' : 'event';
       else type = rollType(r, def.mix, rowRest);
       if (type === 'elite') elites += 1;
       return { col: c, type } as MapNode;
     });
-    if (r !== MAP_ROWS - 2) diversify(row, !rowRest);
+    if (r !== size - 2) diversify(row, !rowRest);
     rows.push(row);
     if (!row.some((nd) => nd.type === 'rest')) lastRest = false;
     else lastRest = true;
@@ -131,12 +143,12 @@ export function genStage(stage = G.stage): MapNode[][] {
   );
   rows.push([{ col: bossCol, type: 'boss' } as MapNode]);
 
-  // 一幕里一只精英都没有会显得太平：精英是增益牌唯一的稳定来源。
+  // 一幕里一只精英都没有会显得太平：精英是途中稳定掉落宝物的节点。
   // 从第 6..14 行里挑一个能改成精英的节点。不能在随机位置直接改：
   // 挑到复习点时会静默失败，整幕仍然没有精英。
   if (def.mix.elite > 0 && !elites) {
     const candidates: MapNode[] = [];
-    for (let r = 6; r <= MAP_ROWS - 6; r++) {
+    for (let r = 6; r <= size - 6; r++) {
       for (const nd of rows[r]) {
         if (nd.type === 'fight' || nd.type === 'event') candidates.push(nd);
       }
@@ -144,16 +156,23 @@ export function genStage(stage = G.stage): MapNode[][] {
     if (candidates.length) pick(candidates).type = 'elite';
   }
 
-  for (let r = 0; r < MAP_ROWS - 1; r++) {
+  for (let r = 0; r < size - 1; r++) {
     const a = rows[r];
     const b = rows[r + 1];
+    const shop = b.findIndex((nd) => nd.type === 'shop');
+    const shopFork = shop < 0 ? undefined : a.find((nd) =>
+      Math.abs(nd.col - b[shop].col) <= 1
+      && b.some((other, j) => j !== shop && Math.abs(nd.col - other.col) <= 1));
     a.forEach((x) => {
       const s = b
         .map((y, j) => ({ j, d: Math.abs(y.col - x.col) }))
         .sort((p, q) => p.d - q.d || p.j - q.j);
       x.next = [s[0].j];
       // 第二条边只在"横向还在一列之内"时开：既是岔路，也不至于变成蜘蛛网
-      if (s[1] && s[1].d <= 1 && roll() <= 62) x.next.push(s[1].j);
+      if (x === shopFork) {
+        const other = s[0].j === shop ? s[1].j : shop;
+        x.next.push(other);
+      } else if (s[1] && s[1].d <= 1 && roll() <= 62) x.next.push(s[1].j);
     });
     b.forEach((y, j) => {
       if (a.some((x) => x.next.includes(j))) return;

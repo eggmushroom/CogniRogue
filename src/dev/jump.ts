@@ -1,7 +1,7 @@
-import { FOES, STAGES } from '../core/model';
+import { BAL, FOES, STAGES } from '../core/model';
 import type { Move, PowerId } from '../core/model';
 import { PACK } from '../core/cards';
-import { G } from '../core/infra';
+import { G, grantGold } from '../core/infra';
 import {
   EVENTS, endRun, enterNode, openCardPick, openReward, startRun,
 } from '../core/journey';
@@ -22,7 +22,7 @@ export function devJump() {
   // 选主题面板：预勾两个，截图里才看得出"勾上是什么样"
   if (d === 'topic') {
     G.panel = {
-      k: 'topic', mode: 'study',
+      k: 'topic', mode: 'test',
       picks: Object.keys(sourceBank().byTopic).slice(0, 2),
     };
     return;
@@ -40,11 +40,22 @@ export function devJump() {
     G.seen = {};
   };
   if (d === 'map') { startRun(); gotoStage(stageArg); return; }
-  if (d === 'rest') { startRun(); G.panel = { k: 'rest' }; return; }
+  if (d === 'shop') {
+    startRun();
+    gotoStage(stageArg);
+    const shop = G.map.flat().find((node) => node.type === 'shop')!;
+    const prev = G.map[shop.r - 1].find((node) => node.next.includes(shop.i))!;
+    G.pos = { r: prev.r, i: prev.i };
+    grantGold(BAL.economy.relicPrice);
+    enterNode(shop.key);
+    return;
+  }
+  if (d === 'rest') { startRun(); gotoStage(stageArg); G.panel = { k: 'rest' }; return; }
   // `?dev=event&ev=notebook`：指定事件。选牌类事件（旧笔记本 / 守夜人）才有
   // "打开面板 → 取消 → 回到事件"这条路径，冒烟测试要能稳定落到它上面。
   if (d === 'event') {
     startRun();
+    gotoStage(stageArg);
     const want = new URLSearchParams(location.search).get('ev');
     const ev = EVENTS.find((e) => e.id === want) ?? EVENTS[0];
     G.panel = { k: 'event', ev };

@@ -1,6 +1,6 @@
 import { cancelPanel } from '../core/combat';
 import { G } from '../core/infra';
-import { ackCardGet, cancelPreview } from '../core/journey';
+import { ackCardGet, cancelPreview, leaveShop } from '../core/journey';
 import type { ExitAction } from './exit-control';
 import { backInLibrary, cancelBankDeletion } from './packio';
 import { closePlan } from './plangen';
@@ -23,6 +23,8 @@ export function panelExit(): ExitAction | null {
       return parent ? back(() => { G.panel = { k: 'settings', ...parent }; }) : close(cancelPanel);
     }
     case 'topic': return back(cancelPanel);
+    case 'test-deck': return back(() => { G.panel = { k: 'topic', mode: 'test', picks: p.picks }; });
+    case 'test-end': return back(() => { G.panel = p.from; });
     case 'cardpick':
       if (p.pick !== undefined) return back(cancelPreview);
       return p.from ? back(cancelPanel) : close(cancelPanel);
@@ -34,7 +36,13 @@ export function panelExit(): ExitAction | null {
       return from ? back(() => { G.panel = { k: 'report', data: from }; })
         : close(() => { G.panel = { k: 'none' }; });
     }
-    case 'cardget': return close(ackCardGet);
+    case 'relics': {
+      const from = p.from;
+      return from ? back(() => { G.panel = { k: 'report', data: from }; })
+        : close(() => { G.panel = { k: 'none' }; });
+    }
+    case 'cardget': return p.returnShop ? back(ackCardGet) : close(ackCardGet);
+    case 'shop': return close(leaveShop);
     default: return null;
   }
 }

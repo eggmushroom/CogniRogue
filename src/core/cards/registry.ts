@@ -7,10 +7,10 @@ import { BASICS } from './basics';
 /**
  * 手牌定义只有一种形状：`CardDef`。PACK / BASICS / JUNK 是三个**池**，不是三套框架：
  *   · PACK    可获取的知识卡（战后奖励、事件、藏书票）
- *   · BASICS  开局牌组的 8 张实例（不可获取，可精炼、遗忘）
+ *   · BASICS  开局牌组的基础牌（不进奖励池，可精炼、遗忘）
  *   · JUNK    杂念等状态牌（不进奖励池）
  * 查表只走这一张 Map；新增手牌就是往对应的池里加一张 CardDef。
- * 增益（能力牌）不在这张表里，它走 `PowerDef`，见 `model/data.ts` 的 `POWERS`。
+ * 宝物不在这张牌表里，它走 `PowerDef`，见 `model/data.ts` 的 `POWERS`。
  */
 const JUNK: CardDef = {
   id: '__junk', name: '杂念', effects: {},

@@ -3,7 +3,7 @@ import { readStore, writeStore } from '../infra/storage';
 import { MODE_BY_ID, NODE_META, POWER_BY_ID, STAGES, STAGE_ROWS } from '../model/data';
 import { MAP_COLS, floorOf } from '../map';
 import { isKnownCardId } from '../cards/registry';
-import { runLabel } from '../library/stage';
+import { runLabel, studyTopicLabel } from '../library/stage';
 import type { GameState, MapNode, ModeId, PowerId } from '../model/types';
 
 /**
@@ -25,9 +25,13 @@ type SavedFields = Pick<GameState,
 
 interface Snapshot extends SavedFields {
   v: typeof SNAP_V;
+  /** 本版本早期的断点没有钱包，续档时使用初始余额。 */
+  gold?: GameState['gold'];
   /** 可选：旧断点只在节点间落盘，可用该断点的发题记录补回。 */
   qAnswered?: GameState['qAnswered'];
-  /** 「每幕一次」「整局一次」的增益记账；不存则读档后可再用。每场一次的不存 */
+  /** 旧的五幕断点没有此字段，继续按原有路线运行。 */
+  practice?: NonNullable<GameState['practice']>;
+  /** 「每幕一次」「整局一次」的宝物记账；不存则读档后可再用。每场一次的不存 */
   onceStage: string[];
   onceRun: string[];
 }
@@ -58,6 +62,7 @@ export function saveRun() {
     mode: G.mode,
     hp: G.hp,
     maxHp: G.maxHp,
+    gold: G.gold,
     deck: G.deck,
     powers: G.powers,
     map: G.map,
@@ -81,6 +86,7 @@ export function saveRun() {
     runCursor: G.runCursor,
     qAnswered: G.qAnswered,
     qSolved: G.qSolved,
+    ...(G.practice ? { practice: G.practice } : {}),
     onceStage: usedIds(G.onceStage),
     onceRun: usedIds(G.onceRun),
     upGrade: G.upGrade,
@@ -111,7 +117,7 @@ function computeInfo(): SaveInfo | null {
   const r = s.pos ? s.pos.r : 0;
   return {
     stage: s.stage,
-    stageName: stage.name,
+    stageName: s.practice && !s.practice.study ? '主题复习' : stage.name,
     // 层号统一走 floorOf，别在这里重写公式
     floor: floorOf(s.stage, r),
     hp: s.hp,
@@ -127,6 +133,7 @@ export function resumeRun(): boolean {
     deck: s.deck, map: s.map, pos: s.pos, seen: s.seen,
     eventsSeen: s.eventsSeen,
     hp: s.hp, maxHp: s.maxHp,
+    ...(s.gold !== undefined ? { gold: s.gold } : {}),
     powers: s.powers,
     topicWrong: s.topicWrong, qPicked: s.qPicked, answerDraws: s.answerDraws,
     onceStage: usedTable(s.onceStage),
@@ -137,8 +144,12 @@ export function resumeRun(): boolean {
     topics: s.topics, runQueue: s.runQueue, runQuestions: s.runQuestions, runCursor: s.runCursor,
     qAnswered: s.qAnswered ?? Object.fromEntries(s.runQueue.filter((qid) => s.qPicked[qid] > 0).map((qid) => [qid, true])),
     qSolved: s.qSolved, runBankId: s.runBankId, runId: s.runId,
-    stageTopic: runLabel(s.topics),
+    practice: s.practice ?? null,
+    stageTopic: runLabel(s.practice
+      ? s.topics.map(topic => s.runQuestions.find(q => q.topic === topic)?.topicTitle ?? topic)
+      : s.topics),
   });
+  if (G.practice?.study) G.stageTopic = studyTopicLabel();
   return true;
 }
 
@@ -186,8 +197,22 @@ function readSnapshot(): Snapshot | null {
   if (!isRecord(s) || s.v !== SNAP_V) return null;
   if (!Number.isInteger(s.stage) || s.stage < 1 || s.stage > STAGES.length) return null;
   if (s.mode !== null && !(typeof s.mode === 'string' && !!MODE_BY_ID[s.mode as ModeId])) return null;
+  if (!Array.isArray(s.topics) || !s.topics.every(topic => typeof topic === 'string')) return null;
+  if (s.practice !== undefined) {
+    const p = s.practice;
+    if (!isRecord(p) || !s.topics.length
+      || !Number.isSafeInteger(p.battle) || p.battle < 0 || !isNonNegRecord(p.lastAsked)
+      || Object.values(p.lastAsked).some(n => !Number.isSafeInteger(n) || n > p.battle)
+      || (p.lastQuestion !== undefined &&
+        (typeof p.lastQuestion !== 'string' || !Object.hasOwn(p.lastAsked, p.lastQuestion)))) return null;
+    // 旧版学习短关不接到五幕地图；答题记忆独立保存，照常保留。
+    if (p.study === true ? s.mode !== 'study'
+      : p.study !== undefined || s.mode !== 'review' || s.stage !== 1) return null;
+  }
   if (!isNum(s.hp) || !isNum(s.maxHp) || s.hp <= 0 || s.maxHp <= 0 || s.hp > s.maxHp) return null;
-  if (!Array.isArray(s.map) || s.map.length !== STAGE_ROWS) return null;
+  if (s.gold !== undefined && (!Number.isSafeInteger(s.gold) || s.gold < 0)) return null;
+  if (!Array.isArray(s.map) || (s.practice && !s.practice.study
+    ? s.map.length < 4 || s.map.length > STAGE_ROWS : s.map.length !== STAGE_ROWS)) return null;
   // key 与数组位置对不上能过形状校验，但点下去取到 undefined
   if (!s.map.every((row, r) => Array.isArray(row)
     && row.length > 0 && row.length <= MAP_COLS
@@ -196,7 +221,8 @@ function readSnapshot(): Snapshot | null {
       && (nd.col as number) >= 0 && (nd.col as number) < MAP_COLS))) return null;
   // 入口与 Boss 各行只有一个节点，坏档在这里没有可点的下一步
   if (s.map[0].length !== 1 || s.map[0][0].type !== 'fight') return null;
-  if (s.map[STAGE_ROWS - 1].length !== 1 || s.map[STAGE_ROWS - 1][0].type !== 'boss') return null;
+  const boss = s.map[s.map.length - 1];
+  if (boss.length !== 1 || boss[0].type !== 'boss') return null;
   // next 越界能过节点校验，drawMap 读 G.map[r+1][99] 会抛异常
   for (let r = 0; r < s.map.length - 1; r++) {
     for (const nd of s.map[r]) {
@@ -209,7 +235,7 @@ function readSnapshot(): Snapshot | null {
   if (!Array.isArray(s.deck) || !s.deck.length) return null;
   if (!s.deck.every(isCardId)) return null;
   if (!s.deck.every((id) => isKnownCardId(id))) return null;
-  // 增益只能是认识的 id 且不重复
+  // 宝物保留旧字段名，必须是已知 id 且不重复。
   if (!Array.isArray(s.powers)) return null;
   if (!s.powers.every((id) => typeof id === 'string' && !!POWER_BY_ID[id])) return null;
   if (new Set(s.powers).size !== s.powers.length) return null;
@@ -226,6 +252,9 @@ function readSnapshot(): Snapshot | null {
       && typeof q.explain === 'string')) return null;
   if (s.runQueue.length !== s.runQuestions.length
     || s.runQueue.some((qid, i) => qid !== s.runQuestions[i]?.qid)) return null;
+  if (s.practice && (!s.runQuestions.length || !Number.isSafeInteger(s.runCursor)
+    || s.runCursor < 0 || s.runCursor > s.runQueue.length
+    || s.runQuestions.some(q => !s.topics.includes(q.topic)))) return null;
   if (s.qAnswered !== undefined &&
     (!isRecord(s.qAnswered) || !Object.values(s.qAnswered).every((value) => value === true))) return null;
   if (!isRecord(s.qSolved) || !Object.values(s.qSolved).every((value) => value === true)) return null;
@@ -242,7 +271,7 @@ function readSnapshot(): Snapshot | null {
   }
   if (s.pos !== null) {
     if (!isRecord(s.pos) || !Number.isInteger(s.pos.r) || !Number.isInteger(s.pos.i)) return null;
-    if (s.pos.r < 0 || s.pos.r >= STAGE_ROWS) return null;
+    if (s.pos.r < 0 || s.pos.r >= s.map.length) return null;
     if (s.pos.i < 0 || s.pos.i >= s.map[s.pos.r].length) return null;
   }
   return s;

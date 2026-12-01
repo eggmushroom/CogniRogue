@@ -131,9 +131,9 @@ export interface CardDef {
   type?: CardType;
 }
 
-/** 增益：整局生效，不抽、不占牌位；只由精英和幕 Boss 掉落。 */
 export type ModeId = 'study' | 'review' | 'test';
 
+/** 宝物：一局内每种只持有一件，不抽、不占牌位。 */
 export type PowerId =
   | 'index' | 'mirrorcard' | 'lamp'
   | 'paperweight' | 'dogear' | 'bookmark' | 'sticky' | 'syllabus' | 'eraser'
@@ -147,10 +147,10 @@ export type PowerId =
   | 'feather' | 'ink' | 'archive' | 'seed' | 'ribbon';
 
 /**
- * 增益多久兑现一次：`always` 常驻（由 `rulesOf` 折成数字）、`fight` 每场一次、
+ * 宝物多久兑现一次：`always` 常驻（由 `rulesOf` 折成数字）、`fight` 每场一次、
  * `stage` 每幕一次、`run` 整局一次、`instant` 拾取即结算。
  *
- * stagecheck 会检查声明 `always` 的增益是否真的进了 `rulesOf`，否则构建失败。
+ * stagecheck 会检查声明 `always` 的宝物是否真的进了 `rulesOf`，否则构建失败。
  */
 export type PowerScope = 'always' | 'fight' | 'stage' | 'run' | 'instant';
 
@@ -163,7 +163,7 @@ export interface PowerDef {
    * 那三行字一旦开始解释设计，就成了作者在自言自语。
    */
   desc?: string;
-  /** 增益的效果句 */
+  /** 宝物的效果句 */
   card: string;
   color: string;
   /** 多久兑现一次。见 `PowerScope` */
@@ -299,6 +299,8 @@ export interface EventOpt {
    * 就该知道这一下付不付得起。
    */
   payHp?: number;
+  /** 除生命代价外的不可选原因；返回 null 表示没有限制。 */
+  blocked?: () => string | null;
   /** 返回 null 表示这个选项没有被消费，面板留在原地让玩家重选 */
   run: () => string | null;
 }
@@ -307,10 +309,11 @@ export interface EventDef {
   id: string;
   title: string;
   text: string;
+  minStage?: number;
   opts: EventOpt[];
 }
 
-export type NodeType = 'fight' | 'elite' | 'rest' | 'event' | 'boss';
+export type NodeType = 'fight' | 'elite' | 'rest' | 'event' | 'shop' | 'boss';
 
 export interface MapNode {
   r: number;
@@ -362,8 +365,31 @@ export interface RunGrowth {
   victory: number;
 }
 
+export interface ChapterRef {
+  index: number;
+  total: number;
+  title: string;
+}
+
+export interface PracticeRun {
+  /** 学习走完整五幕，未标记的是自选主题复习短关。 */
+  study?: true;
+  battle: number;
+  lastAsked: Record<string, number>;
+  /** 学习题源见底时避免紧接着重复上一题。 */
+  lastQuestion?: string;
+}
+
+export interface EndlessTest {
+  kills: number;
+  firstCorrect: number;
+}
+
 export interface ReportData {
   win: boolean;
+  test?: EndlessTest & { reason: 'quit' | 'dead'; answered: number; total: number };
+  practice?: true;
+  study?: { remaining: number; total: number };
   /** 死在第几层（1..100）。Boss 处死掉记的是 Boss 那一层 */
   floor: number;
   /** 走到第几幕（1..5） */
@@ -381,13 +407,14 @@ export interface ReportData {
   mastery: number;
   rows: ReportRow[];
   growth: RunGrowth;
-  /** 这一局拿到的增益 id；展示层按 id 查名字 / 颜色。 */
+  /** 本局收集的宝物 id。 */
   powers: PowerId[];
   verdict: string;
 }
 
 /** 选牌面板取消后回到哪里；不写表示直接关闭（调试入口 / 没有来源）。 */
 export type CardPickFrom = { k: 'rest' } | { k: 'event'; ev: EventDef };
+export type CardPickMode = 'up' | 'rm' | 'copy';
 
 /** 一个可编辑的单行字段：值和光标位置。表现层（`scenes/textfield.ts`）照这个形状画。 */
 export interface EditField {
@@ -414,7 +441,7 @@ export interface ModelForm {
 
 export interface ComboCard {
   id: CardId;
-  result: 'pending' | 'right' | 'wrong' | 'skipped';
+  result: 'pending' | 'right' | 'wrong' | 'skipped' | 'direct';
   /** 已提交的答案快照，等整批答完才结算。 */
   response?: { choice: number; q: Question; view: QView };
   /** 只给实际发动的牌，保留到整组弃置。 */
@@ -423,42 +450,59 @@ export interface ComboCard {
 }
 
 export interface Combo {
-  /** 原始手牌下标，在整批弃牌前保持不变。 */
+  /** 原始手牌下标，在整组记账前保持不变；筛掉的牌只先从画面离场。 */
   slots: number[];
   cards: ComboCard[];
+  /** 原始连招索引；没有当前展示或执行的牌时为 -1。 */
   at: number;
-  phase: 'answer' | 'stamp' | 'effect' | 'discard';
+  phase: 'answer' | 'stamp' | 'filter' | 'effect' | 'discard';
   misses: number;
 }
 
+export type ShopOffer = ({ k: 'card'; id: CardId } | { k: 'relic'; id: PowerId }) & {
+  price: number;
+  sold?: boolean;
+};
+
+interface ShopPanel {
+  k: 'shop';
+  offers: ShopOffer[];
+  notice?: string;
+}
+
+type QuestionPanel = { k: 'question'; idx: number; qid: string; topic: string; q: Question; view: QView };
+
 export type Panel =
   | { k: 'none' }
-  /** 开局选模式：学习 2 / 复习 1 / 测试 0 个初始增益，其余规则不变。 */
-  | { k: 'boon' }
+  | { k: 'boon'; msg?: string }
   /**
    * 开局选主题。`picks` 是**勾选顺序**，不是集合：先勾的先出题，
    * 所以顺序有语义，别改成排序后存。
    */
-  | { k: 'topic'; mode: ModeId | null; picks: string[]; msg?: string; loading?: boolean }
+  | { k: 'topic'; mode: 'review' | 'test'; picks: string[]; msg?: string }
+  | { k: 'test-deck'; picks: string[]; deck: CardId[]; msg?: string }
+  | { k: 'test-end'; from: QuestionPanel | { k: 'none' } }
   /** `q` 是点开那一刻抽到的题目快照，答题期间不随题库变。 */
-  | { k: 'question'; idx: number; qid: string; topic: string; q: Question; view: QView }
-  | { k: 'reward'; cards: CardDef[]; ledger?: boolean }
+  | QuestionPanel
+  | { k: 'reward'; cards: CardDef[]; ledger?: boolean; gold?: number }
+  | ShopPanel
+  | { k: 'relics'; from?: ReportData }
   /**
    * 精英 / Boss 掉落；只有一个 id，没有"要不要拿"。
    *
-   * `cards` 是这张增益当场塞进牌组的卡（藏书那种）：这一屏先讲增益本身，
+   * `cards` 是宝物当场放进牌组的卡：这一屏先展示宝物本身，
    * 关掉之后再把那几张牌的牌面摆出来，否则玩家只知道「藏书 生效」。
    */
-  | { k: 'powerdrop'; id: PowerId; cards?: CardId[] }
+  | { k: 'powerdrop'; id: PowerId; cards?: CardId[]; gold?: number }
   /**
    * 白送进牌组的卡。
    *
    * 早先只把卡名塞进一句会飘走的提示里，玩家读完也不知道那张牌打出来是几点 ——
    * 名字不等于牌面。这一屏把卡本身摆出来，看过才回到节点。
    */
-  | { k: 'cardget'; ids: CardId[]; note?: string }
+  | { k: 'cardget'; ids: CardId[]; note?: string; title?: string; returnShop?: ShopPanel }
   | { k: 'rest' }
-  | { k: 'cardpick'; mode: 'up' | 'rm'; from?: CardPickFrom; pick?: number }
+  | { k: 'cardpick'; mode: CardPickMode; from?: CardPickFrom; pick?: number }
   | { k: 'event'; ev: EventDef }
   | { k: 'deck' }
   | { k: 'pile'; kind: 'draw' | 'discard' }
@@ -540,19 +584,25 @@ export interface PlanView {
 
 export interface GameState {
   screen: 'title' | 'map' | 'battle' | 'report' | 'atlas';
-  /** 开局模式，决定开局塞哪几个增益 */
+  /** 开局模式，决定初始宝物。 */
   mode: ModeId | null;
   /** 当前幕（1..5）；地图只装这一幕的 20 行，层号由 `floorOf()` 换算成 1..100。 */
   stage: number;
-  /** 这一幕对应哪一章，只决定 BANK 是哪一份，不影响卡面数值。 */
+  /** 当前章节或所选主题的显示名。 */
   stageTopic: string;
+  /** 学习章节或短复习。 */
+  practice: PracticeRun | null;
+  /** 无尽测试单局状态，不写入节点存档。 */
+  endless: EndlessTest | null;
   panel: Panel;
   /** 牌组：只有 id；精炼过的那一张带 `+` 后缀，所以精炼只作用于被挑中的那张。 */
   deck: CardId[];
-  /** 这一局拿到的增益，跨战斗保留，新开一局才清。 */
+  /** 这一局持有的宝物。沿用 powers 存档字段，跨战斗保留，新局重置。 */
   powers: PowerId[];
   hp: number;
   maxHp: number;
+  /** 局内钱包：跨幕保留，不带进下一局。 */
+  gold: number;
   block: number;
   stamina: number;
   /** 排牌阶段的手牌下标，按点击顺序。 */
@@ -581,7 +631,7 @@ export interface GameState {
   /** 本局每题被抽到几次；到 3 次不再进新题池。跨场保留，`startRun` 清。 */
   qPicked: Record<string, number>;
   /**
-   * 这一局选中的主题，开局定死。幕不再绑定主题，整局共用一份临时题库。
+   * 开局固定的抽题范围：学习为一个章节，复习/测试为玩家所选主题。
    */
   topics: string[];
   /** 本局临时题库：题号队列，按主题连续排列。开局建一次，整局只消费不重建。 */
@@ -596,8 +646,7 @@ export interface GameState {
   /** 本局实际提交过答案的题号（对错都算；不把抽取或重答当成覆盖新题）。 */
   qAnswered: Record<string, true>;
   /**
-   * 本局已经答对过的题：答对即出局，这一局不再抽它，把位置让给还没学会的。
-   * 局内每道题最多答对一次，所以它只增不减；`startRun` 清。
+   * 本局已经答对过的题：优先让位给没答对的题，题池用尽时才复用。
    */
   qSolved: Record<string, true>;
   topicWrong: Record<string, number>;

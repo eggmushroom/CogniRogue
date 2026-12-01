@@ -14,6 +14,16 @@ canvas {
   outline: none;
 }
 
+#game {
+  position: relative;
+  z-index: 1;
+}
+
+.game-backdrop {
+  position: fixed;
+  pointer-events: none;
+}
+
 #boot {
   position: fixed;
   inset: 0;

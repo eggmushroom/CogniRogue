@@ -93,10 +93,10 @@ const RULES = [
   },
   {
     id: 'state/single-writer',
-    why: '玩家资源只有 infra/write.ts 一个写入口，血量/格挡的上下限与日志才不会各写一遍',
+    why: '玩家资源只有 infra/write.ts 一个写入口，血量/格挡/金币的边界才不会各写一遍',
     applies: (rel) => core(rel) && ts(rel),
     owners: ['src/core/infra/write.ts'],
-    ban: /\bG\.(?:hp|block|maxHp)\s*(?:[+\-*/]?=|\+\+|--)(?!=)/g,
+    ban: /\bG\.(?:hp|block|maxHp|gold)\s*(?:[+\-*/]?=|\+\+|--)(?!=)/g,
   },
   {
     id: 'state/stamina-writer',

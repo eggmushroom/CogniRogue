@@ -38,6 +38,7 @@ export const stageOf = (i: number): StageDef => STAGES[Math.max(0, Math.min(STAG
 
 /**
  * 敌人表：按幕分组，一幕内「小怪 → 精英 → Boss」；moves 是循环表，下一步可见。
+ * 前两幕保留入门强度；第三幕起提高生命和攻击，应对成型牌组及成长奖励。
  */
 export const FOES: FoeTpl[] = [
 
@@ -107,105 +108,105 @@ export const FOES: FoeTpl[] = [
 
   /* ── 第 3 幕 · 报刊与副本 ── */
   {
-    key: 'ghostprint', name: '影印', type: 'fight', art: 'shard', stage: 3, tag: '普通', hp: 65, hpStep: 1, dmg: 12, moves: [{ k: 'atk', add: -6, times: 3 }], mech: 'thorns', mechV: 1, hue: 205,
+    key: 'ghostprint', name: '影印', type: 'fight', art: 'shard', stage: 3, tag: '普通', hp: 85, hpStep: 1, dmg: 16, moves: [{ k: 'atk', add: -6, times: 3 }], mech: 'thorns', mechV: 1, hue: 205,
   },
   {
-    key: 'typeblock', name: '铅字块', type: 'fight', art: 'typeblock', stage: 3, tag: '普通', hp: 76, hpStep: 2, dmg: 12, moves: [{ k: 'def', v: 14 }, { k: 'atk', add: 1 }],
+    key: 'typeblock', name: '铅字块', type: 'fight', art: 'typeblock', stage: 3, tag: '普通', hp: 96, hpStep: 2, dmg: 16, moves: [{ k: 'def', v: 14 }, { k: 'atk', add: 1 }],
   },
   {
-    key: 'compositor', name: '排字工', type: 'fight', art: 'examiner', stage: 3, tag: '普通', hp: 70, hpStep: 2, dmg: 13, moves: [{ k: 'atk' }, { k: 'jam', n: 2 }], mech: 'pierce', hue: 205,
+    key: 'compositor', name: '排字工', type: 'fight', art: 'examiner', stage: 3, tag: '普通', hp: 90, hpStep: 2, dmg: 17, moves: [{ k: 'atk' }, { k: 'jam', n: 2 }], mech: 'pierce', hue: 205,
   },
   {
-    key: 'carbon', name: '复写纸', type: 'fight', art: 'moth', stage: 3, tag: '普通', hp: 63, hpStep: 2, dmg: 12, moves: [{ k: 'atk', add: 1 }, { k: 'atk', add: 1 }], hue: 205,
+    key: 'carbon', name: '复写纸', type: 'fight', art: 'moth', stage: 3, tag: '普通', hp: 83, hpStep: 2, dmg: 16, moves: [{ k: 'atk', add: 1 }, { k: 'atk', add: 1 }], hue: 205,
   },
   {
-    key: 'inkroller', name: '滚墨兽', type: 'fight', art: 'inkroller', stage: 3, tag: '普通', hp: 71, hpStep: 2, dmg: 12, moves: [{ k: 'def', v: 11 }, { k: 'atk', add: 4 }],
+    key: 'inkroller', name: '滚墨兽', type: 'fight', art: 'inkroller', stage: 3, tag: '普通', hp: 91, hpStep: 2, dmg: 16, moves: [{ k: 'def', v: 11 }, { k: 'atk', add: 4 }],
   },
   {
-    key: 'typeswarm', name: '游字群', type: 'fight', art: 'typeswarm', stage: 3, tag: '普通', hp: 66, hpStep: 2, dmg: 12, moves: [{ k: 'atk', add: -7, times: 3 }, { k: 'def', v: 9 }, { k: 'jam', n: 1 }],
+    key: 'typeswarm', name: '游字群', type: 'fight', art: 'typeswarm', stage: 3, tag: '普通', hp: 86, hpStep: 2, dmg: 16, moves: [{ k: 'atk', add: -7, times: 3 }, { k: 'def', v: 9 }, { k: 'jam', n: 1 }],
   },
   {
-    key: 'duplex', name: '双面印刷机', type: 'elite', art: 'examiner', stage: 3, tag: '精英', hp: 123, hpStep: 3, dmg: 15, moves: [{ k: 'atk', add: -7, times: 3 }, { k: 'def', v: 16 }], mech: 'thorns', mechV: 3, hue: 210,
+    key: 'duplex', name: '双面印刷机', type: 'elite', art: 'examiner', stage: 3, tag: '精英', hp: 143, hpStep: 3, dmg: 19, moves: [{ k: 'atk', add: -7, times: 3 }, { k: 'def', v: 16 }], mech: 'thorns', mechV: 3, hue: 210,
   },
   {
-    key: 'stereotype', name: '铅版巨人', type: 'elite', art: 'inquisitor', stage: 3, tag: '精英', hp: 132, hpStep: 3, dmg: 16, moves: [{ k: 'atk', add: 4 }, { k: 'buff', v: 2 }], mech: 'haste', hue: 205,
+    key: 'stereotype', name: '铅版巨人', type: 'elite', art: 'inquisitor', stage: 3, tag: '精英', hp: 152, hpStep: 3, dmg: 20, moves: [{ k: 'atk', add: 4 }, { k: 'buff', v: 2 }], mech: 'haste', hue: 205,
   },
   {
-    key: 'rotary', name: '轮转机', type: 'elite', art: 'rotary', stage: 3, tag: '精英', hp: 128, hpStep: 3, dmg: 15, moves: [{ k: 'def', v: 15 }, { k: 'atk', add: -6, times: 2 }, { k: 'atk', add: 5 }],
+    key: 'rotary', name: '轮转机', type: 'elite', art: 'rotary', stage: 3, tag: '精英', hp: 148, hpStep: 3, dmg: 19, moves: [{ k: 'def', v: 15 }, { k: 'atk', add: -6, times: 2 }, { k: 'atk', add: 5 }],
   },
   {
-    key: 'imprinter', name: '压印之主', type: 'boss', art: 'imprinter', stage: 3, tag: 'BOSS', hp: 162, hpStep: 4, dmg: 17, moves: [{ k: 'atk' }, { k: 'atk', add: -8, times: 3 }, { k: 'def', v: 18 }], mech: 'thorns', mechV: 3, hue: 195,
+    key: 'imprinter', name: '压印之主', type: 'boss', art: 'imprinter', stage: 3, tag: 'BOSS', hp: 182, hpStep: 4, dmg: 21, moves: [{ k: 'atk' }, { k: 'atk', add: -8, times: 3 }, { k: 'def', v: 18 }], mech: 'thorns', mechV: 3, hue: 195,
   },
 
   /* ── 第 4 幕 · 修复室 ── */
   {
-    key: 'gluebeast', name: '胶合兽', type: 'fight', art: 'grub', stage: 4, tag: '普通', hp: 86, hpStep: 2, dmg: 14, moves: [{ k: 'atk' }, { k: 'def', v: 16 }], hue: 20,
+    key: 'gluebeast', name: '胶合兽', type: 'fight', art: 'grub', stage: 4, tag: '普通', hp: 126, hpStep: 2, dmg: 22, moves: [{ k: 'atk' }, { k: 'def', v: 16 }], hue: 20,
   },
   {
-    key: 'stitchdoll', name: '缝线傀儡', type: 'fight', art: 'moth', stage: 4, tag: '普通', hp: 91, hpStep: 2, dmg: 14, moves: [{ k: 'atk', add: -6, times: 2 }, { k: 'buff', v: 2 }], mech: 'haste', hue: 25,
+    key: 'stitchdoll', name: '缝线傀儡', type: 'fight', art: 'moth', stage: 4, tag: '普通', hp: 131, hpStep: 2, dmg: 22, moves: [{ k: 'atk', add: -6, times: 2 }, { k: 'buff', v: 2 }], mech: 'haste', hue: 25,
   },
   {
-    key: 'leathercover', name: '皮革封面', type: 'fight', art: 'shard', stage: 4, tag: '普通', hp: 100, hpStep: 2, dmg: 14, moves: [{ k: 'def', v: 18 }, { k: 'atk', add: 3 }], mech: 'bulwark', mechV: 10, hue: 25,
+    key: 'leathercover', name: '皮革封面', type: 'fight', art: 'shard', stage: 4, tag: '普通', hp: 140, hpStep: 2, dmg: 22, moves: [{ k: 'def', v: 18 }, { k: 'atk', add: 3 }], mech: 'bulwark', mechV: 10, hue: 25,
   },
   {
-    key: 'gluepot', name: '熔胶炉', type: 'fight', art: 'gluepot', stage: 4, tag: '普通', hp: 80, hpStep: 2, dmg: 15, moves: [{ k: 'atk', add: 3 }, { k: 'atk', add: 3 }],
+    key: 'gluepot', name: '熔胶炉', type: 'fight', art: 'gluepot', stage: 4, tag: '普通', hp: 120, hpStep: 2, dmg: 23, moves: [{ k: 'atk', add: 3 }, { k: 'atk', add: 3 }],
   },
   {
-    key: 'waxcrab', name: '封蜡蟹', type: 'fight', art: 'waxcrab', stage: 4, tag: '普通', hp: 93, hpStep: 2, dmg: 14, moves: [{ k: 'def', v: 16 }, { k: 'atk', add: -5, times: 2 }],
+    key: 'waxcrab', name: '封蜡蟹', type: 'fight', art: 'waxcrab', stage: 4, tag: '普通', hp: 133, hpStep: 2, dmg: 22, moves: [{ k: 'def', v: 16 }, { k: 'atk', add: -5, times: 2 }],
   },
   {
-    key: 'needlejack', name: '针线人偶', type: 'fight', art: 'needlejack', stage: 4, tag: '普通', hp: 84, hpStep: 2, dmg: 14, moves: [{ k: 'atk', add: 2 }, { k: 'def', v: 12 }, { k: 'atk', add: -8, times: 3 }],
+    key: 'needlejack', name: '针线人偶', type: 'fight', art: 'needlejack', stage: 4, tag: '普通', hp: 124, hpStep: 2, dmg: 22, moves: [{ k: 'atk', add: 2 }, { k: 'def', v: 12 }, { k: 'atk', add: -8, times: 3 }],
   },
   {
-    key: 'binder', name: '装订师', type: 'elite', art: 'examiner', stage: 4, tag: '精英', hp: 147, hpStep: 3, dmg: 17, moves: [{ k: 'atk', add: 3 }, { k: 'def', v: 18 }, { k: 'atk', add: -7, times: 2 }], mech: 'bulwark', mechV: 12, hue: 25,
+    key: 'binder', name: '装订师', type: 'elite', art: 'examiner', stage: 4, tag: '精英', hp: 187, hpStep: 3, dmg: 25, moves: [{ k: 'atk', add: 3 }, { k: 'def', v: 18 }, { k: 'atk', add: -7, times: 2 }], mech: 'bulwark', mechV: 12, hue: 25,
   },
   {
-    key: 'press', name: '压书机', type: 'elite', art: 'inquisitor', stage: 4, tag: '精英', hp: 157, hpStep: 3, dmg: 18, moves: [{ k: 'atk', add: 5 }, { k: 'buff', v: 3 }], mech: 'haste', hue: 20,
+    key: 'press', name: '压书机', type: 'elite', art: 'inquisitor', stage: 4, tag: '精英', hp: 197, hpStep: 3, dmg: 26, moves: [{ k: 'atk', add: 5 }, { k: 'buff', v: 3 }], mech: 'haste', hue: 20,
   },
   {
-    key: 'seamcutter', name: '裁书剪', type: 'elite', art: 'seamcutter', stage: 4, tag: '精英', hp: 152, hpStep: 3, dmg: 17, moves: [{ k: 'atk', add: 6 }, { k: 'def', v: 15 }, { k: 'atk', add: -6, times: 2 }],
+    key: 'seamcutter', name: '裁书剪', type: 'elite', art: 'seamcutter', stage: 4, tag: '精英', hp: 192, hpStep: 3, dmg: 25, moves: [{ k: 'atk', add: 6 }, { k: 'def', v: 15 }, { k: 'atk', add: -6, times: 2 }],
   },
   {
-    key: 'bound', name: '装订之兽', type: 'boss', art: 'bound', stage: 4, tag: 'BOSS', hp: 201, hpStep: 4, dmg: 19, moves: [{ k: 'atk' }, { k: 'def', v: 20 }, { k: 'atk', add: -7, times: 2 }], mech: 'bulwark', mechV: 14, hue: 25,
+    key: 'bound', name: '装订之兽', type: 'boss', art: 'bound', stage: 4, tag: 'BOSS', hp: 241, hpStep: 4, dmg: 27, moves: [{ k: 'atk' }, { k: 'def', v: 20 }, { k: 'atk', add: -7, times: 2 }], mech: 'bulwark', mechV: 14, hue: 25,
   },
 
   /* ── 第 5 幕 · 禁书区 ── */
   {
-    key: 'whisperer', name: '低语者', type: 'fight', art: 'examiner', stage: 5, tag: '普通', hp: 104, hpStep: 2, dmg: 16, moves: [{ k: 'jam', n: 2 }, { k: 'atk', add: 2 }], hue: 320,
+    key: 'whisperer', name: '低语者', type: 'fight', art: 'examiner', stage: 5, tag: '普通', hp: 164, hpStep: 2, dmg: 28, moves: [{ k: 'jam', n: 2 }, { k: 'atk', add: 2 }], hue: 320,
   },
   {
-    key: 'blankleaf', name: '空页', type: 'fight', art: 'shard', stage: 5, tag: '普通', hp: 112, hpStep: 2, dmg: 16, moves: [{ k: 'atk', add: 1 }, { k: 'def', v: 20 }], hue: 320,
+    key: 'blankleaf', name: '空页', type: 'fight', art: 'shard', stage: 5, tag: '普通', hp: 172, hpStep: 2, dmg: 28, moves: [{ k: 'atk', add: 1 }, { k: 'def', v: 20 }], hue: 320,
   },
   {
-    key: 'ashencopy', name: '灰烬的抄本', type: 'fight', art: 'grub', stage: 5, tag: '普通', hp: 99, hpStep: 2, dmg: 16, moves: [{ k: 'atk', add: -6, times: 3 }], mech: 'pierce', hue: 300,
+    key: 'ashencopy', name: '灰烬的抄本', type: 'fight', art: 'grub', stage: 5, tag: '普通', hp: 159, hpStep: 2, dmg: 28, moves: [{ k: 'atk', add: -6, times: 3 }], mech: 'pierce', hue: 300,
   },
   {
-    key: 'fgotten', name: '遗忘的读者', type: 'fight', art: 'moth', stage: 5, tag: '普通', hp: 95, hpStep: 1, dmg: 16, moves: [{ k: 'atk' }, { k: 'jam', n: 2 }, { k: 'atk' }], mech: 'lethe', hue: 320,
+    key: 'fgotten', name: '遗忘的读者', type: 'fight', art: 'moth', stage: 5, tag: '普通', hp: 155, hpStep: 1, dmg: 28, moves: [{ k: 'atk' }, { k: 'jam', n: 2 }, { k: 'atk' }], mech: 'lethe', hue: 320,
   },
   {
-    key: 'lockbox', name: '锁链书匣', type: 'fight', art: 'lockbox', stage: 5, tag: '普通', hp: 108, hpStep: 2, dmg: 16, moves: [{ k: 'def', v: 18 }, { k: 'atk', add: 5 }, { k: 'jam', n: 1 }],
+    key: 'lockbox', name: '锁链书匣', type: 'fight', art: 'lockbox', stage: 5, tag: '普通', hp: 168, hpStep: 2, dmg: 28, moves: [{ k: 'def', v: 18 }, { k: 'atk', add: 5 }, { k: 'jam', n: 1 }],
   },
   {
-    key: 'redactor', name: '遮字抄本', type: 'fight', art: 'redactor', stage: 5, tag: '普通', hp: 101, hpStep: 2, dmg: 16, moves: [{ k: 'jam', n: 1 }, { k: 'atk', add: -6, times: 2 }, { k: 'def', v: 14 }],
+    key: 'redactor', name: '遮字抄本', type: 'fight', art: 'redactor', stage: 5, tag: '普通', hp: 161, hpStep: 2, dmg: 28, moves: [{ k: 'jam', n: 1 }, { k: 'atk', add: -6, times: 2 }, { k: 'def', v: 14 }],
   },
   {
-    key: 'silencer', name: '缄默者', type: 'elite', art: 'inquisitor', stage: 5, tag: '精英', hp: 172, hpStep: 3, dmg: 19, moves: [{ k: 'atk', add: 3 }, { k: 'atk', add: -6, times: 2 }], hue: 320,
+    key: 'silencer', name: '缄默者', type: 'elite', art: 'inquisitor', stage: 5, tag: '精英', hp: 232, hpStep: 3, dmg: 31, moves: [{ k: 'atk', add: 3 }, { k: 'atk', add: -6, times: 2 }], hue: 320,
   },
   {
-    key: 'lethe', name: '忘川', type: 'elite', art: 'lethe', stage: 5, tag: '精英', hp: 182, hpStep: 3, dmg: 19, moves: [{ k: 'atk' }, { k: 'jam', n: 2 }, { k: 'atk', add: -7, times: 2 }, { k: 'buff', v: 2 }], mech: 'lethe',
+    key: 'lethe', name: '忘川', type: 'elite', art: 'lethe', stage: 5, tag: '精英', hp: 242, hpStep: 3, dmg: 31, moves: [{ k: 'atk' }, { k: 'jam', n: 2 }, { k: 'atk', add: -7, times: 2 }, { k: 'buff', v: 2 }], mech: 'lethe',
   },
   {
-    key: 'sandkeeper', name: '漏刻守夜人', type: 'elite', art: 'sandkeeper', stage: 5, tag: '精英', hp: 178, hpStep: 3, dmg: 19, moves: [{ k: 'def', v: 19 }, { k: 'atk', add: 6 }, { k: 'atk', add: -9, times: 3 }],
+    key: 'sandkeeper', name: '漏刻守夜人', type: 'elite', art: 'sandkeeper', stage: 5, tag: '精英', hp: 238, hpStep: 3, dmg: 31, moves: [{ k: 'def', v: 19 }, { k: 'atk', add: 6 }, { k: 'atk', add: -9, times: 3 }],
   },
   {
-    key: 'oblivion', name: '遗忘', type: 'boss', art: 'oblivion', stage: 5, tag: 'BOSS', hp: 270, hpStep: 4, dmg: 22, moves: [{ k: 'atk' }, { k: 'atk', add: -9, times: 2 }, { k: 'buff', v: 2 }], mech: 'oblivion',
+    key: 'oblivion', name: '遗忘', type: 'boss', art: 'oblivion', stage: 5, tag: 'BOSS', hp: 330, hpStep: 4, dmg: 34, moves: [{ k: 'atk' }, { k: 'atk', add: -9, times: 2 }, { k: 'buff', v: 2 }], mech: 'oblivion',
   },
 ];
 
 /** 增益改资源，不检查出牌类别或顺序。 */
 export const LINK_POWER = { drawBlock: 2, selfHpCut: 2, guardAdd: 2, extraHits: 1 } as const;
 
-/** 增益是整局生效的印记，不进牌组；scope 决定兑现时机。 */
+/** 宝物是独立藏品，不进牌组；scope 决定兑现时机。 */
 export const POWERS: PowerDef[] = [
   {
     id: 'index', name: '索引卡', color: '#6f9ee8',
@@ -252,7 +253,7 @@ export const POWERS: PowerDef[] = [
     id: 'syllabus', name: '课表', color: '#9aa7d8',
     scope: 'always',
     card: `卡牌自身效果每抽到 1 张牌，获得 ${LINK_POWER.drawBlock} 点格挡`,
-    desc: '不计回合起手、双面镜等增益额外抽到的牌。',
+    desc: '不计回合起手、双面镜等宝物额外抽到的牌。',
   },
   {
     id: 'sticky', name: '便签', color: '#e6d05a',
@@ -474,27 +475,27 @@ export interface ModeDef {
   name: string;
   color: string;
   desc: string;
-  /** 开局直接进 `G.powers` 的增益。 */
+  /** 开局直接获得的宝物。 */
   powers: PowerId[];
 }
 
 /**
- * 三个模式只差初始增益，不改变排牌、出题或体力规则。
+ * 模式提供各自的学习入口，排牌和体力规则共用。
  */
 export const MODES: ModeDef[] = [
   {
     id: 'study', icon: '学', name: '学习', color: '#8fc8b0',
-    desc: '课表与镇纸：卡牌抽牌时补格挡，开战时格挡更多。',
+    desc: `固定 ${STAGE_ROWS * STAGES.length} 层，按题库顺序逐章掌握。`,
     powers: ['syllabus', 'paperweight'],
   },
   {
     id: 'review', icon: '复', name: '复习', color: '#e8c86c',
-    desc: '课表：卡牌每实际抽到一张牌，就额外获得格挡。',
+    desc: '自行选择主题，打一轮短关，优先复习错题。',
     powers: ['syllabus'],
   },
   {
     id: 'test', icon: '测', name: '测试', color: '#d98b8b',
-    desc: '没有初始增益。',
+    desc: '自选主题和牌组，连续应战，直到主动结束或阵亡。',
     powers: [],
   },
 ];
@@ -515,6 +516,10 @@ export const MODE_BY_ID = Object.fromEntries(
 export const BAL = {
   /** 玩家初始血量、每回合答错额度。 */
   baseHp: 70, staminaPerTurn: 5,
+  economy: {
+    start: 25, fight: 15, elite: 28, boss: 45,
+    stock: 4, cardPrice: 55, growthPrice: 70, relicStock: 2, relicPrice: 180,
+  },
   /**
    * 敌人血量 / 伤害的整体偏移，只给 `npm run sim -- --hp=6` 这类平衡实验用；
    * 正式数值写在 `FOES` 里，默认 0 表示不加不减。
@@ -539,14 +544,13 @@ export const BAL = {
   /** 一场预抽几道题：牌组每 `qOf` 张可出手牌领 `qPer` 道，另加 `qPad` 道余量。 */
   qPer: 3, qOf: 5, qPad: 3,
   /**
-   * 一道题被答过几次之后就不再抽到（跨局累计，读 `stagemem` 的 ok + bad）。
+   * 达到最低作答次数、且答对多于答错才算掌握；学习不再抽取。
    * 这是**题库寿命**的阈值，不是局内防重复：局内那个上限是
    * `combat/questions.ts` 的 `MAX_PICK_PER_RUN`，两件事各有一个数。
    */
   retireAt: 3,
   /**
-   * 一局开局时选几个主题。幕不再绑定主题，整局共用一份临时题库，
-   * 所以这条决定了这份题库由几个主题拼成。
+   * 复习和测试最多选择的主题数；最少随机抽取数用于完整塔的无选择启动路径。
    */
   topicsMin: 2, topicsMax: 5,
   /**
@@ -615,8 +619,8 @@ export const BAL = {
   maxCopies: 3,
   /** 过幕时最大生命 +多少，并回满血。 */
   stageMaxHp: 14,
-  /** 复习点回复多少点生命（修书胶另加 `mendRest`）。固定点数，不跟最大生命走。 */
-  restHp: 45,
+  /** 复习点的起始回复量，每爬完 restFloorStep 层 +1，不随生命上限变化。 */
+  restHp: 45, restFloorStep: 5,
   /**
    * 各机制的量；怪身上写了 `mechV` 就用它自己的，没写读这里。
    *
@@ -684,5 +688,6 @@ export const NODE_META: Record<NodeType, { k: string; color: string }> = {
   elite: { k: '精英', color: '#d9534f' },
   rest: { k: '复习', color: '#4fd6cf' },
   event: { k: '事件', color: '#a78bfa' },
+  shop: { k: '商店', color: '#8fca8a' },
   boss: { k: '首领', color: '#e8b64c' },
 };

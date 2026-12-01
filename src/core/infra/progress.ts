@@ -21,6 +21,9 @@ function readProfile(): Profile {
 
 export const growthXp = () => (cached ??= readProfile()).xp;
 
+/** Drop the process-local cache; simulations use this to start independent profiles. */
+export function resetGrowthCache() { cached = undefined; }
+
 /** Write XP and its idempotency receipt together. */
 export function creditXpOnce(receipt: string, xp: number) {
   const saved = readProfile();

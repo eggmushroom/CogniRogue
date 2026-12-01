@@ -13,7 +13,7 @@ export function creditNodeExploration(node: MapNode | null = G.node): number {
 /** 每场战斗结束时发放本场新增的学习经验；失败也保留答题所得。 */
 export function settleBattleGrowth(result: 'clear' | 'win' | 'dead'): number {
   const node = G.node;
-  if (!node || !G.runId) {
+  if ((!node && !G.endless) || !G.runId) {
     G.lastBattleXp = 0;
     return 0;
   }
@@ -24,7 +24,7 @@ export function settleBattleGrowth(result: 'clear' | 'win' | 'dead'): number {
   for (const qid of G.battleSolvedQids) {
     earned += creditXpOnce(G.runId + ':correct:' + qid, BAL.growthXp.correct).earned;
   }
-  if (result === 'clear' || (result === 'win' && G.stage < STAGES.length)) {
+  if (node && (result === 'clear' || (result === 'win' && !G.practice && G.stage < STAGES.length))) {
     earned += creditNodeExploration(node);
   }
   G.lastBattleXp = earned;
@@ -39,7 +39,7 @@ function creditRunVictory() {
 /** 最终报告沿用原有的经验构成；实际经验已在战斗 / 节点结算时入账。 */
 export function settleRunGrowth(win: boolean, preview: boolean): RunGrowth {
   const answered = Math.min(G.runOk + G.runBad, Object.keys(G.qAnswered).length);
-  const solved = Math.min(G.runOk, answered, Object.keys(G.qSolved).length);
+  const solved = G.endless?.firstCorrect ?? Math.min(G.runOk, answered, Object.keys(G.qSolved).length);
   const attempts = answered * BAL.growthXp.attempted;
   const accuracy = solved * BAL.growthXp.correct;
   const exploration = Math.floor(G.floors) * BAL.growthXp.floor;

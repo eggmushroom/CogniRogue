@@ -1,7 +1,6 @@
 import { g, VH, VW } from '../gfx/canvas';
 import { C, SCRIM, withAlpha } from '../gfx/theme';
 import { drawBackdrop, drawMotes } from '../gfx/backdrop';
-import { drawBattleBackdrop } from '../gfx/stage-backdrop';
 import { drawAtlas } from './atlas';
 import { drawBattle } from './battle';
 import { drawMap } from './map';
@@ -29,12 +28,9 @@ export function worldLayer(panelKind: string): WorldLayer {
   return 'backdrop';
 }
 
-/** 战斗与战斗浮层共用当前幕的版画；标题和地图保留原书架与浮尘。 */
-export function drawSceneBackdrop(screen: string, t: number, stage: number) {
-  if (screen === 'battle') {
-    drawBattleBackdrop(stage);
-    return;
-  }
+/** 战斗的版画在静态底层；标题和地图保留原书架与浮尘。 */
+export function drawSceneBackdrop(screen: string, t: number) {
+  if (screen === 'battle') return;
   if (screen === 'atlas') {
     g.fillStyle = C.void;
     g.fillRect(0, 0, VW, VH);

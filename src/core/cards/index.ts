@@ -8,4 +8,4 @@ export * from './kinds';
 export * from './pack';
 export * from './powers';
 export * from './registry';
-export * from './starter';
+export * from './test-deck';

@@ -1,14 +1,15 @@
 import { BAL } from '../model/data';
-import type { CardDef, CardId, Combo, Feedback, QView, Question } from '../model/types';
+import type { CardDef, CardId, Combo, ComboCard, Feedback, QView, Question } from '../model/types';
 import { G, topTopic } from '../infra/state';
 import { after } from '../infra/schedule';
-import { endTurn, onPlayerMiss } from './foe';
+import { onPlayerMiss } from './foe';
 import { requestSettle } from './pending';
 import { defOf } from '../cards/registry';
 import { correctExtras, onceThisFight, rulesOf } from '../cards/powers';
 import { loseStamina } from '../infra/write';
 import { nextComboQuestion } from './play';
 import { recordAnswer } from '../library/stagemem';
+import { isRetired, studyTopicLabel } from '../library/stage';
 import {
   addNote, appliedCardFace, buildSettlement, emptySettlement, planThorns, settle, viewOf,
 } from './settlement';
@@ -143,7 +144,8 @@ export function answer(choice: number) {
   if (right) {
     G.runOk += 1;
     G.stageOk += 1;
-    if (firstSolve) G.battleSolvedQids.push(qid);
+    if (G.endless && firstAttempt) G.endless.firstCorrect += 1;
+    if (firstSolve && (!G.endless || firstAttempt)) G.battleSolvedQids.push(qid);
     G.qSolved[qid] = true;
   } else {
     G.runBad += 1;
@@ -151,7 +153,10 @@ export function answer(choice: number) {
     line.misses += 1;
   }
   // 题库可能回退到其他主题；按原题主题和洗牌前的选项序号记账。
-  recordAnswer({ stageTopic: q.topic, qid, right, choice: view.originalIndices[choice] + 1 });
+  if (!G.endless || firstAttempt) {
+    recordAnswer({ stageTopic: q.topic, qid, right, choice: view.originalIndices[choice] + 1 });
+    if (G.practice?.study && isRetired(q)) G.stageTopic = studyTopicLabel();
+  }
   line.at += 1;
   G.panel = { k: 'none' };
   nextComboQuestion();
@@ -164,57 +169,88 @@ export function lastFeedback() { return lastFb; }
 export const COMBO_STAMP_MS = 250;
 export const COMBO_SWEEP_MS = 320;
 export const comboSweepGap = (count: number) => Math.min(35, 180 / Math.max(1, count - 1));
+const sweepWait = (count: number) => 64 + (count ? COMBO_SWEEP_MS + comboSweepGap(count) * (count - 1) : 0);
+
+export const keepsComboCard = (card: ComboCard) => card.result === 'right' || card.result === 'direct';
 
 export function replayCombo(line: Combo) {
   if (line !== G.combo || line.phase !== 'answer') return;
   for (const card of line.cards) if (card.result === 'pending') card.result = 'skipped';
   G.busy = true;
-  line.at = 0;
+  const kept = line.cards.filter(keepsComboCard).length;
   const current = () => G.screen === 'battle' && G.combo === line;
   const later = (ms: number, fn: () => void) => after(ms, () => { if (current()) fn(); });
 
   const sweep = () => {
     line.phase = 'discard';
+    line.at = -1;
     const slots = new Set(line.slots);
     G.hand = G.hand.filter((_, i) => !slots.has(i));
     for (const card of line.cards) if (!card.recover) G.spentCards.push(card.id);
-    later(COMBO_SWEEP_MS + comboSweepGap(slots.size) * (slots.size - 1) + 64, () => {
+    later(sweepWait(kept), () => {
       for (const card of line.cards) if (card.recover) G.hand.push(card.id);
       G.combo = null;
       G.busy = false;
+      // 没牌或没体力都只限制继续出牌，敌人行动必须由玩家主动结束回合触发。
       if (G.pending) requestSettle();
-      else if (!G.stamina) endTurn();
     });
   };
-  const next = () => {
-    const card = line.cards[line.at];
-    if (!card?.response) return sweep();
-    const { choice, q, view } = card.response;
-    const right = card.result === 'right';
-    const advance = () => { line.at += 1; next(); };
-    line.phase = 'stamp';
-    later(COMBO_STAMP_MS, () => {
-      line.phase = 'effect';
-      if (!right) loseStamina();
-      // 已分出胜负仍显示答题结果，但不攻击已倒下的双方。
-      if (G.pending) return later(95, advance);
-      const ctx = new AnswerCtx(line.slots[line.at], q.qid, choice, card.id, defOf(card.id), q, view, right);
-      if (right) resolveRight(ctx);
-      else resolveWrong(ctx);
-      if (ctx.backToHand) card.recover = true;
-      settle(ctx.s, {
-        onCommit: () => {
-          if (right) card.applied = appliedCardFace(ctx.s, true);
-        },
+  const act = (order: number): void => {
+    const card = line.cards[order];
+    if (!card) return sweep();
+    const advance = () => act(order + 1);
+    const playable = keepsComboCard(card);
+    line.phase = 'effect';
+    line.at = playable && !G.pending ? order : -1;
+    // 失误代价仍按原顺序结算，但错牌不属于行动队列。已分出胜负时不再触发牌效或失误反应。
+    if (card.result === 'wrong') loseStamina();
+    if (G.pending || card.result === 'skipped') return advance();
+    if (card.result === 'direct') {
+      const s = buildSettlement(card.id);
+      planThorns(s);
+      settle(s, {
+        onCommit: () => { card.applied = appliedCardFace(s, true); },
         onDone: () => {
           if (!current()) return;
-          if (right) card.applied = appliedCardFace(ctx.s);
-          lastFb = feedbackOf(ctx);
-          // 给最后一段光刃、举盾留出完整的动作时间，再盖下一张或收牌。
-          later(ctx.v.blk > 0 ? 540 : right ? 430 : 60, advance);
+          card.applied = appliedCardFace(s);
+          lastFb = null;
+          later(viewOf(s).blk > 0 ? 540 : 430, advance);
         },
       });
+      return;
+    }
+    if (!card.response) return advance();
+    const { choice, q, view } = card.response;
+    const right = card.result === 'right';
+    const ctx = new AnswerCtx(line.slots[order], q.qid, choice, card.id, defOf(card.id), q, view, right);
+    if (right) resolveRight(ctx);
+    else resolveWrong(ctx);
+    if (ctx.backToHand) card.recover = true;
+    settle(ctx.s, {
+      onCommit: () => {
+        if (right) card.applied = appliedCardFace(ctx.s, true);
+      },
+      onDone: () => {
+        if (!current()) return;
+        if (right) card.applied = appliedCardFace(ctx.s);
+        lastFb = feedbackOf(ctx);
+        // 给光刃或举盾留出完整的动作时间。
+        later(ctx.v.blk > 0 ? 540 : right ? 430 : 60, advance);
+      },
     });
   };
-  next();
+  const stamp = (order: number) => {
+    const card = line.cards[order];
+    if (!card?.response) {
+      const dropped = line.cards.length - kept;
+      if (!dropped) return act(0);
+      line.phase = 'filter';
+      line.at = -1;
+      return later(sweepWait(dropped), () => act(0));
+    }
+    line.phase = 'stamp';
+    line.at = order;
+    later(COMBO_STAMP_MS, () => stamp(order + 1));
+  };
+  stamp(0);
 }

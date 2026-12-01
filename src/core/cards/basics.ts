@@ -1,13 +1,8 @@
 import type { CardDef, CardId } from '../model/types';
 
 /**
- * 初始基础牌：4 张基础斩击 + 4 张基础格挡。同样要答题，不可获取，但可以精炼、遗忘。
- * 数值低于知识卡，是初始牌组的核心。
- *
- * 它们和知识卡共用 `CardDef` 与 `planStrike()`，不是另一套卡牌框架；区别只是
- * 这 8 张实例属于「开局池」，不进奖励池。所以它们必须跟着 `npm run cards` 一起看：
- * 效果原型去掉倍率时，基础格挡从 6 点悄悄掉到 3 点，新手第一幕的存活层数少了一半，
- * 而所有断言都是绿的。
+ * 初始基础牌提供固定的基础攻防，不绑定任何联动。
+ * 和知识卡一样要答题，可精炼、遗忘，但不进随机奖励池。
  */
 const STRIKE: CardDef = {
   id: 'base:strike', name: '基础斩击',
@@ -23,12 +18,19 @@ const GUARD: CardDef = {
   up: { block: 6 },
 };
 
+const HEAVY: CardDef = {
+  id: 'base:heavy', name: '重击',
+  effects: { attack: { damage: 10, count: 1 } }, eff: 'strike', kind: 'basic', type: 'attack',
+  up: { damage: 4 },
+};
+
 export const BASICS: CardDef[] = [
   STRIKE, STRIKE, STRIKE, STRIKE,
   GUARD, GUARD, GUARD, GUARD,
+  HEAVY, HEAVY,
 ];
 
-/** 基础牌的 id 集合：奖励池、随机起手都要把它们排除在外（它们不"获取"，只在开局给）。 */
+/** 基础牌的 id 集合：基础牌只在开局发放，不属于知识卡奖励池。 */
 const BASIC_IDS = new Set(BASICS.map((c) => c.id));
 
 export const isBasicId = (id: string): boolean => BASIC_IDS.has(id);

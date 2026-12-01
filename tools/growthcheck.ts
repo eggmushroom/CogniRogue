@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import {
   BAL, EVENTS, G, GROWTH_TIERS, PACK, SAVE_KEY, applyInstant, availableRewardCards,
   chooseEventOption, endRun, growthLevel, isGrowthCard, loadQuestionBank, mergePacks,
-  openReward, panelOf, resumeRun, rulesStatic, saveRun, startRun, takeCard,
+  openReward, openShop, panelOf, resumeRun, rulesStatic, saveRun, startRun, takeCard,
 } from '../src/core';
 import { EMPTY_LINK } from '../src/core/combat/link';
 import { planCardStrike } from '../src/core/combat/strike';
@@ -19,16 +19,40 @@ loadQuestionBank(mergePacks([readFileSync(new URL('../packs/words.md', import.me
 const [first, second] = GROWTH_TIERS;
 const [firstId, ...firstOthers] = first.ids;
 const event = EVENTS.find(ev => ev.id === 'index-cards')!;
+const shopCards = () => panelOf('shop')!.offers.filter(o => o.k === 'card');
 const progressNode = (key: string) => ({ r: 0, i: 0, key, col: 0, type: 'fight' as const, next: [] });
-const capOriginals = () => {
-  G.deck = PACK.cards.filter(c => !isGrowthCard(c.id)).flatMap(c => Array<string>(BAL.maxCopies).fill(c.id));
+const capOriginals = (except?: string) => {
+  G.deck = PACK.cards.filter(c => !isGrowthCard(c.id) && c.id !== except)
+    .flatMap(c => Array<string>(BAL.maxCopies).fill(c.id));
 };
 
 assert.equal(growthXp(), 0, 'corrupt legacy data starts at zero');
 assert.equal(growthLevel().level, 0, 'the initial state has no tier unlocked');
 startRun();
 const starter = G.deck.slice();
+
+// 其他卡都到上限，逐张确认核心卡是常规随机候选，不需要先解锁或从起手带入。
+for (const id of ['c84', 'c93', 'c23', 'c83', 'c53', 'c85', 'c86']) {
+  startRun();
+  capOriginals(id);
+  openReward();
+  assert.deepEqual(panelOf('reward')!.cards.map(c => c.id), [id], `${id} can appear in a battle reward`);
+  openShop();
+  assert.deepEqual(shopCards(), [{ k: 'card', id, price: BAL.economy.cardPrice }], `${id} can appear at the shop`);
+
+  G.powers.push('exlibris');
+  assert.deepEqual(applyInstant('exlibris').cards, [id], `${id} can come from Ex Libris`);
+
+  capOriginals(id);
+  G.panel = { k: 'event', ev: event };
+  chooseEventOption(0);
+  assert.deepEqual(panelOf('cardget')!.ids, [id + '+'], `${id} can come from a random card event`);
+}
+
+startRun();
 capOriginals();
+openShop();
+assert.deepEqual(shopCards(), [], 'a shop cannot stock locked or copy-capped cards');
 openReward();
 assert.equal(panelOf('reward')!.cards.length, 0);
 G.powers.push('exlibris');
@@ -67,10 +91,11 @@ assert.equal(JSON.parse(store.get(PROGRESS_KEY)!).xp, 50);
 assert.ok(!store.get(SAVE_KEY));
 endRun(false);
 assert.equal(growthXp(), 50);
+const xpBeforeReplay = growthXp();
 store.set(SAVE_KEY, oldSnapshot);
 assert.ok(resumeRun());
 endRun(false);
-assert.equal(panelOf('report')!.data.growth.total, panelOf('report')!.data.growth.before,
+assert.equal(growthXp(), xpBeforeReplay,
   'replaying the same run snapshot cannot credit experience again');
 
 startRun();
@@ -89,6 +114,9 @@ assert.ok(G.deck.includes(firstId));
 assert.ok(resumeRun() && G.deck.includes(firstId), 'new cards survive a normal run save');
 capOriginals();
 G.deck.push(...firstOthers.flatMap(id => Array<string>(BAL.maxCopies).fill(id)));
+openShop();
+assert.deepEqual(shopCards(), [{ k: 'card', id: firstId, price: BAL.economy.growthPrice }],
+  'unlocked growth cards can be stocked at the growth price');
 G.powers.push('exlibris');
 assert.deepEqual(applyInstant('exlibris').cards, [firstId]);
 G.panel = { k: 'event', ev: event };

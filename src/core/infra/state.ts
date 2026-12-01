@@ -10,8 +10,10 @@ import type { GameState, Panel } from '../model/types';
  */
 export function newRunState(): GameState {
   return {
-    screen: 'title', mode: null, stage: 1, stageTopic: '', panel: { k: 'none' }, deck: [], powers: [],
-    hp: BAL.baseHp, maxHp: BAL.baseHp, block: 0, stamina: BAL.staminaPerTurn, selected: [], combo: null, spentCards: [],
+    screen: 'title', mode: null, stage: 1, stageTopic: '', practice: null, endless: null,
+    panel: { k: 'none' }, deck: [], powers: [],
+    hp: BAL.baseHp, maxHp: BAL.baseHp, gold: BAL.economy.start, block: 0, stamina: BAL.staminaPerTurn,
+    selected: [], combo: null, spentCards: [],
     turn: 1, enemy: null, draw: [], discard: [], hand: [],
     map: [], pos: null, node: null, seen: {}, eventsSeen: [],
     qLeft: [], qPicked: {}, topics: [], runQueue: [], runQuestions: [], runBankId: '', runId: '', runCursor: 0, qAnswered: {}, qSolved: {},
@@ -113,6 +115,8 @@ export function setDeathGuard(fn: DeathGuard) {
 /** 战斗胜负的唯一判定点。 */
 export function checkPending() {
   if (!G.enemy) return;
+  // 无尽测试没有「带着零血开下一场」的胜利；同归于尽也要结束。
+  if (G.endless && G.hp <= 0) { G.pending = 'dead'; return; }
   if (G.enemy.hp <= 0) G.pending = G.node && G.node.type === 'boss' ? 'win' : 'clear';
   else if (G.hp <= 0) {
     if (deathGuard?.()) return;

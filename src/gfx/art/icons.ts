@@ -111,6 +111,8 @@ export const ART_ICONS = {
   crown: {
     s: ['M4 18.6 L2.9 7.2 L8.3 11.2 L12 4 L15.7 11.2 L21.1 7.2 L20 18.6 Z'],
   },
+  shop: { s: ['M3 10 L5 5 H19 L21 10 Z M5 10 V20 H19 V10 M10 20 V14 H15 V20 M9 5 L8 10 M15 5 L16 10'] },
+  coin: { s: ['M3 12 A9 9 0 1 0 21 12 A9 9 0 1 0 3 12', 'M12 7 V17 M9 9 H15 M9 15 H15'] },
   records: { s: ['M5 3 H19 V21 H5 Z M8 3 V21 M11 8 H16 M11 12 H16 M11 16 H15'] },
   tasks: { s: ['M4 8 H10 L12 10 H20 V20 H4 Z M7 5 H19 V8 M8 15 H16'] },
   close: { s: ['M6 6 L18 18 M6 18 L18 6'] },

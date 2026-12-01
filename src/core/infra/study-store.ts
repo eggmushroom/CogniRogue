@@ -1,5 +1,11 @@
 /** 答题持久化的浏览器适配层；每次只写队列项、章节计数和本题记录。 */
-interface QStat { ok: number; bad: number; attempts: number[] }
+interface QStat {
+  ok: number;
+  bad: number;
+  attempts: number[];
+  /** 旧存档可能没有记录最后一次结果。 */
+  lastRight?: boolean;
+}
 export interface StageMemEntry {
   ok: number;
   bad: number;

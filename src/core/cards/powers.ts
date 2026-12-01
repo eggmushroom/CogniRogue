@@ -9,7 +9,7 @@ import { isBasicId } from './basics';
 import { baseIdOf, deckCopies, defOf, hasPower, isUpgraded, upgradedId } from './registry';
 
 /**
- * 增益的唯一读取入口：always 由 `rulesOf()` 折成数字，fight / stage / run
+ * 宝物规则的读取入口：always 由 `rulesOf()` 折成数字，fight / stage / run
  * 由 `onceThisFight` / `onceThisStage` / `onceThisRun` 兑现，instant 由 `applyInstant` 兑现。
  */
 
@@ -20,7 +20,7 @@ export interface Rules {
   startBlock: number;
   answerDraw: number;
   rewardPicks: number;
-  /** 复习点回复几点生命 */
+  /** 复习点的起始回复量，已计修书胶，未计楼层与地图册。 */
   restHp: number;
   atkBonus: number;
   blkBonus: number;
@@ -44,7 +44,7 @@ interface RulesCtx {
 }
 
 /**
- * **常驻规则**：只按持有的增益算，不看回合数、手牌数、敌人类型。
+ * **常驻规则**：只按持有的宝物算，不看回合数、手牌数、敌人类型。
  *
  * 为什么单独一层：`rulesOf()` 会读 `G.turn` / `G.hand` / `G.enemy`，在战斗之外
  * 调用（帮助页、结算报告、战后统计）会带出那里没有的瞬时修正 —— 于是这些界面
@@ -107,7 +107,7 @@ export function applyCardBonus(out: EffOut, R: Rules = rulesOf()): EffOut {
   };
 }
 
-/** 答对时附带的增益。这里只读，不花名额。 */
+/** 答对时附带的宝物效果。这里只读，不花名额。 */
 export function correctExtras(used: Readonly<Partial<Record<PowerId, boolean>>>, drawn: number) {
   const fresh = (id: PowerId) => hasPower(id) && !used[id];
   return {

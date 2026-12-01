@@ -1,4 +1,4 @@
-# 战斗音效来源
+# 游戏音效来源
 
 除项目原创合成音效外，本目录的音效来自 OpenGameArt 上的 **CC0 1.0** 素材包。CC0 素材不受项目代码的 MIT 许可证约束。
 
@@ -19,8 +19,14 @@
 | `discard.wav` | `card-place-4.ogg` + `card-place-3.ogg` | 回合末弃牌落堆：牌叠的闷落与纸边收尾，每批一次 |
 | `guard.wav` | 项目原创合成 | 随盾牌变色徐徐展开、淡出的暖色闪光，无钟鸣或碰撞 |
 | `heal.wav` | `magic1.wav` | 玩家回血 |
-| `fizzle.wav` | `match-light-01.wav` | 答错时出招失败 |
+| `fizzle.wav` | `match-light-01.wav` | 焰灭效果 |
+| `verdict-right.wav` | 项目原创合成 | 对勾盖章：两下轻柔上扬的木质音 |
+| `verdict-wrong.wav` | 项目原创合成 | 错叉盖章：一下短而低的闷声 |
 | `victory.wav` | `metal-ringing.wav` | 战斗胜利 |
 | `defeat.wav` | `bookClose.ogg` | 战斗落败 |
+| `return-card.wav` | 项目原创合成 | 从连招队列撤回手牌：很轻的卡纸滑动声 |
+| `route.wav` | 项目原创合成 | 进入可前往的地图节点：短促的纸面落印 |
+| `purchase.wav` | 项目原创合成 | 交易成功：柔和短金币声，卡牌与宝物共用 |
+| `relic.wav` | 项目原创合成 | 获得掉落宝物：柔和两音，必要时等待胜利声结束 |
 
 这些片段均为 32 kHz / 16-bit mono WAV，以便嵌入离线 HTML。原创片段可在仓库根目录执行 `python tools/synth-battle-sfx.py` 重新生成，无需下载素材。

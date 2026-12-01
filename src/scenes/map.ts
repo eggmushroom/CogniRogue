@@ -1,6 +1,7 @@
 import { g, roundRect, VW } from '../gfx/canvas';
 import { C, PRESS, FONT_TITLE, withAlpha } from '../gfx/theme';
-import { bar, cutRule, panel, text } from '../gfx/ui';
+import { bar, panel, text } from '../gfx/ui';
+import { playBattleSound } from '../gfx/battle-audio';
 import { drawArtIcon } from '../gfx/art/icons';
 import { drawPowerIcon } from '../gfx/art/powers';
 import { reduceMotion } from '../gfx/motion';
@@ -9,6 +10,7 @@ import { consumeDragY, consumeWheel, hover, onClick } from '../input';
 import { NODE_META, POWER_BY_ID, STAGES, STAGE_ROWS, stageOf } from '../core/model';
 import { G } from '../core/infra';
 import { FLOOR_MAX, MAP_COLS, availableNodes, curFloor, floorOf } from '../core/map';
+import { currentStudyChapter } from '../core/library';
 import { enterNode } from '../core/journey';
 import type { MapNode } from '../core/model';
 
@@ -22,6 +24,7 @@ const NODE_ICON: Record<MapNode['type'], ArtIconName> = {
   elite: 'skull',
   rest: 'book',
   event: 'ask',
+  shop: 'shop',
   boss: 'crown',
 };
 
@@ -63,7 +66,7 @@ let camStage = 0;
 let camMap: MapNode[][] | null = null;
 const openedAt = new WeakMap<MapNode, number>();
 
-const clampCam = (v: number) => Math.max(0, Math.min(STAGE_ROWS - VISIBLE, v));
+const clampCam = (v: number) => Math.max(0, Math.min(G.map.length - VISIBLE, v));
 const followRow = (r: number) => clampCam(r - 2);
 
 /**
@@ -132,14 +135,13 @@ export function drawMap(t: number, dt = 1 / 60) {
   updateCam(dt);
   const st = stageOf(G.stage);
 
-  columns(st.color);
   header(st);
   leftPanel();
 
   const avail = new Set(availableNodes());
   const cur = G.pos ? G.map[G.pos.r][G.pos.i].key : null;
   const lo = Math.max(0, Math.floor(cam) - 1);
-  const hi = Math.min(STAGE_ROWS - 1, Math.ceil(cam) + VISIBLE);
+  const hi = Math.min(G.map.length - 1, Math.ceil(cam) + VISIBLE);
 
   // 连线先画，节点压在上面
   for (let r = lo; r < hi; r++) {
@@ -147,8 +149,9 @@ export function drawMap(t: number, dt = 1 / 60) {
       const a = { x: xOf(nd.col), y: yOf(nd.r) };
       const walked = G.seen[nd.key];
       for (const j of nd.next) {
-        const b = { x: xOf(G.map[r + 1][j].col), y: yOf(r + 1) };
-        const live = walked || avail.has(`${r + 1}:${j}`);
+        const next = G.map[r + 1][j];
+        const b = { x: xOf(next.col), y: yOf(r + 1) };
+        const live = (walked && G.seen[next.key]) || (nd.key === cur && avail.has(next.key));
         g.save();
         g.globalAlpha = edgeFade(Math.min(a.y, b.y));
         g.beginPath();
@@ -161,8 +164,8 @@ export function drawMap(t: number, dt = 1 / 60) {
         g.bezierCurveTo(a.x + drift, a.y - bow, b.x - drift, b.y + bow, b.x, b.y);
         // 实线和虚线分开已通与未通，不只靠颜色区分。
         if (!live) g.setLineDash([4, 5]);
-        g.strokeStyle = live ? C.gold : withAlpha(C.lineHi, 0.62);
-        g.lineWidth = live ? 2 : 1.5;
+        g.strokeStyle = live ? withAlpha(C.gold, 0.82) : withAlpha(C.lineHi, 0.55);
+        g.lineWidth = live ? 2 : 1.25;
         g.stroke();
         g.restore();
       }
@@ -182,12 +185,12 @@ export function drawMap(t: number, dt = 1 / 60) {
   g.fillStyle = withAlpha(C.gold, 0.2);
   g.fillRect(axisX, TOP_Y, 1, BOT_Y - TOP_Y);
   for (let r = lo; r <= hi; r++) {
-    if (r !== 0 && (r + 1) % 5 !== 0 && r !== STAGE_ROWS - 1) continue;
+    if (r !== 0 && (r + 1) % 5 !== 0 && r !== G.map.length - 1) continue;
     const ty = yOf(r);
     // 滚动到中段时，视野外的刻度会飘到屏幕顶上（数字跑到标题那一行），跟着淡出
     const f = edgeFade(ty);
     if (f <= 0.02) continue;
-    const last = r === STAGE_ROWS - 1;
+    const last = r === G.map.length - 1;
     g.save();
     g.globalAlpha = f;
     g.fillStyle = withAlpha(last ? C.gold : C.lineHi, last ? 0.7 : 0.45);
@@ -199,42 +202,30 @@ export function drawMap(t: number, dt = 1 / 60) {
   }
 
   scrollBar();
-  hint(avail.size > 0);
+  if (G.map.length > VISIBLE) {
+    text('滚轮或拖动查看楼层', VW - 60, 854, { size: 13, align: 'right', color: C.dim });
+  }
 }
 
 /**
  * 右侧滚动条：回答"我现在看到的是 20 层里的哪一段"。
  */
 function scrollBar() {
+  if (G.map.length <= VISIBLE) return;
   const x = VW - 60;
   const top = TOP_Y - 10;
   const h = BOT_Y - TOP_Y + 20;
   roundRect(x, top, 4, h, 2);
   g.fillStyle = 'rgba(255,255,255,.06)';
   g.fill();
-  const span = VISIBLE / STAGE_ROWS;
+  const span = VISIBLE / G.map.length;
   const thumbH = Math.max(36, h * span);
   // cam 越大 = 看到的位置越高（行号大），而屏幕上方是"上面"，所以进度要反过来。
-  const prog = (STAGE_ROWS - VISIBLE - cam) / Math.max(1, STAGE_ROWS - VISIBLE);
+  const prog = (G.map.length - VISIBLE - cam) / (G.map.length - VISIBLE);
   const ty = top + (h - thumbH) * prog;
   roundRect(x, ty, 4, thumbH, 2);
   g.fillStyle = withAlpha(C.lineHi, camManual ? 0.95 : 0.6);
   g.fill();
-  if (camManual) {
-    text('手动', x - 8, top - 12, { size: 10, align: 'right', color: withAlpha(C.gold, 0.7) });
-  }
-}
-
-function hint(hasAvail: boolean) {
-  text(hasAvail ? '点击双框节点继续' : '没有可前往的节点',
-    MAP_CX, 862, { size: 14, align: 'center', color: C.dim });
-  text('滚轮 / 按住拖动 · 走一步自动回到当前位置',
-    MAP_CX, 884, { size: 11, align: 'center', color: C.faint });
-  // 上下还有多少路：和滚动条一起回答"我是不是看到底了"
-  const above = Math.max(0, STAGE_ROWS - 1 - Math.round(cam));
-  const below = Math.max(0, Math.round(cam));
-  if (above > 0) text(`↑ 上面还有 ${above} 层`, VW - 86, TOP_Y - 26, { size: 12, align: 'right', color: C.dim });
-  if (below > 0) text(`↓ 下面还有 ${below} 层`, VW - 86, BOT_Y + 34, { size: 12, align: 'right', color: C.faint });
 }
 
 /**
@@ -333,20 +324,11 @@ function drawNode(nd: MapNode, avail: boolean, isCur: boolean, t: number) {
 
   if (avail) {
     if (hv) text(meta.k, x, y - baseR - 16, { size: 14, align: 'center', color: meta.color, weight: 700 });
-    onClick(x - baseR - 8, y - baseR - 8, (baseR + 8) * 2, (baseR + 8) * 2, () => enterNode(nd.key), 'node');
+    onClick(x - baseR - 8, y - baseR - 8, (baseR + 8) * 2, (baseR + 8) * 2, () => {
+      if (enterNode(nd.key)) playBattleSound('route');
+    }, 'node');
   }
   g.restore();
-}
-
-/** 列标线只定位槽位，亮度低于尚未开放的路径。 */
-function columns(color: string) {
-  for (let c = 0; c < MAP_COLS; c++) {
-    const x = xOf(c);
-    g.fillStyle = withAlpha(color, 0.13);
-    g.fillRect(x, TOP_Y - 43, 1, BOT_Y - TOP_Y + 84);
-    cutRule(x - 16, TOP_Y - 43, 33, color, 0.38);
-    cutRule(x - 16, BOT_Y + 41, 33, color, 0.38);
-  }
 }
 
 /** 节点图标统一走 `gfx/art` 的图标库；这一层只负责把类型映射过去。 */
@@ -357,10 +339,16 @@ function glyph(type: MapNode['type'], x: number, y: number, s: number, col: stri
 function header(st: { name: string; sub: string; color: string }) {
   text('记忆的档案馆', 40, 52, { size: 34, weight: 700, family: FONT_TITLE, color: C.ink });
   const floor = curFloor();
+  const study = G.practice?.study;
+  const review = G.practice && !study;
+  const chapter = study && currentStudyChapter();
   // 幕名是这一屏最重要的一个字：它告诉玩家"换地方了"，层号只回答"爬了多远"
-  text(`第 ${G.stage} 幕 · ${st.name}`, 40, 86, { size: 16, color: st.color, weight: 700 });
-  // 卡题解耦后，"这一章问什么"要单独说：它和牌组没有关系。
-  text(`第 ${floor} / ${FLOOR_MAX} 层 · ${G.stageTopic}`, 40, 110, { size: 13, color: C.dim });
+  text(chapter ? `章节 ${chapter.index} / ${chapter.total} · ${chapter.title}`
+    : review ? `复习 · ${G.stageTopic}` : `第 ${G.stage} 幕 · ${st.name}`,
+  40, 86, { size: 16, color: st.color, weight: 700, maxW: VW - 80 });
+  text(review ? `第 ${floor} / ${G.map.length} 层`
+    : `第 ${floor} / ${FLOOR_MAX} 层${chapter ? '' : ` · ${G.stageTopic}`}`,
+  40, 110, { size: 13, color: C.dim, maxW: VW - 80 });
   // 一道短金线把标题和层级收在一起，和地图里"走过的路"同一个颜色
   g.fillStyle = withAlpha(st.color, 0.55);
   g.fillRect(40, 122, 46, 2);
@@ -370,100 +358,74 @@ function leftPanel() {
   const x = 40;
   const y = 140;
   const w = 300;
-  const h = 620;
+  const preview = G.powers.slice(0, 6);
+  const rows = Math.ceil(preview.length / 3);
+  const sy = y + 180 + rows * 20;
+  const review = G.practice && !G.practice.study;
+  const ly = sy + (review ? 44 : 204);
+  const h = ly + 108 - y;
 
   panel(x, y, w, h, { fill: PRESS.sheet, accent: stageOf(G.stage).color });
 
-  // 生命
+  // 生命与局内钱包
   text('生命', x + 20, y + 28, { size: 13, color: C.dim, weight: 600 });
+  drawArtIcon('coin', x + w - 104, y + 28, 16, C.gold);
+  text(`金币 ${G.gold}`, x + w - 91, y + 28, { size: 13, color: C.gold, weight: 600 });
   const pct = G.hp / G.maxHp;
   bar(x + 20, y + 42, w - 40, 18, pct,
     pct > 0.5 ? C.hpCalm : pct > 0.25 ? C.hpWarn : C.hpDanger, {
       label: `${G.hp} / ${G.maxHp}`,
     });
 
-  // 牌组
-  const dy = y + 82;
-  const dhv = hover(x + 16, dy, w - 32, 34);
-  roundRect(x + 16, dy, w - 32, 34, 8);
-  g.fillStyle = dhv ? 'rgba(255,255,255,.08)' : 'rgba(255,255,255,.03)';
-  g.fill();
-  g.strokeStyle = dhv ? C.lineHi : C.line;
-  g.lineWidth = 1;
-  g.stroke();
-  text(`牌组 · ${G.deck.length} 张`, x + 30, dy + 17, { size: 14, color: dhv ? C.ink : C.ink2 });
-  text(`${G.topics.length} 个主题 · 第 ${G.stage} 幕`, x + w - 24, dy + 17, { size: 12, color: C.dim, align: 'right' });
-  onClick(x + 16, dy, w - 32, 34, () => { G.panel = { k: 'deck' }; });
-
-  // 增益：整局生效的印记，不进牌组、不占牌位。这里回答"我这一局已经会了什么"。
-  const powers = G.powers.map((id) => POWER_BY_ID[id]);
-  text(`增益 · ${powers.length}`, x + 20, y + 146, { size: 13, color: C.dim, weight: 600 });
-  if (!powers.length) {
-    text('还没有。精英和幕 Boss 会掉。', x + 20, y + 170, { size: 12, color: C.faint });
-    // 原来这里是三个并排的空槽：玩家会读成"增益最多三个"，而实际没有上限。
-    // 换成一条待填的虚线带，只表示"位置空着"，不承诺容量。
-    g.save();
-    g.setLineDash([4, 5]);
-    g.strokeStyle = withAlpha(C.lineHi, 0.3);
-    g.lineWidth = 1;
-    roundRect(x + 20, y + 184, w - 40, 32, 6);
-    g.stroke();
-    g.restore();
-  } else {
-    // 池子从十二个涨到四十七个之后，这里不能再按"两列六行"排：
-    // 一局捡到十几张时最后一行会压到「全塔」那一块上。改成三列，
-    // 并且**有上限**：超出部分只报一个数字，而不是继续往下长、
-    // 把下面的进度条挤出去。玩家真正关心的是"我这一局会了什么"，
-    // 不是把四十七张全看一遍（那在牌组/图鉴里）。
-    const cols = 3;
-    const rowH = 15;
-    const maxRows = 5;
-    const shown = powers.slice(0, cols * maxRows);
-    shown.forEach((p, i) => {
-      const ex = x + 22 + (i % cols) * 96;
-      const ey = y + 170 + Math.floor(i / cols) * rowH;
-      drawPowerIcon(ex - 1, ey - 7.5, 15, p.id);
-      text(p.name, ex + 18, ey, { size: 11, color: C.ink2 });
-    });
-    if (powers.length > shown.length) {
-      text(`+${powers.length - shown.length} 个`, x + 22 + (shown.length % cols) * 96,
-        y + 170 + Math.floor(shown.length / cols) * rowH,
-        { size: 11, color: C.faint });
-    }
+  function collection(rowY: number, label: string, value: string, kind: 'deck' | 'relics') {
+    const lit = hover(x + 16, rowY, w - 32, 36);
+    panel(x + 16, rowY, w - 32, 36, { radius: 6, fill: lit ? C.panelHi : PRESS.groove, stroke: lit ? C.lineHi : C.line });
+    text(label, x + 28, rowY + 18, { size: 14, color: lit ? C.ink : C.ink2 });
+    text(value, x + w - 48, rowY + 18, { size: 13, color: C.dim, align: 'right' });
+    drawArtIcon('forward', x + w - 32, rowY + 18, 13, lit ? C.gold : C.dim);
+    onClick(x + 16, rowY, w - 32, 36, () => { G.panel = { k: kind }; }, `查看${label}`);
   }
+  collection(y + 80, '牌组', `${G.deck.length} 张`, 'deck');
+  collection(y + 124, '宝物', `${G.powers.length} 件`, 'relics');
+  preview.forEach((id, i) => {
+    const ex = x + 20 + (i % 3) * 88;
+    const ey = y + 176 + Math.floor(i / 3) * 20;
+    drawPowerIcon(ex, ey - 8, 16, id);
+    text(POWER_BY_ID[id].name, ex + 20, ey, { size: 11, color: C.ink2, maxW: 64 });
+  });
 
   // ── 五幕进度 ─────────────────────────────────────────────
-  // 这是 100 层唯一能一眼看懂的刻度：五条横杠，每条代表 20 层。
-  // 逐层画 100 个点没有意义：玩家记不住 100 个位置，但记得住"我在第几幕"。
-  const sy = y + 250;
-  text('全塔', x + 20, sy, { size: 13, color: C.dim, weight: 600 });
-  STAGES.forEach((s, i) => {
-    const ry = sy + 20 + i * 40;
+  // 只给当前幕画进度，已完成的幕用勾标记；未来的幕不画空槽。
+  if (review) {
+    text('复习挑战', x + 20, sy, { size: 13, color: C.dim, weight: 600 });
+    const finished = G.pos ? G.pos.r + 1 : 0;
+    text(`${finished} / ${G.map.length} 层`, x + w - 22, sy, { size: 12, color: C.dim, align: 'right' });
+    bar(x + 20, sy + 16, w - 40, 7, finished / G.map.length, C.gold);
+  } else text('全塔', x + 20, sy, { size: 13, color: C.dim, weight: 600 });
+  if (!review) STAGES.forEach((s, i) => {
+    const ry = sy + 16 + i * 36;
     const now = s.i === G.stage;
     const done = s.i < G.stage;
-    const col = done || now ? s.color : withAlpha(s.color, 0.4);
     if (now) {
       roundRect(x + 14, ry - 4, w - 28, 34, 8);
       g.fillStyle = withAlpha(s.color, 0.12);
       g.fill();
     }
-    text(`${s.i}`, x + 26, ry + 12, { size: 13, color: col, weight: 800 });
-    text(s.name, x + 44, ry + 12, { size: 13, color: done || now ? C.ink : C.ink2, weight: now ? 700 : 400 });
-    text(done ? '已过' : now ? `${G.pos ? G.pos.r + 1 : 1}/20` : '—', x + w - 22, ry + 12, {
-      size: 11, align: 'right', color: now ? s.color : C.faint,
-    });
-    // 每幕一条细进度线：已过满格，当前按层数填
-    const bx = x + 44;
-    const bw = w - 96;
-    const frac = done ? 1 : now ? Math.min(1, ((G.pos ? G.pos.r : 0) + 0) / (STAGE_ROWS - 1)) : 0;
-    g.fillStyle = 'rgba(255,255,255,.07)';
-    g.fillRect(bx, ry + 21, bw, 4);
-    g.fillStyle = withAlpha(s.color, done ? 0.55 : 0.85);
-    g.fillRect(bx, ry + 21, bw * frac, 4);
+    text(`${s.i}`, x + 28, ry + 12, { size: 13, color: now ? s.color : C.dim, weight: 600 });
+    text(s.name, x + 48, ry + 12, { size: 13, color: now ? C.ink : C.ink2, weight: now ? 600 : 400 });
+    if (done) drawArtIcon('check', x + w - 28, ry + 12, 14, C.dim);
+    if (now) {
+      const step = G.pos ? G.pos.r + 1 : 1;
+      text(`${step} / ${STAGE_ROWS}`, x + w - 24, ry + 12, { size: 11, align: 'right', color: s.color });
+      const bw = w - 72;
+      g.fillStyle = C.line;
+      g.fillRect(x + 48, ry + 23, bw, 2);
+      g.fillStyle = withAlpha(s.color, 0.8);
+      g.fillRect(x + 48, ry + 23, bw * step / STAGE_ROWS, 2);
+    }
   });
 
   // 图例
-  const ly = y + h - 108;
   g.beginPath();
   g.moveTo(x + 20, ly);
   g.lineTo(x + w - 20, ly);
@@ -471,10 +433,10 @@ function leftPanel() {
   g.lineWidth = 1;
   g.stroke();
   text('节点', x + 20, ly + 22, { size: 12, color: C.dim, weight: 600 });
-  const kinds: Array<keyof typeof NODE_META> = ['fight', 'elite', 'rest', 'event', 'boss'];
+  const kinds: Array<keyof typeof NODE_META> = ['fight', 'elite', 'rest', 'event', 'shop', 'boss'];
   kinds.forEach((k, i) => {
-    const cx = x + 32 + (i % 3) * 96;
-    const cy = ly + 52 + Math.floor(i / 3) * 30;
+    const cx = x + 32 + (i % 3) * 88;
+    const cy = ly + 48 + Math.floor(i / 3) * 28;
     // 图例必须和地图上用同一套轮廓：否则"六边形是精英"这件事在图上认得出，
     // 在图例里查不到。形状先于颜色，图例是它唯一的说明书。
     platePath(k, cx, cy, 12);

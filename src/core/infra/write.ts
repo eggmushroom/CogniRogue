@@ -46,10 +46,31 @@ export function raiseMaxHp(n: number): number {
   return G.maxHp;
 }
 
+/** 降低生命上限，当前生命不能超过新的上限。返回降低的量。 */
+export function lowerMaxHp(n: number): number {
+  const lost = Math.max(0, Math.min(Math.round(n), G.maxHp - 1));
+  G.maxHp -= lost;
+  G.hp = Math.min(G.hp, G.maxHp);
+  return lost;
+}
+
 /** 免死：把血设成 n，最少 1。 */
 export function reviveHp(n: number): number {
   G.hp = Math.max(1, Math.min(G.maxHp, Math.round(n)));
   return G.hp;
+}
+
+/** 钱包只接受整数；异常金额不能把后续断点写坏。 */
+export function grantGold(n: number): number {
+  if (n <= 0 || !Number.isSafeInteger(n) || !Number.isSafeInteger(G.gold + n)) return 0;
+  G.gold += n;
+  return n;
+}
+
+export function spendGold(n: number): boolean {
+  if (!Number.isSafeInteger(n) || n <= 0 || n > G.gold) return false;
+  G.gold -= n;
+  return true;
 }
 
 /** 答错消耗一点体力；没有任何出牌费用。 */

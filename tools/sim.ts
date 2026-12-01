@@ -1,25 +1,28 @@
 /**
  * 无头模拟：用同一套 core 跑几千局。
- *   npm run sim
- * 验收断言是"胜率随水平单调上升"，见文件末尾。
+ *   npm run sim -- --mode=study --accuracy=0.5 --runs=2000
+ * 随机的是地图、奖励、抽牌和答题对错；出牌与走图使用固定启发式。
  */
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
-import { BAL, MODE_BY_ID, POWER_BY_ID } from '../src/core/model';
+import { BAL, MODE_BY_ID, POWER_BY_ID, STAGES } from '../src/core/model';
 import type { CardDef, ModeId, PowerId } from '../src/core/model';
 import { EMPTY_LINK } from '../src/core/combat/link';
-import { planCardStrike, planStrike } from '../src/core/combat/strike';
+import { planCardStrike } from '../src/core/combat/strike';
+import { creditXpOnce, resetGrowthCache } from '../src/core/infra/progress';
 import {
-  G, PACK, answer, ackCardGet, availableNodes, bankQuestionCount, canAsk, chooseEventOption, defOf,
-  endTurn, enterNode, forgetCard, loadQuestionBank, openCardPick, restHeal,
-  skipReward, startRun, takeCard, ackPower, askCard, mergePacks, upgradeCard, cardKind,
+  G, PACK, answer, ackCardGet, availableNodes, bankQuestionCount, canAsk, cardPickSlots, chooseEventOption, defOf,
+  copyPickedCard, eventOptionBlocker,
+  endTurn, enterNode, forgetCard, initBank, openCardPick, restHeal,
+  skipReward, startRun, takeCard, ackPower, toggleCard, submitCombo, upgradeCard, cardKind,
   resetStageMemory,
   moveOf, cancelPanel, isUpgraded, setScheduler,
+  buyShopOffer, leaveShop, shopOfferBlocker,
 } from '../src/core';
 
 // 无头模拟用同步调度：core 的 200ms 输入锁在这里不需要真的等。
 setScheduler((_, fn) => fn());
+// 即使 Node 启用了 Web Storage，模拟中的作答和成长也不落盘。
+Object.defineProperty(globalThis, 'localStorage', { value: undefined, configurable: true });
 
 /**
  * 参数可覆盖，扫参不用改源码：
@@ -28,16 +31,17 @@ setScheduler((_, fn) => fn());
  */
 
 /**
- * `SIM_SEED=42` 固定随机序列，同一份代码跑出同样的数据，用于前后对照。
- * 日常不设种子，多跑几次取平均。
+ * `SIM_SEED=42` 固定随机序列。每局分开播种玩法与答题，避免游戏随机调用数
+ * 变化时连正确/错误序列也跟着变；对照组使用同一组局种子。
  */
-const SEED = process.env.SIM_SEED;
-if (SEED) {
-  // 32 位 LCG（数值无关紧要，只要分布均匀、确定即可）：不用引入依赖。
-  let s = (Number(SEED) >>> 0) || 1;
-  Math.random = () => {
+const SEED = process.env.SIM_SEED === undefined ? Math.floor(Math.random() * 4294967296) : Number(process.env.SIM_SEED);
+function rng(seed: number) {
+  let s = seed >>> 0;
+  return () => {
     s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
-    return s / 4294967296;
+    let x = Math.imul(s ^ (s >>> 16), 0x21f0aaad);
+    x = Math.imul(x ^ (x >>> 15), 0x735a2d97);
+    return ((x ^ (x >>> 15)) >>> 0) / 4294967296;
   };
 }
 
@@ -45,6 +49,9 @@ if (SEED) {
  * 每档局数。800 局把单格标准误压到约 1.7 个点，够分辨四档水平；跑一遍约 50 秒。
  */
 let RUNS = 800;
+/** 不指定则跑四档；每一局的成长经验从同一数值出发，仍允许在本局解锁。 */
+let ACCURACY: number | null = null;
+let START_XP = 0;
 /** 战后是否拿奖励卡。默认拿；`--take=0` 复现跳过奖励的旧基线。 */
 let TAKE = true;
 /**
@@ -76,7 +83,7 @@ let BOON: PowerId | null = null;
  */
 const ARG_KEYS = [
   'hp', 'dmg', 'hand', 'runs', 'ad', 'cap', 'start', 'calm', 'take',
-  'deck', 'path', 'rest', 'sm', 'smart', 'nopow', 'mode', 'boon',
+  'deck', 'path', 'rest', 'sm', 'smart', 'nopow', 'mode', 'boon', 'accuracy', 'xp',
 ];
 
 for (const arg of process.argv.slice(2)) {
@@ -92,10 +99,15 @@ for (const arg of process.argv.slice(2)) {
     console.error(`不认识的参数：--${key}=（可用：${ARG_KEYS.map((k) => `--${k}=`).join(' ')}）`);
     process.exit(2);
   }
+  if (key !== 'path' && key !== 'mode' && key !== 'boon' && !Number.isFinite(v)) {
+    throw new Error(`--${key} 需要数值：${raw}`);
+  }
   switch (key) {
     case 'mode': MODE = raw as ModeId; break;
     case 'boon': BOON = raw as PowerId; break;
-    case 'runs': RUNS = Math.round(v); break;
+    case 'runs': RUNS = v; break;
+    case 'accuracy': ACCURACY = v; break;
+    case 'xp': START_XP = v; break;
     case 'take': TAKE = v > 0; break;
     case 'deck': DECK_MAX = Math.max(10, Math.round(v)); break;
     case 'path': OLD_PATH = raw === 'old'; break;
@@ -116,20 +128,16 @@ for (const arg of process.argv.slice(2)) {
   }
 }
 if (OLD_PATH) TAKE = false;
+if (!Number.isSafeInteger(RUNS) || RUNS < 1) throw new Error('--runs 必须为正整数');
+if (ACCURACY !== null && (ACCURACY < 0 || ACCURACY > 1)) throw new Error('--accuracy 必须在 0 到 1 之间');
+if (!Number.isSafeInteger(START_XP) || START_XP < 0) throw new Error('--xp 必须为非负整数');
+if (!Number.isInteger(SEED) || SEED < 0 || SEED >= 4294967296) throw new Error('SIM_SEED 必须是无符号 32 位整数');
+if (MODE && !Object.hasOwn(MODE_BY_ID, MODE)) throw new Error(`未知模式：${MODE}`);
+if (BOON && !Object.hasOwn(POWER_BY_ID, BOON)) throw new Error(`未知增益：${BOON}`);
 
-// 让"死亡后延迟结算"在模拟里同步发生，不然几千局会跑成几分钟
-// 无头模拟用同步调度：core 的 200ms 输入锁在这里不需要真的等。
-const here = dirname(fileURLToPath(import.meta.url));
-// 和浏览器里的内置题库完全相同：同一个 mergePacks 读同一份单词表，数值才可比
-const md = mergePacks(
-  [readFileSync(join(here, '..', 'packs', 'words.md'), 'utf8')],
-  '英语单词表 · 临时题库',
-);
-const loaded = loadQuestionBank(md);
-if (!loaded.ok) {
-  console.error(loaded.msg);
-  process.exitCode = 1;
-}
+initBank('words', readFileSync(new URL('../packs/words.md', import.meta.url), 'utf8'));
+const pickSeed = rng(SEED);
+const runSeeds = Array.from({ length: RUNS }, () => Math.floor(pickSeed() * 4294967296));
 
 function bestNode(): string | null {
   const opts = availableNodes();
@@ -137,14 +145,17 @@ function bestNode(): string | null {
   // 真实玩家不会永远绕开精英：血线够时精英是增益的主要来源；
   // 血线低了才把复习点排到最前。旧路径对照保留原排序。
   const hp = G.hp / G.maxHp;
+  const canShop = (!NOPOW && G.gold >= BAL.economy.relicPrice)
+    || (TAKE && G.gold >= BAL.economy.cardPrice && G.deck.length < DECK_MAX);
   const rank: Record<string, number> = OLD_PATH
-    ? { rest: 0, fight: 1, event: 2, elite: 8, boss: -1 }
+    ? { rest: 0, fight: 1, event: 2, elite: 8, boss: -1, shop: 9 }
     : {
       boss: -1,
       elite: hp > 0.7 ? 1 : 7,
       rest: hp < 0.55 ? 0 : 5,
       fight: 2,
       event: 3,
+      shop: canShop ? 1.5 : 8,
     };
   let best: string | null = null;
   let bestScore = 99;
@@ -171,8 +182,29 @@ function cardScore(c: CardDef): number {
     + (grant ? grant.add * 2 + grant.hits * 5 + (grant.mul - 1) * 8 + ((grant.guardMul ?? 1) - 1) * 5 : 0);
 }
 
+function planCombo() {
+  if (G.stamina <= 0) return [];
+  const move = G.enemy ? moveOf(G.enemy) : null;
+  const incoming = move?.k === 'atk' ? Math.max(0, G.enemy!.dmg + (move.add ?? 0)) * (move.times ?? 1) : 0;
+  const defend = incoming > G.block;
+  return G.hand.flatMap((id, idx) => {
+    if (!canAsk(id)) return [];
+    const { out, grant, edge } = planCardStrike(id);
+    const damage = out.hits.reduce((total, hit) => total + hit, 0);
+    if (out.selfHp >= G.hp && damage < (G.enemy?.hp ?? 0)) return [];
+    const setup = Boolean(grant || edge);
+    // 铺垫在终结前；有进攻意图时先保证格挡。纯攻击同档时把高伤牌放前面吃蓄势。
+    const priority = out.draw && !damage ? 0
+      : setup && !damage ? 1
+        : out.blk && !damage && defend ? 2
+          : damage ? 3 : 4;
+    return [{ idx, priority, damage }];
+  }).sort((a, b) => a.priority - b.priority || b.damage - a.damage);
+}
+
 interface Stat {
   wins: number; floors: number; answers: number; right: number; runs: number;
+  reached: number[];
   /** 靠"答对"额外抽到的张数。它和 answers 一起说明"知识有没有真的变成选择" */
   draws: number;
   /** 结束时的牌组张数，看"构筑"到底有没有发生 */
@@ -188,14 +220,18 @@ interface Stat {
   misses: number;
   /** 一局里打出几张基础牌。它衡量"地板"被用得多不多 */
   basics: number;
+  shops: number;
+  cardPurchases: number;
+  relicPurchases: number;
 }
 
-function runOne(p: number, st: Stat) {
-  // 每局都从"全新题库"开始：题目答满 BAL.retireAt 次就退役，而记忆是跨局累计的。
-  // 不重置的话，800 局跑到后面题池已经被前几局换过一轮，胜率就成了"跑了多少局"的函数，
-  // 基线再也没法和上一版对着看。退役是**内容供给**的机制，不是难度机制，
-  // 它的行为由 stage 的断言负责；这里要的是"一局游戏"这个单位的可比性。
+function runOne(p: number, st: Stat, seed: number) {
+  Math.random = rng(seed);
+  const answerRandom = rng(seed ^ 0x9e3779b9);
+  // 固定局与局之间的起跑线，不让前几局解锁卡牌、退役题目影响后续样本。
   resetStageMemory();
+  resetGrowthCache();
+  if (START_XP) creditXpOnce('simulation:start', START_XP);
   startRun(MODE, BOON ? [BOON] : []);
   let guard = 0;
   let answers = 0;
@@ -205,22 +241,24 @@ function runOne(p: number, st: Stat) {
   let turns = 0;
   let basics = 0;
 
-  while (guard++ < 6000) {
+  while (guard++ < 30000) {
     const panel = G.panel;
 
     if (panel.k === 'question') {
       // 模拟「这个水平的玩家」也必须按本次打乱后的视图作答，
       // 否则读题库里的原始答案会全部判错，技巧曲线就塌了。
       const view = panel.view;
-      const ok = Math.random() < p;
+      const ok = answerRandom() < p;
       answers += 1;
       if (ok) {
         right += 1;
         if (cardKind(defOf(G.hand[panel.idx])) === 'basic') basics += 1;
       }
-      const wrong = (view.answer + 1 + Math.floor(Math.random() * (view.options.length - 1))) % view.options.length;
+      const wrong = (view.answer + 1) % view.options.length;
       const turn = G.turn;
+      const answered = G.runOk + G.runBad;
       answer(ok ? view.answer : wrong);
+      if (G.runOk + G.runBad !== answered + 1) throw new Error(`模拟作答未生效（局种子 ${seed}）`);
       if (G.turn > turn) turns += 1;
       continue;
     }
@@ -235,11 +273,36 @@ function runOne(p: number, st: Stat) {
     }
     // 掉落面板：捡了就生效，唯一的选择是"知道了"
     if (panel.k === 'powerdrop') { ackPower(); continue; }
+    if (panel.k === 'shop') {
+      const relic = !NOPOW && !OLD_PATH
+        ? panel.offers.findIndex(o => o.k === 'relic' && !shopOfferBlocker(o))
+        : -1;
+      if (relic >= 0) {
+        if (!buyShopOffer(relic)) throw new Error(`模拟购买宝物失败（局种子 ${seed}）`);
+        st.relicPurchases += 1;
+        continue;
+      }
+      if (TAKE && G.deck.length < DECK_MAX) {
+        let best = -1;
+        let score = -Infinity;
+        panel.offers.forEach((offer, i) => {
+          if (offer.k !== 'card' || shopOfferBlocker(offer)) return;
+          const value = cardScore(defOf(offer.id));
+          if (value > score) { best = i; score = value; }
+        });
+        if (best >= 0) {
+          if (!buyShopOffer(best)) throw new Error(`模拟购买知识卡失败（局种子 ${seed}）`);
+          st.cardPurchases += 1;
+          continue;
+        }
+      }
+      leaveShop();
+      continue;
+    }
     // 事件白送的卡：卡已经进牌组了，这一屏只是让玩家看清牌面。
     if (panel.k === 'cardget') { ackCardGet(); continue; }
     if (panel.k === 'rest') {
-      // 复习点：血线够就精炼，不够就休息。精炼是这一版唯一的"变强"路径：
-      // 卡面 +3 攻/+3 挡，一副 15 张牌精炼一半，输出就翻了半倍。
+      // 复习点：血线够且有合适的牌就精炼，不够就休息。
       const upg = G.deck.findIndex((id) => {
         const k = cardKind(defOf(id));
         return k !== 'basic' && !isUpgraded(id);
@@ -249,7 +312,12 @@ function runOne(p: number, st: Stat) {
       continue;
     }
     if (panel.k === 'cardpick') {
-      // 事件也会把面板交给 cardpick（精炼 / 移除）；不能一律当复习点的精炼处理。
+      if (panel.mode === 'copy') {
+        const best = cardPickSlots('copy').sort((a, b) => cardScore(defOf(G.deck[b])) - cardScore(defOf(G.deck[a])))[0];
+        if (!copyPickedCard(best)) throw new Error(`模拟无法复制选中的牌（局种子 ${seed}）`);
+        continue;
+      }
+      // 事件也会把面板交给 cardpick，不能一律当复习点的精炼处理。
       if (panel.mode === 'rm') {
         // 移除时挑当前牌组里评分最低的一张，而不是随便删第一张。
         let rm = -1;
@@ -296,6 +364,10 @@ function runOne(p: number, st: Stat) {
       else if (ev.id === 'notebook') idx = low ? 1 : 0;
       else if (ev.id === 'keeper') idx = 0;
       else if (ev.id === 'lamp-hall') idx = G.hp < G.maxHp * 0.8 ? 0 : 1;
+      else if (ev.id === 'section-index' && G.deck.length >= DECK_MAX) idx = ev.opts.length - 1;
+      else if (ev.id === 'tracing-table' && !low) idx = G.deck.length < DECK_MAX && !eventOptionBlocker(ev.opts[0]) ? 0 : 1;
+      else if (ev.id === 'proof-sheets' && !low) idx = eventOptionBlocker(ev.opts[0]) ? 1 : 0;
+      else if (ev.id === 'margin-scale') idx = low ? 0 : ev.opts.length - 1;
       chooseEventOption(idx);
       if (G.panel.k === 'event') chooseEventOption(G.panel.ev.opts.length - 1);
       continue;
@@ -312,18 +384,19 @@ function runOne(p: number, st: Stat) {
       // 平衡 A/B：进节点前抹掉增益，等同于"这一局从没掉过东西"
       if (NOPOW) G.powers = [];
       enterNode(key);
+      if (G.node?.type === 'shop') st.shops += 1;
       continue;
     }
 
     if (G.screen === 'battle') {
-      const mv = G.enemy ? moveOf(G.enemy) : null;
-      const inc = mv && mv.k === 'atk' ? (G.enemy!.dmg + (mv.add ?? 0)) * (mv.times ?? 1) : 0;
-      // 有明确伤害威胁时先保格挡，再打抽牌，让后续有更多选择。
-      const playable = G.hand.map((id, idx) => ({ id, idx })).filter(({ id }) => canAsk(id));
-      const guard = inc - G.block >= 6 && playable.find(({ id }) => planStrike(id).blk > 0);
-      const draw = playable.find(({ id }) => defOf(id).eff === 'focus');
-      const next = guard || draw || playable[0];
-      if (next && askCard(next.idx)) continue;
+      const combo = planCombo();
+      if (combo.length) {
+        for (const { idx } of combo) {
+          if (!toggleCard(idx)) throw new Error(`模拟无法选牌（局种子 ${seed}，牌位 ${idx}）`);
+        }
+        if (!submitCombo()) throw new Error(`模拟无法提交连招（局种子 ${seed}）`);
+        continue;
+      }
       endTurn();
       turns += 1;
       continue;
@@ -332,9 +405,11 @@ function runOne(p: number, st: Stat) {
   }
 
   const rep = G.panel.k === 'report' ? G.panel.data : null;
+  if (!rep) throw new Error(`模拟未结算（局种子 ${seed}，第 ${G.stage} 幕，${G.screen}/${G.panel.k}，${answers} 答，${guard} 步；${G.enemy?.name ?? '无敌人'}，第 ${G.turn} 回合）`);
   st.runs += 1;
-  if (rep?.win) st.wins += 1;
-  st.floors += rep ? rep.floor : 0;
+  if (rep.win) st.wins += 1;
+  st.floors += rep.floor;
+  for (let i = 0; i < rep.stage; i++) st.reached[i] += 1;
   st.answers += answers;
   st.right += right;
   st.draws += G.answerDraws;
@@ -347,18 +422,18 @@ function runOne(p: number, st: Stat) {
   st.misses += G.runBad;
 }
 
-const LEVELS = [
+const LEVELS = ACCURACY !== null ? [{ name: '指定', p: ACCURACY }] : [
   { name: '新手', p: 0.35 },
-  { name: '入门', p: 0.55 },
+  { name: '入门', p: 0.50 },
   { name: '熟练', p: 0.72 },
   { name: '精通', p: 0.88 },
 ];
 
-console.log(`\nCogniRogue 无头模拟 · 每组 ${RUNS} 局 · 统一规则 · 内置 ${PACK.cards.length} 张卡 / 题库 ${bankQuestionCount()} 道题`
+console.log(`\nCogniRogue 五幕塔基准模拟（不代表学习/复习短关） · 每组 ${RUNS} 局 · 随机种子 ${SEED} · 初始经验 ${START_XP} · 内置 ${PACK.cards.length} 张卡 / 题库 ${bankQuestionCount()} 道题`
   + `${MODE ? ` · ${MODE_BY_ID[MODE].name}模式` : ''}`
   + `${BOON ? ` · 额外「${POWER_BY_ID[BOON]?.name ?? BOON}」` : ''}\n`);
 
-const header = ['水平', '基础正确率', '胜率', '平均到层', '答题/局', '实际正确率', '答对抽牌/局', '答错/局'];
+const header = ['水平', '基础正确率', '通关率', '平均到层', '答题/局', '实际正确率', '答对抽牌/局', '答错/局'];
 const widths = [8, 12, 9, 11, 10, 12, 14, 13];
 const fmt = (row: string[]) => row.map((c, i) => pad(c, widths[i])).join(' ');
 
@@ -380,11 +455,11 @@ const summary: Array<{
 
 for (const lv of LEVELS) {
   const st: Stat = {
-    wins: 0, floors: 0, answers: 0, right: 0, runs: 0, draws: 0,
+    wins: 0, floors: 0, answers: 0, right: 0, runs: 0, draws: 0, reached: STAGES.map(() => 0),
     deck: 0, kinds: 0, battles: 0, turns: 0, powers: 0,
-    misses: 0, basics: 0,
+    misses: 0, basics: 0, shops: 0, cardPurchases: 0, relicPurchases: 0,
   };
-  for (let i = 0; i < RUNS; i++) runOne(lv.p, st);
+  for (const seed of runSeeds) runOne(lv.p, st, seed);
   const win = (st.wins / st.runs) * 100;
   const acc = st.answers ? (st.right / st.answers) * 100 : 0;
   summary.push({
@@ -396,14 +471,30 @@ for (const lv of LEVELS) {
   });
   console.log(fmt([
     lv.name,
-    `${Math.round(lv.p * 100)}%`,
-    `${win.toFixed(0)}%`,
+    `${(lv.p * 100).toFixed(1)}%`,
+    `${win.toFixed(2)}%`,
     (st.floors / st.runs).toFixed(2),
     (st.answers / st.runs).toFixed(1),
-    `${acc.toFixed(0)}%`,
+    `${acc.toFixed(2)}%`,
     (st.draws / st.runs).toFixed(1),
     (st.misses / st.runs).toFixed(1),
   ]));
+  if (lv.p === 0.5 || ACCURACY !== null) {
+    console.log(`  各幕到达（含第一幕）：${st.reached.map(n => `${(100 * n / st.runs).toFixed(1)}%`).join(' → ')}`);
+    console.log(`  商店：进入 ${st.shops} 次，购买知识卡 ${st.cardPurchases} 张、宝物 ${st.relicPurchases} 件`);
+    if (lv.p === 0.5) {
+      // 单侧 95% Wilson 上界：实测不到 10% 但上界仍超线时，不能算已验证。
+      const z = 1.6448536269514722;
+      const p = st.wins / st.runs;
+      const adj = z ** 2 / st.runs;
+      const upper = (p + adj / 2 + z * Math.sqrt((p * (1 - p) + adj / 4) / st.runs)) / (1 + adj);
+      const maxWin = 0.10;
+      const passes = upper <= maxWin;
+      console.log(`  ${passes ? '✓ 达标' : p > maxWin ? '✗ 实测超标' : '△ 未能确认达标'}：`
+        + `完整五幕通关 ${st.wins}/${st.runs}，单侧 95% 上界 ${(upper * 100).toFixed(2)}%（目标 ≤10%）`);
+      if (!passes) process.exitCode = 1;
+    }
+  }
 }
 
 const mid = summary.find((r) => r.level === '熟练');
@@ -412,23 +503,14 @@ if (mid) {
   console.log(`构筑：熟练结局 ${mid.deck.toFixed(1)} 张 / ${mid.kinds.toFixed(1)} 种`);
   console.log(`节奏：${mid.battles.toFixed(1)} 场 × ${mid.turns.toFixed(1)} 回合`);
   console.log(`初始牌组：一局打出 ${mid.basics.toFixed(1)} 张基础牌`
-    + `　·　一局拿到 ${mid.powers.toFixed(1)} 个增益`);
-  console.log(`答错：${mid.misses.toFixed(1)} 次/局（这一手作废、牌进弃牌堆）`);
+    + `　·　一局拿到 ${mid.powers.toFixed(1)} 件宝物`);
+  console.log(`答错：${mid.misses.toFixed(1)} 次/局（扣 1 体力，对应卡牌不生效）`);
   console.log(`路径：${OLD_PATH ? '旧基线' : '真实'} · 取卡：${TAKE ? `战后拿卡（目标 ≤${DECK_MAX} 张）` : '战后跳过'}`);
 }
 
-// 验收标准：水平越高胜率必须更高。
-//
-// 容差不能是拍出来的固定值：它应该等于**采样噪声**。每档 n 局、胜率 p 在 0.3 附近时，
-// 每一格的标准误是 100·sqrt(p(1-p)/n) ≈ 48/sqrt(n) 个百分点：800 局约 1.7 个点，
-// 2000 局约 1.1 个点。写死"允许差 1 个点"在小样本上必然误报，写死一个宽松的数
-// 又会在大样本上放跑真的回归。所以容差按样本量算。
-//
-// 三个模式现在都随水平上升，但底部不一样：
-//   · 复习 / 测试：四档单调，容差 = 2 倍标准误。
-//   · 学习：取消了答错垫子和补抽，低水平基本通关不了（400 局实测 7 / 29 / 53 / 66），
-//     但它仍然随水平上升。这一档放宽到 3 倍标准误：练习场允许更宽的波动，
-//     不是靠断言把它判成"平"。
+if (summary.length < 2) process.exit(process.exitCode ?? 0);
+
+// 多档对照：允许采样波动，但水平越高，通关率不应反向下降。
 const sePct = 48 / Math.sqrt(RUNS);
 const TOL = sePct * 2;
 let violated = false;
@@ -439,18 +521,7 @@ for (let i = 1; i < summary.length; i++) {
       + `（${summary[i - 1].win.toFixed(1)}% → ${summary[i].win.toFixed(1)}%，容差 ${TOL.toFixed(1)}）`);
   }
 }
-// 「精通比新手强」这句话在 800 局上仍然偏紧：三个模式的真实跨度约 10–22 个点，
-// 而"两个估计值之差"的噪声是 √2 × 1.7 ≈ 2.4 个点：门槛 5.1 个点，误报 1/6（实测）。
-//
-// 所以不比最上面一格，比**上两档 vs 下两档**。它问的是同一件事（"高水平的赢得多"），
-// 但每边有 2n 个样本，理论噪声 1.2 个点。更细的相邻两档差异交给上面那条容差检查，
-// 那一条本来就只判"有没有倒挂"。
-//
-// 门槛取 1.5 倍噪声而不是 2 倍：实测 8 次 800 局的差距是
-// 7 / 6 / 6.5 / 3.4 / 5 / 8 / 7.5 / 5.5（均值 6.1，标准差 1.5），
-// 2 倍门槛（3.4）落在均值下方 1.8σ 处，约 3% 的概率误报：一个每次跑都可能红的
-// 门槛等于没有门槛。1.5 倍（2.6）落在 2.4σ，误报 0.8%，同时 6 个点的真实跨度
-// 仍有 2 倍余量。真的红了，先用 `--runs=2000` 复跑一次再判断。
+// 相邻档可以相近，但上半组必须整体高于下半组。
 const nTop = Math.max(1, Math.floor(summary.length / 2));
 const lo = summary.slice(0, nTop);
 const hi = summary.slice(summary.length - nTop);
@@ -471,3 +542,4 @@ if (RUNS < 800) {
 console.log(violated
   ? '✗ 验收失败：水平更高没有赢更多'
   : '✓ 验收通过：水平更高，胜率更高');
+if (violated) process.exitCode = 1;

@@ -6,7 +6,6 @@ import { AccordionMotion } from '../../gfx/motion';
 import { battleSoundEnabled, toggleBattleSound } from '../../gfx/battle-audio';
 import { drawMarkdown, drawMarkdownTitle, layoutMarkdown } from '../../gfx/markdown';
 import { hover, onClick } from '../../input';
-import { BAL } from '../../core/model';
 import { MAX_AGENTIC_WINDOW, MIN_AGENTIC_WINDOW } from '../../core/model/plan';
 import { G, panelOf } from '../../core/infra';
 import { bankTopicTitle, clearQuestionMemory, countQuestions, isRetired, listBanks, listDocuments, rightCount, serviceModelName, serviceReady, sourceBank, wrongCount, type BankRow } from '../../core/library';
@@ -303,10 +302,10 @@ function packSorted(list: Question[]): Question[] {
     .map((x) => x.q);
 }
 
-/** 一道题的状态：颜色 + 一句话。判据只在这儿，别处不许自己比 `retireAt`。 */
+/** 状态和抽题共用掌握判据。 */
 function qStatusOf(q: Question, ok: number, bad: number): { color: string; label: string } | null {
   if (isRetired(q)) return { color: C.green, label: '已掌握' };
-  if (ok > 0) return { color: C.gold, label: `答对 ${ok}/${BAL.retireAt}` };
+  if (ok > 0) return { color: C.gold, label: `${ok} 对 / ${bad} 错` };
   if (bad > 0) return { color: C.red, label: `答错 ${bad}` };
   return null;
 }
@@ -684,7 +683,7 @@ export function drawSettingsPanel(t: number) {
       run: openModelForm,
     },
     {
-      name: '战斗音效',
+      name: '游戏音效',
       status: battleSoundEnabled() ? '开启' : '关闭',
       run: toggleBattleSound,
     },

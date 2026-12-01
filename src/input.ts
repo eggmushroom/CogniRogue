@@ -291,7 +291,11 @@ export function keyHandler(fn: (k: string) => void, edit?: (k: KeyIn) => boolean
       return;
     }
     if (e.key === 'Escape') fn('escape');
-    else if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); fn('confirm'); }
+    else if (e.key === ' ' || e.key === 'Enter') {
+      e.preventDefault();
+      // 一次按下只确认一次，不让长按在结算解锁后继续提交或结束回合。
+      if (!e.repeat) fn('confirm');
+    }
     else if (!e.repeat && /^[1-9]$/.test(e.key)) fn(e.key);
   });
 }

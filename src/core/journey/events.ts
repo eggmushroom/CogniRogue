@@ -1,16 +1,17 @@
 import { BAL } from '../model/data';
-import type { CardDef, CardPickFrom, EventDef, Panel } from '../model/types';
+import type { CardDef, CardPickFrom, CardPickMode, EventDef, EventOpt, Panel } from '../model/types';
 import { G } from '../infra/state';
-import { healHp, loseHp, raiseMaxHp } from '../infra/write';
+import { healHp, loseHp, lowerMaxHp, raiseMaxHp } from '../infra/write';
 import { emit } from '../infra/events';
-import { pick, roll } from '../infra/util';
+import { pick, roll, shuffle } from '../infra/util';
 import { availableRewardCards } from '../cards/pack';
 import { baseIdOf, deckCopies, defOf, isUpgraded, upgradedId } from '../cards/registry';
 import { canOnceStage, onceThisStage, rulesStatic } from '../cards/powers';
+import { curFloor } from '../map/gen';
 import { finishNode } from './nodes';
 
 /** 随机事件与复习点。选项的 run() 改 G，返回 null 表示没被消费。 */
-/** 事件不发增益：增益只由精英和幕 Boss 掉。 */
+/** 事件奖励与宝物掉落、商店库存独立。 */
 /** 付费事件的血挂在 `G.pendingCost` 上，选完牌才结算（见 `GameState.pendingCost`）。 */
 
 /**
@@ -49,14 +50,26 @@ const FX = {
   dampHeal: 6,
   lostCost: 5,
   lostRest: 12,
+  sectionCost: 8,
+  tracingCost: 13,
+  tracingRemoveCost: 5,
+  rewriteCost: 10,
+  proofCount: 2,
+  proofBatchCost: 15,
+  proofSingleCost: 8,
+  marginMaxHpCost: 6,
+  marginHeal: 26,
 } as const;
 
-/** 得到一张知识卡，上限同战后奖励 */
-function grantCard(up: boolean): CardDef | null {
+/** 事件和战后奖励使用同一个解锁范围与副本上限。 */
+function eventCardPool(match?: (card: CardDef) => boolean) {
   const copies = deckCopies();
-  // 上限读规则表，书挡把它 +1。事件面板是战斗外的界面，读静态层。
   const cap = rulesStatic().maxCopies;
-  const pool = availableRewardCards().filter((c) => (copies[c.id] || 0) < cap);
+  return availableRewardCards().filter(c => (copies[c.id] ?? 0) < cap && (!match || match(c)));
+}
+
+function grantCard(up: boolean, match?: (card: CardDef) => boolean): CardDef | null {
+  const pool = eventCardPool(match);
   if (!pool.length) return null;
   const c = pick(pool);
   const id = up ? upgradedId(c.id) : c.id;
@@ -118,15 +131,11 @@ export function canPayHp(n: number): boolean {
   return n <= 0 || G.hp - n >= 1;
 }
 
-/**
- * 复习基础回复量，不含地图册那一次额外。唯一算法，别的写法都是副本。
- *
- * 是固定点数而不是按上限的比例：`上限 × 62%` 在后期（上限 126）一次回 78 点，
- * 等于半条命，而回血是这一局唯一的续航 —— 复习点于是变成"回血或什么都别做"。
- * 固定 45 点让它是一个有价格的选项：上限越高，一次复习补得越不够。
- */
-function restBase(): number {
-  return Math.max(1, rulesStatic().restHp);
+/** 面板和提交共用：付不起或没有合格目标时，显示原因且不结算节点。 */
+export function eventOptionBlocker(opt: EventOpt): string | null {
+  const cost = opt.payHp ?? 0;
+  if (!canPayHp(cost)) return `付不起：还差 ${cost - (G.hp - 1)} 点生命`;
+  return opt.blocked?.() ?? null;
 }
 
 /**
@@ -136,22 +145,43 @@ function restBase(): number {
  * 「最多回复 56」而实际回了 78，玩家没有任何办法察觉。
  */
 export function restWanted(): number {
-  return restBase() + (canOnceStage('atlas') ? BAL.atlasHeal : 0);
+  const floorBonus = Math.floor((curFloor() - 1) / BAL.restFloorStep);
+  return Math.max(1, Math.round(rulesStatic().restHp)) + floorBonus
+    + (canOnceStage('atlas') ? BAL.atlasHeal : 0);
 }
 
 export function restHeal() {
-  // 面板渲染只调 restWanted()（查账），到这里才真正花掉地图册的名额。
-  const extra = onceThisStage('atlas') ? BAL.atlasHeal : 0;
-  const wanted = restBase() + extra;
+  const wanted = restWanted();
+  onceThisStage('atlas');
   healBy(wanted);
   finishNode();
 }
 
-/** 打开精炼 / 遗忘的选牌面板。删牌要求牌组 > 4，精炼按张。 */
-export function openCardPick(mode: 'up' | 'rm', from?: CardPickFrom): boolean {
-  if (mode === 'rm' && G.deck.length <= 4) return false;
-  if (mode === 'up' && !G.deck.some((id) => !isUpgraded(id))) return false;
+/** 选牌面板读同一份候选：尤其是复制，精炼前后都计算入同一个副本上限。 */
+export function cardPickSlots(mode: CardPickMode): number[] {
+  if (mode === 'rm' && G.deck.length <= 4) return [];
+  const copies = mode === 'copy' ? deckCopies() : {};
+  const cap = mode === 'copy' ? rulesStatic().maxCopies : 0;
+  return G.deck.flatMap((id, i) => {
+    if (mode === 'up' && isUpgraded(id)) return [];
+    if (mode === 'copy' && (defOf(id).kind !== 'knowledge' || (copies[baseIdOf(id)] ?? 0) >= cap)) return [];
+    return [i];
+  });
+}
+
+export function openCardPick(mode: CardPickMode, from?: CardPickFrom): boolean {
+  if (!cardPickSlots(mode).length) return false;
   G.panel = { k: 'cardpick', mode, from };
+  return true;
+}
+
+export function copyPickedCard(i: number): boolean {
+  if (G.panel.k !== 'cardpick' || G.panel.mode !== 'copy'
+      || !canPayHp(G.pendingCost) || !cardPickSlots('copy').includes(i)) return false;
+  const id = G.deck[i];
+  G.deck.push(id);
+  const cost = settlePendingCost();
+  G.panel = { k: 'cardget', ids: [id], title: '复制完成', note: `你描下了「${defOf(id).name}」的副本。${cost}` };
   return true;
 }
 
@@ -164,7 +194,7 @@ export function openCardPick(mode: 'up' | 'rm', from?: CardPickFrom): boolean {
 export function previewUpgrade(i: number): boolean {
   const id = G.deck[i];
   const p = G.panel;
-  if (!id || isUpgraded(id) || p.k !== 'cardpick') return false;
+  if (!id || isUpgraded(id) || p.k !== 'cardpick' || p.mode !== 'up') return false;
   G.panel = { ...p, pick: i };
   return true;
 }
@@ -197,6 +227,24 @@ export function forgetCard(i: number): boolean {
   finishNode();
   return true;
 }
+
+function sectionOption(t: string, label: string, match: (card: CardDef) => boolean): EventOpt {
+  return {
+    t,
+    sub: () => `获得一张随机${label}知识卡，失去 ${FX.sectionCost} 点生命`,
+    payHp: FX.sectionCost,
+    blocked: () => eventCardPool(match).length ? null : '这个索引里没有还能收录的牌',
+    run: () => {
+      const c = grantCard(false, match);
+      if (!c) return null;
+      const lost = hurtBy(FX.sectionCost);
+      return `索引翻到「${c.name}」。你抄了下来，付出 ${lost} 点生命。`;
+    },
+  };
+}
+
+const unrefinedBasics = () => cardPickSlots('up').filter(i => defOf(G.deck[i]).kind === 'basic');
+const unrefinedKnowledge = () => cardPickSlots('up').filter(i => defOf(G.deck[i]).kind === 'knowledge');
 
 export const EVENTS: EventDef[] = [
   {
@@ -570,6 +618,120 @@ export const EVENTS: EventDef[] = [
       { t: '什么也不拿', sub: () => '什么也不发生', run: () => '你看了一眼，把手插回了口袋。' },
     ],
   },
+  {
+    id: 'section-index', title: '分卷索引',
+    text: '一册索引被分成红、蓝两卷。红卷的页边划着刀痕，蓝卷的每一页都压了一片薄铜。',
+    opts: [
+      sectionOption('翻红卷', '攻击类', c => !!c.effects.attack),
+      sectionOption('翻蓝卷', '纯防御类', c => !c.effects.attack &&
+        (c.effects.block !== undefined || (c.effects.prepare?.blockMultiplier ?? 1) > 1)),
+      { t: '把索引合上', sub: () => '什么也不发生', run: () => '你把两卷并在一起，放回架上。' },
+    ],
+  },
+  {
+    id: 'tracing-table', title: '描影台', minStage: 2,
+    text: '灯从磨砂玻璃下面透上来。台角还剩一片描图纸，只够复刻一张卡。旁边的裁纸刀也还锋利。',
+    opts: [
+      {
+        t: '描下一张',
+        sub: () => `复制一张自选知识卡，保留精炼状态；失去 ${FX.tracingCost} 点生命`,
+        payHp: FX.tracingCost,
+        blocked: () => cardPickSlots('copy').length ? null : '没有未达副本上限的知识卡',
+        run: () => {
+          if (!openCardPick('copy')) return null;
+          G.pendingCost = FX.tracingCost;
+          return '挑一张要描的卡。';
+        },
+      },
+      {
+        t: '裁去一张',
+        sub: () => `永久移除一张自选卡，失去 ${FX.tracingRemoveCost} 点生命`,
+        payHp: FX.tracingRemoveCost,
+        blocked: () => cardPickSlots('rm').length ? null : '牌组只剩四张，不能再移除',
+        run: () => {
+          if (!openCardPick('rm')) return null;
+          G.pendingCost = FX.tracingRemoveCost;
+          return '挑一张要留在裁纸刀下的卡。';
+        },
+      },
+      { t: '熄灯离开', sub: () => '什么也不发生', run: () => '玻璃台慢慢暗了下去。' },
+    ],
+  },
+  {
+    id: 'palimpsest', title: '重写的旧稿', minStage: 2,
+    text: '旧稿刮去表层后，底下浮出半行陌生字迹。再刮一层，就能把那行字完整地抄下来。',
+    opts: [
+      {
+        t: '刮掉底稿，抄下新页',
+        sub: () => `随机将一张未精炼的基础牌换成一张知识卡，失去 ${FX.rewriteCost} 点生命`,
+        payHp: FX.rewriteCost,
+        blocked: () => !unrefinedBasics().length ? '没有未精炼的基础牌'
+          : eventCardPool().length ? null : '没有还能收录的知识卡',
+        run: () => {
+          const slots = unrefinedBasics();
+          const pool = eventCardPool();
+          if (!slots.length || !pool.length) return null;
+          const i = pick(slots);
+          const before = defOf(G.deck[i]).name;
+          const next = pick(pool);
+          G.deck[i] = next.id;
+          const lost = hurtBy(FX.rewriteCost);
+          G.panel = { k: 'cardget', ids: [next.id], title: '旧稿换成新页' };
+          return `「${before}」换成了「${next.name}」，付出 ${lost} 点生命。`;
+        },
+      },
+      { t: '留下底稿', sub: () => '什么也不发生', run: () => '你没有抹去纸上原来的字。' },
+    ],
+  },
+  {
+    id: 'proof-sheets', title: '夜班校样', minStage: 3,
+    text: '排字工把红笔推过来。「可以校两页，我从稿堆里抽。只校一页的话，你自己挑。」',
+    opts: [
+      {
+        t: '整批校对',
+        sub: () => `随机精炼 ${FX.proofCount} 张知识卡，失去 ${FX.proofBatchCost} 点生命`,
+        payHp: FX.proofBatchCost,
+        blocked: () => unrefinedKnowledge().length < FX.proofCount ? '未精炼的知识卡不够' : null,
+        run: () => {
+          const slots = unrefinedKnowledge();
+          if (slots.length < FX.proofCount) return null;
+          const ids = shuffle(slots).slice(0, FX.proofCount).map(i => (G.deck[i] = upgradedId(G.deck[i])));
+          const lost = hurtBy(FX.proofBatchCost);
+          G.panel = { k: 'cardget', ids, title: '校样精炼完成' };
+          return `排字工校完了 ${ids.length} 页。你付出 ${lost} 点生命。`;
+        },
+      },
+      {
+        t: '只校最重要的一页',
+        sub: () => `精炼一张自选卡，失去 ${FX.proofSingleCost} 点生命`,
+        payHp: FX.proofSingleCost,
+        blocked: () => cardPickSlots('up').length ? null : '没有未精炼的牌',
+        run: () => {
+          if (!openCardPick('up')) return null;
+          G.pendingCost = FX.proofSingleCost;
+          return '挑一张要交给排字工的卡。';
+        },
+      },
+      { t: '把红笔推回去', sub: () => '什么也不发生', run: () => '排字工点点头，把校样摞整齐。' },
+    ],
+  },
+  {
+    id: 'margin-scale', title: '页边秤', minStage: 4,
+    text: '旧秤一端放着浸药的纸，另一端空着。底座刻着字：想拿纸，留下几页自己的余量。',
+    opts: [
+      {
+        t: '割下一截装订边',
+        sub: () => `本局生命上限 −${FX.marginMaxHpCost}，最多回复 ${FX.marginHeal} 点生命`,
+        blocked: () => G.hp >= G.maxHp - FX.marginMaxHpCost ? '降低上限后，现在回不了血' : null,
+        run: () => {
+          const lost = lowerMaxHp(FX.marginMaxHpCost);
+          const got = healBy(FX.marginHeal);
+          return `你用药纸止了血：回复 ${got} 点生命，本局生命上限降低 ${lost} 点。`;
+        },
+      },
+      { t: '不动这杆秤', sub: () => '什么也不发生', run: () => '你从秤边走开，秤盘没有晃。' },
+    ],
+  },
 ];
 
 /**
@@ -580,8 +742,9 @@ export const EVENTS: EventDef[] = [
  * 事件就退化成了补给站，玩家不再期待"这次会遇到什么"。
  */
 export function drawEvent(): EventDef {
-  const fresh = EVENTS.filter((e) => !G.eventsSeen.includes(e.id));
-  const ev = pick(fresh.length ? fresh : EVENTS);
+  const eligible = EVENTS.filter(e => (e.minStage ?? 1) <= G.stage);
+  const fresh = eligible.filter(e => !G.eventsSeen.includes(e.id));
+  const ev = pick(fresh.length ? fresh : eligible);
   if (!G.eventsSeen.includes(ev.id)) G.eventsSeen.push(ev.id);
   return ev;
 }
@@ -601,9 +764,7 @@ export function chooseEventOption(i: number) {
   const ev = G.panel.ev;
   const opt = ev.opts[i];
   if (!opt) return;
-  // 付不起就不许选：`run()` 里那些 `hurtBy()` 有下限 1，硬走会把「失去 8 点」
-  // 变成「失去 0 点」而卡照给。判断放在唯一的入口，不在 9 个事件里各写一遍。
-  if (!canPayHp(opt.payHp ?? 0)) return;
+  if (eventOptionBlocker(opt)) return;
   const msg = opt.run();
   // 选项可能把面板交给 cardpick / cardget；记住来源，取消时才能回到事件本身而不是直接关掉。
   const after = panelNow();
@@ -628,7 +789,7 @@ export function chooseEventOption(i: number) {
  */
 export function ackCardGet() {
   if (G.panel.k !== 'cardget') return;
-  G.panel = { k: 'none' };
+  if (G.panel.returnShop) { G.panel = G.panel.returnShop; return; }
   finishNode();
 }
 

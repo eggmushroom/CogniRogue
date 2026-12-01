@@ -49,7 +49,7 @@ export function drawTitle(
   let by: number;
   if (save) {
     action(bx, 352, bw, bh, '继续这一局', () => { resumeRun(); }, 'primary', {
-      size: 23, sub: `第 ${save.stage} 幕 · ${save.stageName} · ${save.hp}/${save.maxHp} 生命`,
+      size: 23, sub: `${save.stageName} · 第 ${save.floor} 层 · ${save.hp}/${save.maxHp} 生命`,
     });
     drawNewRunLink(432);
     by = 448;
@@ -90,7 +90,7 @@ function drawNewRunLink(y: number) {
 }
 
 /**
- * 学到哪了：答对满 `BAL.retireAt` 次的题不再抽，所以"已掌握"就是这道进度条。
+ * 学到哪了：已掌握的题从学习题池移出，首页累计显示这个进度。
  * 一个学习游戏，首页上一眼看到自己攒了多少，比知道题库有几百道题重要得多。
  */
 function drawProgress(y: number) {
