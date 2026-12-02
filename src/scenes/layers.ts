@@ -53,10 +53,10 @@ export function drawSceneScrim() {
 }
 
 /** 世界层：HUD / 节点 / 立绘 / 手牌，以及它们各自的点击热区。 */
-export function drawSceneWorld(screen: string, t: number, dt: number, hooks: SceneHooks, defeat = 0) {
+export function drawSceneWorld(screen: string, t: number, dt: number, hooks: SceneHooks, showLibraryTools: boolean, defeat = 0) {
   switch (screen) {
     case 'atlas': drawAtlas(t); return;
-    case 'title': drawTitle(t, hooks.openPack, hooks.openSettings); return;
+    case 'title': drawTitle(hooks.openSettings, showLibraryTools ? hooks.openPack : undefined); return;
     case 'map': drawMap(t, dt); return;
     default: drawBattle(t, dt, defeat); return;
   }

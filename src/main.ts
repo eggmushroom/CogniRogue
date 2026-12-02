@@ -12,7 +12,7 @@ import { C } from './gfx/theme';
 import { G, onFx } from './core/infra';
 import type { Foe, Panel } from './core/model';
 import { after } from './core/infra/schedule';
-import { finishAnswerUpload, initBank, initStudyMemory, refreshDocuments, refreshRemoteBanks, sendAnswers, setServiceBase, takeAnswerUpload } from './core/library';
+import { finishAnswerUpload, initBank, initStudyMemory, refreshDocuments, refreshRemoteBanks, sendAnswers, serviceOnline, setServiceBase, takeAnswerUpload } from './core/library';
 import { answer, endTurn, setSettleHandler } from './core/combat';
 import { ackCardGet, ackPower, settlePending, syncStudyQuestions } from './core/journey';
 import { prefetchStudyTopics } from './core/journey/prefetch';
@@ -33,7 +33,8 @@ import { answerbarExit, answerbarOpen, answerbarReviewOpen, closeAnswerbar, draw
 const canvas = document.querySelector<HTMLCanvasElement>('#game');
 if (!canvas) throw new Error('#game 不存在');
 
-const standalone = location.protocol === 'file:';
+const standalone = import.meta.env.MODE === 'offline' || location.protocol === 'file:';
+const libraryToolsAvailable = () => !standalone && serviceOnline();
 
 initCanvas(canvas);
 bindInput(canvas, toLogic);
@@ -89,8 +90,9 @@ function advanceVictory(dt: number) {
 /** 组合根交给世界层的两个入口；场景自己不认识浮层状态。 */
 const SCENE_HOOKS = {
   openPack: () => {
+    if (!libraryToolsAvailable()) return;
     G.panel = { k: 'pack', msg: '', ok: true };
-    if (!standalone) void refreshDocuments();
+    void refreshDocuments();
   },
   openSettings: () => { G.panel = { k: 'settings', msg: '', ok: true }; },
 };
@@ -185,7 +187,7 @@ onFx((e) => {
 });
 
 const homeToolsVisible = () => G.screen === 'title' && !modalOpen();
-const taskbarVisible = () => G.screen === 'title' && (!modalOpen() || G.panel.k === 'plan');
+const taskbarVisible = () => libraryToolsAvailable() && G.screen === 'title' && (!modalOpen() || G.panel.k === 'plan');
 const sidePanelOpen = () => (taskbarVisible() && taskbarOpen()) || (homeToolsVisible() && answerbarOpen());
 let navigationReady = true;
 
@@ -222,6 +224,12 @@ let t = 0;
 let last = performance.now();
 let nextAnswerSync = 0;
 let lastPrefetchRun = '';
+let nextServiceProbe = 0;
+
+function probeLibraryService(now: number) {
+  nextServiceProbe = now + 10_000;
+  void refreshRemoteBanks();
+}
 
 function frame(now: number) {
   const dt = Math.min(0.05, (now - last) / 1000);
@@ -234,6 +242,8 @@ function frame(now: number) {
     syncStudyQuestions();
   }
   const showHomeTools = homeToolsVisible();
+  if (!standalone && showHomeTools && !serviceOnline() && now >= nextServiceProbe) probeLibraryService(now);
+  const showLibraryTools = libraryToolsAvailable();
   const reviewingAnswers = showHomeTools && answerbarReviewOpen();
   if (!taskbarVisible() && taskbarOpen()) closeTaskbar(true);
   if (!showHomeTools && answerbarOpen()) closeAnswerbar(true);
@@ -301,7 +311,7 @@ function frame(now: number) {
   if (layer === 'full') {
     if (G.screen !== 'atlas' && G.screen !== 'title' && G.screen !== 'map') syncBattle();
     inputScope(0, 0, navigationReady && !exitLocked,
-      () => drawSceneWorld(G.screen, t, dt, SCENE_HOOKS, victoryProgress() ?? 0));
+      () => drawSceneWorld(G.screen, t, dt, SCENE_HOOKS, showLibraryTools, victoryProgress() ?? 0));
     // 特效和战场在同一层，场景震动时光刃跟着走。
     FX.draw();
   }
@@ -314,8 +324,8 @@ function frame(now: number) {
   if (layer === 'backdrop') drawSceneScrim();
   drawTransition(() => inputScope(0, 0, navigationReady, () => {
     // 浮层不跟屏幕震动；只跟随导航位移，同时移动对应热区。
-    drawOverlay(t, quizEntry, age);
-    if (!standalone && taskbarVisible() && (showHomeTools || taskbarOpen())) {
+    drawOverlay(t, quizEntry, age, showLibraryTools);
+    if (taskbarVisible() && (showHomeTools || taskbarOpen())) {
       drawTaskbar(dt, t, () => closeAnswerbar(true), showHomeTools && !reviewingAnswers);
     }
     if (showHomeTools) drawAnswerbar(dt, () => closeTaskbar(true));
@@ -336,13 +346,13 @@ function frame(now: number) {
 }
 
 async function boot() {
-  // 页面由开发 / 发布服务提供时同源调 /api；双击文件时不访问本机服务。
-  setServiceBase(standalone ? 'file://' : '');
+  // 离线构建即使经 HTTP 打开，也不连接同源服务。
+  setServiceBase(standalone ? 'file:' : '');
 
   await initStudyMemory(standalone);
   // 卡面在 cards/catalog.ts 里，启动时只把英语内置题库灌进 BANK。
   initBank(SHIPPED_PACK.id, SHIPPED_PACK.md);
-  if (!standalone) void refreshRemoteBanks();
+  if (!standalone) probeLibraryService(performance.now());
   if (import.meta.env.DEV) {
     // 开发 / 截图入口：生产构建不会执行这个分支。
     const { devJump } = await import('./dev/jump');

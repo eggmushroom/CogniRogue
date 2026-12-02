@@ -4,7 +4,7 @@
 
 ## 快速启动
 
-**直接试玩**：从 [GitHub Releases](https://github.com/eggmushroom/CogniRogue/releases) 的 Assets 下载 `CogniRogue.html`（以版本实际附件为准），用浏览器打开即可玩内置英语题库。不用安装依赖或配置模型；文档导入和 AI 出题需要源码版。
+**直接试玩**：从 [GitHub Releases](https://github.com/eggmushroom/CogniRogue/releases) 的 Assets 下载 `CogniRogue.html`，用浏览器打开即可玩内置英语题库，无需安装依赖或配置模型。题库管理、文档导入和出题模型设置仅在启动源码版的本地服务后可用。
 
 **从源码启动**：克隆仓库后，在仓库根目录运行对应命令。首次启动需要联网安装依赖，默认打开 `http://127.0.0.1:7777/`。
 

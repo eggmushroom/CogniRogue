@@ -1,6 +1,6 @@
 {
   "name": "cognirogue",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "description": "将文档学习和章节复习融入 Roguelike 卡牌战斗",
@@ -11,6 +11,7 @@
     "dev:web": "vite",
     "serve": "node tools/serve.mjs",
     "build": "npm run verify && vite build",
+    "build:offline": "vite build --mode offline --outDir dist-offline",
     "package:windows": "npm run build && npm run service:build && uv run --cache-dir .cache/uv --frozen python -m tools.package_windows",
     "packagecheck:windows": "uv run --cache-dir .cache/uv --frozen python -m tools.packagecheck_windows",
     "preview": "vite preview",

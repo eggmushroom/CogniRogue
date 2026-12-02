@@ -45,7 +45,7 @@ export function initStudyMemory(standalone = false): Promise<void> {
     if (!unscoped || unscoped.reconciled) return;
     const ledger = standalone ? null : await remoteProgressEvents();
     if (standalone) {
-      // The file:// edition has only the built-in bank and cannot use the API.
+      // The offline edition has only the built-in bank and cannot use the API.
       memoryByBank.words ??= unscoped.topics;
       legacyMemory = undefined;
     } else if (ledger) {

@@ -12,7 +12,7 @@ import type { StudyRefillCandidate } from './prefetch';
 /**
  * 服务地址由 `main.ts` 按页面来源设置：
  *
- *   · `file://`（双击 dist/index.html）只用英语内置题库；
+ *   · `file:` 禁用本地服务（离线构建或双击 HTML），只用英语内置题库；
  *   · 开发服务器（默认 5178）和 `npm run serve`（默认 7777）都走同源 `/api`。
  *
  * 这样浏览器里始终只有一个来源，既没有跨域，也不用记两个地址。
@@ -26,7 +26,7 @@ let compatibilityCheck: Promise<boolean> | null = null;
 
 export const serviceBase = (): string => base;
 
-/** 传空串表示"用当前页面的源"。 */
+/** 空串使用当前页面的源；`file:` 禁用服务请求。 */
 export function setServiceBase(url: string) {
   const next = url.replace(/\/+$/, '');
   if (base !== next) {
@@ -38,6 +38,7 @@ export function setServiceBase(url: string) {
 
 /** Refuse to send data to an older local service that still acknowledges the retired API. */
 async function serviceCompatible(): Promise<boolean> {
+  if (base === 'file:') return false;
   if (Date.now() < compatibleUntil) return compatibleValue;
   if (compatibilityCheck) return compatibilityCheck;
   const checkedBase = base;

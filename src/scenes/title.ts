@@ -11,17 +11,14 @@ import { growthLevel } from '../core/cards/pack';
 // Visual polish informed by Unslop by Damir Sokolovsky (CC BY 4.0).
 
 /**
- * 世界层：只画标题、三个入口、学习进度和它们的热区；书架由 layers.ts 的背景层统一画。
+ * 世界层：只画标题、入口、学习进度和它们的热区；书架由 layers.ts 的背景层统一画。
  *
  * 首页只回答三件事：**接着打还是开新的**、**这些题是哪来的**、**我学到哪了**。
- * 三颗按钮就是三个入口，题库名写在「题库」那颗的副标题里 —— 它原来是单独一张卡片，
- * 和按钮各占一列宽、左边缘还差一截，同一个东西在页面上出现两遍。
+ * 本机服务可用时，题库名放在管理入口里；离线时只显示当前内置题库。
  *
  * 玩法说明没有消失，它搬进了「设置」：那是一页说明，不是每天要按的东西。
  */
-export function drawTitle(
-  _t: number, openPack: () => void, openSettings: () => void,
-) {
+export function drawTitle(openSettings: () => void, openPack?: () => void) {
   const cx = VW / 2;
 
   panel(cx - 24, 126, 48, 48, { r: 1, fill: PRESS.vermilion, stroke: C.gold });
@@ -58,13 +55,12 @@ export function drawTitle(
     by = 468;
   }
 
-  // 题库那颗的副标题就是"正在用哪份、共多少题"，点开是题库面板
   const src = sourceBank();
-  action(bx, by, bw, bh, '题库', openPack, 'ghost', {
-    size: 21, sub: `${src.name} · ${countQuestions(src)} 道题 / ${Object.keys(src.byTopic).length} 个主题`,
-  });
+  const bankLabel = `${src.name} · ${countQuestions(src)} 道题 / ${Object.keys(src.byTopic).length} 个主题`;
+  if (openPack) action(bx, by, bw, bh, '题库', openPack, 'ghost', { size: 21, sub: bankLabel });
+  else text(bankLabel, cx, by + bh / 2, { size: 15, align: 'center', color: C.dim, maxW: bw });
   action(bx, by + 80, bw, bh, '设置', openSettings, 'ghost', {
-    size: 21, sub: '玩法说明 · 出题模型',
+    size: 21, sub: openPack ? '玩法说明 · 出题模型' : '玩法说明 · 游戏音效',
   });
 
   // 进度条的位置两种版式一致：多了一个断点，它不该跟着往下跳
@@ -75,7 +71,7 @@ export function drawTitle(
   });
 
   // 版本和许可合成右下角一行。技术栈对玩家没有意义，读源码的人看 README。
-  text('v0.2.0 · MIT License', VW - 40, VH - 28, { size: 12, color: C.faint, align: 'right' });
+  text('v0.2.1 · MIT License', VW - 40, VH - 28, { size: 12, color: C.faint, align: 'right' });
 }
 
 /**

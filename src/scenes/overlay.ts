@@ -38,7 +38,7 @@ import { panelExit } from './navigation';
 
 let openPickMode: CardPickMode | undefined;
 
-export function drawOverlay(t: number, entry: QuestionMotion | null = null, age = 0) {
+export function drawOverlay(t: number, entry: QuestionMotion | null, age: number, showLibraryTools: boolean) {
   const p = G.panel;
   const pickMode = p.k === 'cardpick' ? p.mode : undefined;
   if (pickMode !== openPickMode) {
@@ -72,7 +72,7 @@ export function drawOverlay(t: number, entry: QuestionMotion | null = null, age 
       p.kind === 'draw' ? G.draw.slice().reverse() : [...G.discard, ...G.spentCards]);
     case 'help': return drawHelp();
     case 'pack': return drawPackPanel(t);
-    case 'settings': return drawSettingsPanel(t);
+    case 'settings': return drawSettingsPanel(t, showLibraryTools);
     case 'plan': return drawPlanPanel(p.data);
     case 'report': return drawReport(p.data);
     case 'growth': return drawGrowth(p);

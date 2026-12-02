@@ -627,10 +627,10 @@ export function drawPlanPanel(v: PlanView) {
   }
 }
 
-export function drawSettingsPanel(t: number) {
+export function drawSettingsPanel(t: number, showLibraryTools: boolean) {
   const p = G.panel;
   if (p.k !== 'settings') return;
-  if (p.form) {
+  if (showLibraryTools && p.form) {
     drawModelForm(p.form, p.msg, p.ok, t);
     return;
   }
@@ -642,21 +642,17 @@ export function drawSettingsPanel(t: number) {
   box(x, y, w, h, C.gold, panelExit(), MENU_RADIUS);
   heading('设置', x + MENU_PAD, y + 88);
 
-  const ready = serviceReady();
-
   const rows = [
     {
       name: '玩法说明',
       status: '',
       run: () => { G.panel = { k: 'help', fromSettings: { msg: p.msg, ok: p.ok } }; },
     },
-    {
+    ...(showLibraryTools ? [{
       name: '出题模型',
-      status: ready
-        ? serviceModelName() || '默认模型'
-        : '未配置',
+      status: serviceReady() ? serviceModelName() || '默认模型' : '未配置',
       run: openModelForm,
-    },
+    }] : []),
     {
       name: '游戏音效',
       status: battleSoundEnabled() ? '开启' : '关闭',
