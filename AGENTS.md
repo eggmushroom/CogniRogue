@@ -43,4 +43,5 @@ curl -fsS http://127.0.0.1:7777/api/banks
 | --- | --- |
 | README 链接 | `npm run docs` |
 | 源码启动脚本 | `npm run start:check`（独立数据目录，不打开浏览器） |
-| 游戏构建与离线 HTML | `npm run build`（通过检查后生成 `dist/index.html`） |
+| 游戏逻辑与源码版构建 | `npm run build`（运行完整检查后生成 `dist/index.html`，供本地服务使用） |
+| Release 离线 HTML | `npm run build:offline`（生成 `dist-offline/index.html`，不执行完整检查；直接用浏览器打开，不连接本地服务） |
