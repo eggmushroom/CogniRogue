@@ -2,7 +2,8 @@ import { BAL } from '../model/data';
 import { G, resetTurnState } from '../infra/state';
 import { grantBlock, setBlock } from '../infra/write';
 import { shuffle } from '../infra/util';
-import { JUNK_ID } from '../cards/registry';
+import type { CardId } from '../model/types';
+import { defOf, JUNK_ID } from '../cards/registry';
 import { onceThisFight, rulesOf } from '../cards/powers';
 
 /**
@@ -22,7 +23,36 @@ export function startTurn(handLeft = G.hand.length) {
   // 调用方（战斗开局、规则测试）也走同一条路，不会出现「牌留在手里跨回合」。
   discardHand();
   // 索引卡/折角已折进 R.draw，drawCut 是蠹蛾砍的；一回合至少看见一张。
-  drawTo(Math.max(1, R.draw - G.drawCut));
+  const drawCount = Math.max(1, R.draw - G.drawCut);
+  if (G.stage === 1 && G.turn === 1 && !G.endless) balanceOpeningDraw(drawCount);
+  drawTo(drawCount);
+}
+
+/** 只在首手缺攻或挡时，与下面最近的合适牌交换；抽牌张数和牌组都不变。 */
+function balanceOpeningDraw(count: number) {
+  const start = G.draw.length - count;
+  if (count < 2 || start <= 0) return;
+
+  const attacks = (id: CardId) => defOf(id).effects.attack !== undefined;
+  const blocks = (id: CardId) => defOf(id).effects.block !== undefined;
+  if (!G.draw.some(attacks) || !G.draw.some(blocks)) return;
+
+  const opening = G.draw.slice(start);
+  const ensure = (needed: typeof attacks, keep: typeof attacks) => {
+    if (opening.some(needed)) return;
+    for (let from = start - 1; from >= 0; from--) {
+      const incoming = G.draw[from];
+      if (!needed(incoming)) continue;
+      // 默认换掉首手最后抽到的一张；不能换走唯一能提供另一种效果的牌。
+      const slot = !keep(incoming) && opening.filter(keep).length === 1
+        ? opening.findIndex(id => !keep(id)) : 0;
+      G.draw[from] = opening[slot];
+      G.draw[start + slot] = opening[slot] = incoming;
+      return;
+    }
+  };
+  ensure(attacks, blocks);
+  ensure(blocks, attacks);
 }
 
 /**

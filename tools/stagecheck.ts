@@ -23,7 +23,7 @@ import {
   backToTitle, startReview, startStudy, startEndlessTest, requestEndTest, confirmEndTest,
   syncStudyQuestions,
   currentStudyChapter, studyIsComplete, studyTopicLabel, curFloor, FLOOR_MAX,
-  basicDeck, testCardPool, validTestDeck, checkPending,
+  basicDeck, beginBattle, testCardPool, validTestDeck, checkPending,
   COMBO_STAMP_MS, COMBO_SWEEP_MS, comboSweepGap,
 } from '../src/core';
 import { cardRuleOf } from '../src/core/cards/synergy';
@@ -3196,6 +3196,59 @@ C) 3
 
 // `state/single-writer` 已在 tools/invariants.mjs 里逐文件扫描同一件事
 // （而且连 maxHp 一起扫）；这里不再重复扫一遍源码。
+
+// 固定洗牌结果，覆盖首手保底的交换与不交换边界。
+{
+  const enemy = battle(1, 'examiner');
+  enemy.moves = [{ k: 'def', v: 1 }];
+  G.powers = [];
+  const strike = 'base:strike', guard = 'base:guard', skill = 'c04', hybrid = 'c05';
+  const attacks = Array<string>(BAL.drawPerTurn).fill(strike);
+  const guards = Array<string>(BAL.drawPerTurn).fill(guard);
+  const skills = Array<string>(BAL.drawPerTurn).fill(skill);
+  const sorted = (cards: readonly string[]) => [...cards].sort().join(',');
+  const sameHand = (cards: readonly string[]) => G.hand.join(',') === cards.join(',');
+  const first = (order: string[], stage = 1, endless = false) => {
+    G.stage = stage;
+    G.endless = endless ? { kills: 0, firstCorrect: 0 } : null;
+    G.deck = [...order].reverse();
+    const random = Math.random;
+    try {
+      Math.random = () => 0.999;
+      beginBattle(enemy);
+    } finally {
+      Math.random = random;
+    }
+  };
+
+  first([...attacks, guard, strike]);
+  ok(sameHand([...attacks.slice(1), guard]) && G.draw.at(-1) === strike,
+    '第一幕：全攻击的首手只换最后一张，换入最近的格挡');
+  ok(G.drawnThisBattle === BAL.drawPerTurn && sorted([...G.hand, ...G.draw]) === sorted(G.deck),
+    '首手保底不改变抽牌计数，不增牌也不丢牌');
+  first([...guards, strike, guard]);
+  ok(sameHand([...guards.slice(1), strike]), '第一幕：全格挡的首手只换入一张攻击');
+  first([...skills, strike, guard]);
+  ok(G.hand.includes(strike) && G.hand.includes(guard) && G.hand.length === BAL.drawPerTurn,
+    '第一幕：首手全技能时补齐攻防，不覆盖刚换入的牌');
+  const mixed = [hybrid, ...skills.slice(1)];
+  first([...mixed, strike, guard]);
+  ok(sameHand(mixed), '首手已有兼具攻击与格挡的牌时保持原顺序');
+  first([...skills, strike]);
+  ok(sameHand(skills), '牌组缺少一类效果时保持原样');
+  first([...attacks, guard], 2);
+  ok(sameHand(attacks), '第二幕起首手仍按原顺序抽');
+
+  first([...attacks, guard], 1, true);
+  ok(sameHand(attacks), '自选牌组的无尽测试不启用首手保底');
+
+  const balanced = [strike, guard, ...skills.slice(2)];
+  first([...balanced, ...attacks, guard]);
+  ok(sameHand(balanced), '首手本来有攻有挡时保持原顺序');
+  endTurn();
+  ok(G.turn === 2 && sameHand(attacks) && G.draw.at(-1) === guard,
+    '第一幕第二回合照常抽牌，不换掉全攻击手牌');
+}
 
 // ── 23. 回合结束：手牌一张不留，洗牌只发生在抽牌堆见底 ──────────
 // 以前杂念会「原地散去」，同 id 的副本在表现层又被认成没动过，玩家看到的是
