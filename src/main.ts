@@ -14,7 +14,8 @@ import type { Foe, Panel } from './core/model';
 import { after } from './core/infra/schedule';
 import { finishAnswerUpload, initBank, initStudyMemory, refreshDocuments, refreshRemoteBanks, sendAnswers, setServiceBase, takeAnswerUpload } from './core/library';
 import { answer, endTurn, setSettleHandler } from './core/combat';
-import { ackCardGet, ackPower, settlePending } from './core/journey';
+import { ackCardGet, ackPower, settlePending, syncStudyQuestions } from './core/journey';
+import { prefetchStudyTopics } from './core/journey/prefetch';
 import {
   DISCARD_TO, ENEMY, enemyHand, enemyTarget, heroHand, heroTarget,
   animateQuestion, commitSelectedCards, drawBattleForeground, drawBattleTooltip, drawBattleTopbar,
@@ -26,8 +27,8 @@ import { settingsKey } from './scenes/settings';
 import { planKey } from './scenes/plangen';
 import { leavePanel } from './scenes/navigation';
 import { closeTaskbar, drawTaskbar, taskbarExit, taskbarOpen } from './scenes/taskbar';
-import { tickJobs } from './scenes/jobstate';
-import { answerbarExit, answerbarOpen, closeAnswerbar, drawAnswerbar } from './scenes/answerbar';
+import { queueBankRefresh, registerJobs, tickJobs } from './scenes/jobstate';
+import { answerbarExit, answerbarOpen, answerbarReviewOpen, closeAnswerbar, drawAnswerbar } from './scenes/answerbar';
 
 const canvas = document.querySelector<HTMLCanvasElement>('#game');
 if (!canvas) throw new Error('#game 不存在');
@@ -220,6 +221,7 @@ keyHandler((k) => {
 let t = 0;
 let last = performance.now();
 let nextAnswerSync = 0;
+let lastPrefetchRun = '';
 
 function frame(now: number) {
   const dt = Math.min(0.05, (now - last) / 1000);
@@ -227,14 +229,29 @@ function frame(now: number) {
   t += dt;
 
   beginInput();
-  if (!standalone) tickJobs(now);
+  if (!standalone) {
+    tickJobs(now);
+    syncStudyQuestions();
+  }
   const showHomeTools = homeToolsVisible();
+  const reviewingAnswers = showHomeTools && answerbarReviewOpen();
   if (!taskbarVisible() && taskbarOpen()) closeTaskbar(true);
   if (!showHomeTools && answerbarOpen()) closeAnswerbar(true);
-  if (!standalone && now >= nextAnswerSync) {
+  const syncDue = !standalone && now >= nextAnswerSync;
+  if (syncDue) {
     nextAnswerSync = now + 2000;
     const upload = takeAnswerUpload();
     if (upload) void sendAnswers(upload).then((ok) => finishAnswerUpload(upload, ok));
+  }
+  if (!standalone) {
+    const studyRun = G.practice?.study ? G.runId : '';
+    const enteredStudy = !!studyRun && studyRun !== lastPrefetchRun;
+    lastPrefetchRun = studyRun;
+    // 续档时主动读一次原题库，即使补题任务已经不在后台任务列表里。
+    if (enteredStudy && G.runBankId !== SHIPPED_PACK.id) queueBankRefresh(G.runBankId);
+    if (studyRun && (syncDue || enteredStudy)) {
+      void prefetchStudyTopics(now).then(jobs => { if (jobs.length) registerJobs(jobs); });
+    }
   }
 
   // 面板刚关掉：把面板期间攒下的滚轮增量丢掉
@@ -269,7 +286,7 @@ function frame(now: number) {
   beginFrame(battle ? battleBackdrop(G.stage) : undefined);
 
   const sh = FX.shakeOffset();
-  const layer = worldLayer(G.panel.k);
+  const layer = reviewingAnswers ? 'backdrop' : worldLayer(G.panel.k);
   // 背景固定在画幅内；答题保留战场，其余浮层只留背景，不靠重遮罩挡字。
   if (battle) {
     // 底部扇形牌组可以探出场景，不应画进等比留黑的区域。
@@ -299,7 +316,7 @@ function frame(now: number) {
     // 浮层不跟屏幕震动；只跟随导航位移，同时移动对应热区。
     drawOverlay(t, quizEntry, age);
     if (!standalone && taskbarVisible() && (showHomeTools || taskbarOpen())) {
-      drawTaskbar(dt, t, () => closeAnswerbar(true), showHomeTools);
+      drawTaskbar(dt, t, () => closeAnswerbar(true), showHomeTools && !reviewingAnswers);
     }
     if (showHomeTools) drawAnswerbar(dt, () => closeTaskbar(true));
   }));
@@ -322,7 +339,7 @@ async function boot() {
   // 页面由开发 / 发布服务提供时同源调 /api；双击文件时不访问本机服务。
   setServiceBase(standalone ? 'file://' : '');
 
-  await initStudyMemory();
+  await initStudyMemory(standalone);
   // 卡面在 cards/catalog.ts 里，启动时只把英语内置题库灌进 BANK。
   initBank(SHIPPED_PACK.id, SHIPPED_PACK.md);
   if (!standalone) void refreshRemoteBanks();

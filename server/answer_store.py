@@ -1,11 +1,14 @@
 """The local ledger: events own attempts, runs own archive state."""
 
 import json
+import re
 import sqlite3
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+
+ANSWER_RUN_LIMIT = 50
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -24,6 +27,14 @@ CREATE TABLE IF NOT EXISTS answers (
 CREATE INDEX IF NOT EXISTS by_run ON answers (bankId, runId, seq DESC);
 CREATE INDEX IF NOT EXISTS by_topic ON answers (bankId, topic, seq);
 CREATE INDEX IF NOT EXISTS by_question ON answers (bankId, qid, seq);
+CREATE TABLE IF NOT EXISTS topic_refreshes (
+    bankId TEXT NOT NULL, planId TEXT NOT NULL, topicId TEXT NOT NULL, revision TEXT NOT NULL,
+    PRIMARY KEY (bankId, planId, topicId, revision)
+);
+CREATE TABLE IF NOT EXISTS study_refill_pending (
+    bankId TEXT NOT NULL, topicId TEXT NOT NULL, qid TEXT NOT NULL, total INTEGER NOT NULL,
+    PRIMARY KEY (bankId, topicId, qid, total)
+);
 """
 
 
@@ -49,6 +60,11 @@ def append(db, bank_id, event, at):
             ON CONFLICT (bankId, runId) DO UPDATE SET latest = excluded.latest, at = excluded.at,
                 total = total + excluded.total, correct = correct + excluded.correct
         """, (bank_id, run_id, cursor.lastrowid, at, int(event['type'] == 'answer'), int(bool(event.get('right')))))
+        total = event.get('completedTopicSize')
+        if event['type'] == 'answer' and type(total) is int and total > 0 and re.fullmatch(r't_[a-f0-9]{24}', event['topic']):
+            # Acknowledging an answer must also commit its refill intent.
+            db.execute('INSERT OR IGNORE INTO study_refill_pending VALUES (?, ?, ?, ?)',
+                       (bank_id, event['topic'], event['qid'], total))
     return cursor.rowcount
 
 
@@ -70,25 +86,41 @@ def migrate(db, root):
             archive(db, directory.name, json.loads(path.read_text(encoding='utf-8'))['runId'])
 
 
+def prune_run_history(db):
+    expired = "SELECT bankId, runId FROM runs WHERE latest > 0 ORDER BY latest DESC LIMIT -1 OFFSET ?"
+    # The learning ledger needs the attempts and their original sequence, not the expired run.
+    db.execute(f"UPDATE answers SET runId = NULL WHERE (bankId, runId) IN ({expired})", (ANSWER_RUN_LIMIT,))
+    db.execute(f"DELETE FROM runs WHERE (bankId, runId) IN ({expired})", (ANSWER_RUN_LIMIT,))
+
+
 @contextmanager
 def connect(root: Path):
     root.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(root / 'ledger.sqlite3', timeout=10)) as db:
         db.row_factory = sqlite3.Row
-        if db.execute('PRAGMA user_version').fetchone()[0] == 0:
+        if db.execute('PRAGMA user_version').fetchone()[0] < 5:
             db.executescript(SCHEMA)
             with db:
                 db.execute('BEGIN IMMEDIATE')
-                if db.execute('PRAGMA user_version').fetchone()[0] == 0:
+                version = db.execute('PRAGMA user_version').fetchone()[0]
+                if version == 0:
                     migrate(db, root)
-                    db.execute('PRAGMA user_version = 1')
+                if version < 3:
+                    db.execute('ALTER TABLE topic_refreshes ADD COLUMN covered INTEGER')
+                if version < 5:
+                    db.execute('CREATE INDEX IF NOT EXISTS recent_runs ON runs (latest DESC) WHERE latest > 0')
+                    prune_run_history(db)
+                    db.execute('PRAGMA user_version = 5')
         yield db
 
 
 def write(root, bank_id, events):
     with connect(root) as db, db:
         at = datetime.now(timezone.utc).isoformat()
-        return sum(append(db, bank_id, event, at) for event in events)
+        written = sum(append(db, bank_id, event, at) for event in events)
+        if written:
+            prune_run_history(db)
+        return written
 
 
 def runs(root, archived, before, limit):
@@ -114,3 +146,56 @@ def feedback(root, bank_id, topic_id, after):
             WHERE bankId = ? AND topic = ? AND seq > ? ORDER BY seq
         """, (bank_id, topic_id, after))]
         return {'v': 3, 'topicId': topic_id, 'after': after, 'through': rows[-1]['seq'] if rows else after, 'records': rows}
+
+
+def progress_events(root):
+    """Ordered, bank-scoped attempts and resets for the one-time browser migration."""
+    with connect(root) as db:
+        return [dict(row) for row in db.execute("""
+            SELECT clientId AS id, bankId, topic, qid, type, choice, right
+            FROM answers WHERE type IN ('answer', 'reset') ORDER BY seq
+        """)]
+
+
+def pending_study_banks(root):
+    with connect(root) as db:
+        return [row['bankId'] for row in db.execute('SELECT DISTINCT bankId FROM study_refill_pending')]
+
+
+def pending_study_refills(root, bank_id):
+    with connect(root) as db:
+        return [tuple(row) for row in db.execute(
+            'SELECT topicId, qid, total FROM study_refill_pending WHERE bankId = ? ORDER BY rowid', (bank_id,))]
+
+
+def finish_study_refills(root, bank_id, signals):
+    with connect(root) as db, db:
+        db.executemany('DELETE FROM study_refill_pending WHERE bankId = ? AND topicId = ? AND qid = ? AND total = ?',
+                       ((bank_id, topic, qid, total) for topic, qid, total in signals))
+
+
+def topic_refresh_coverage(root, bank_id, plan_id, topic_id, revision, qids, *, prefetch_limit=0):
+    with connect(root) as db:
+        if db.execute('SELECT 1 FROM topic_refreshes WHERE bankId = ? AND planId = ? AND topicId = ? AND revision = ?',
+                      (bank_id, plan_id, topic_id, revision)).fetchone():
+            return None
+        covered = {row['qid'] for row in db.execute("""
+            SELECT qid FROM answers WHERE bankId = ? AND topic = ? GROUP BY qid
+            HAVING MAX(CASE WHEN type = 'answer' THEN seq ELSE 0 END) > MAX(CASE WHEN type = 'reset' THEN seq ELSE 0 END)
+        """, (bank_id, topic_id))} & qids
+        missing = len(qids) - len(covered)
+        if not missing:
+            return len(covered)
+        if not 1 <= missing <= prefetch_limit:
+            return None
+        # A worker may add only a few questions. Do not immediately ask again
+        # for the next revision unless the player has covered more questions.
+        previous = db.execute("""SELECT MAX(covered) FROM topic_refreshes
+            WHERE bankId = ? AND planId = ? AND topicId = ?""", (bank_id, plan_id, topic_id)).fetchone()[0]
+        return len(covered) if previous is None or len(covered) > previous else None
+
+
+def remember_topic_refresh(root, bank_id, plan_id, topic_id, revision, covered):
+    with connect(root) as db, db:
+        db.execute('INSERT OR IGNORE INTO topic_refreshes (bankId, planId, topicId, revision, covered) VALUES (?, ?, ?, ?, ?)',
+                   (bank_id, plan_id, topic_id, revision, covered))

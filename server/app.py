@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
 import signal
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -41,18 +43,17 @@ with (ROOT / "pyproject.toml").open("rb") as project_file:
     PROJECT_VERSION = tomllib.load(project_file)["project"]["version"]
 
 app = FastAPI(docs_url=None, redoc_url=None, version=PROJECT_VERSION)
+log = logging.getLogger(__name__)
 jobs: dict[str, dict[str, Any]] = {}
 job_lock = threading.Lock()
 active_docs: set[str] = set()
 MAX_FINISHED_JOBS = 30
 MAX_SEQ = (1 << 63) - 1
-
-
-class RunPoolInput(BaseModel):
-    bankId: str
-    topics: list[str] = Field(min_length=1)
-    retired: list[str] = Field(default_factory=list)
-    quota: StrictInt = 20
+STUDY_PREFETCH_LIMIT = 5  # 一手基础手牌，与客户端 BAL.drawPerTurn 一致
+STUDY_PREFETCH_BATCH = 8
+STUDY_REFILL_RETRY_SEC = 10
+study_refill_wakeup = threading.Event()
+study_refill_stop = threading.Event()
 
 
 class ImportBankInput(BaseModel):
@@ -106,6 +107,7 @@ class AnswerEventInput(BaseModel):
     runId: str | None = None
     right: StrictBool | None = None
     choice: StrictInt | None = Field(default=None, ge=1, le=4)
+    completedTopicSize: StrictInt | None = Field(default=None, ge=1)
     archived: StrictBool = False
 
 
@@ -115,10 +117,22 @@ class AnswersInput(BaseModel):
     events: list[AnswerEventInput] = Field(max_length=600)
 
 
+class StudyRefillTopic(BaseModel):
+    topic: str = Field(pattern=r'^t_[a-f0-9]{24}$')
+    total: StrictInt = Field(ge=1)
+
+
+class StudyRefillInput(BaseModel):
+    bankId: str = Field(pattern=r'^[A-Za-z0-9_-]{1,80}$')
+    topics: list[StudyRefillTopic] = Field(min_length=1, max_length=2)
+
+
 def config() -> dict[str, str]:
     try:
         saved = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
+        saved = {}
+    if not isinstance(saved, dict):
         saved = {}
     return {"baseUrl": os.environ.get("GEN_BASE_URL") or saved.get("baseUrl", ""), "key": os.environ.get("GEN_API_KEY") or saved.get("key", ""), "model": os.environ.get("GEN_MODEL") or saved.get("model", "")}
 
@@ -403,6 +417,7 @@ def finish_trace(job: dict[str, Any], outcome: str, *, finished: bool = True) ->
 
 @app.on_event("startup")
 def startup() -> None:
+    global study_refill_stop
     for directory in (GEN_BANKS, DOCS, PLANS, JOBS, ANSWERS):
         directory.mkdir(parents=True, exist_ok=True)
     with answer_store.connect(ANSWERS):
@@ -452,6 +467,14 @@ def startup() -> None:
                 continue
         dispatch_jobs()
     trim_jobs()
+    study_refill_stop = threading.Event()
+    threading.Thread(target=run_study_refill_recovery, args=(study_refill_stop,), daemon=True).start()
+
+
+@app.on_event("shutdown")
+def stop_study_refill_recovery() -> None:
+    study_refill_stop.set()
+    study_refill_wakeup.set()
 
 
 @app.get("/api/health")
@@ -520,30 +543,6 @@ def get_question_source(bank_id: str, topic_id: str, qid: str, section: str | No
     return {"source": {"documentName": name, "sections": sections}} if sections else empty
 
 
-@app.post("/api/run-pool")
-def create_run_pool(body: RunPoolInput) -> dict[str, Any]:
-    bank_id = body.bankId
-    bank = next((row for row in banks() if row["id"] == bank_id), None)
-    if not bank:
-        raise HTTPException(404, "题库不存在或已删除，请返回题库列表刷新。")
-    topics, retired = body.topics, body.retired
-    try:
-        result = subprocess.run(
-            [node(), str(POOL_HELPER)], cwd=ROOT,
-            input=json.dumps({"text": bank["file"].read_text(encoding="utf-8"), "topics": topics,
-                              "retired": retired, "quota": body.quota}),
-            capture_output=True, text=True, encoding="utf-8", timeout=20,
-        )
-        if result.returncode:
-            raise RuntimeError(result.stderr[-1200:])
-        questions = json.loads(result.stdout).get("questions", [])
-    except (OSError, subprocess.SubprocessError, json.JSONDecodeError, RuntimeError) as exc:
-        raise HTTPException(500, "题库暂时无法读取：" + str(exc)) from exc
-    if not questions:
-        raise HTTPException(400, "所选主题没有可用题目，请重新选择主题。")
-    return {"ok": True, "questions": questions}
-
-
 @app.post("/api/banks/import")
 def import_bank(body: ImportBankInput) -> dict[str, Any]:
     text = body.text
@@ -592,6 +591,8 @@ def save_config(body: ConfigInput) -> dict[str, Any]:
     saved = {"baseUrl": body.baseUrl.strip(), "key": body.key.strip() or old["key"], "model": body.model.strip()}
     STORE.mkdir(parents=True, exist_ok=True)
     CONFIG_FILE.write_text(json.dumps(saved, ensure_ascii=False, indent=2), encoding="utf-8")
+    if saved["key"]:
+        study_refill_wakeup.set()
     return {"ok": True, "canGenerate": bool(saved["key"]), "model": saved["model"], "baseUrl": saved["baseUrl"]}
 
 
@@ -601,7 +602,10 @@ def document(doc_id: str) -> dict[str, Any]:
     path = DOCS / f"{doc_id}.json"
     if not path.is_file():
         raise HTTPException(404, "文档不存在。")
-    return json.loads(path.read_text(encoding="utf-8"))
+    row = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(row, dict):
+        raise ValueError("Invalid document manifest")
+    return row
 
 
 def imported_plan(row: dict[str, Any]) -> str:
@@ -794,10 +798,14 @@ def read_plan(row: dict[str, Any], plan_id: str) -> tuple[Path, list[dict[str, A
     try:
         plan = json.loads(plan_file.read_text(encoding="utf-8"))
         topics = plan['topics']
-        if plan.get('v') != 2 or not topics or not all(re.fullmatch(r't_[a-f0-9]{24}', t['id']) for t in topics):
+        if plan.get('v') != 2 or not isinstance(topics, list) or not topics or not all(
+            re.fullmatch(r't_[a-f0-9]{24}', t['id']) and isinstance(t['title'], str) for t in topics
+        ):
             raise ValueError("missing topics")
-    except (OSError, ValueError, KeyError, TypeError):
+    except (FileNotFoundError, ValueError, KeyError, TypeError):
         raise HTTPException(400, "划分计划无效，请重新划分文档。") from None
+    except OSError:
+        raise HTTPException(503, "暂时无法读取划分计划，请稍后重试。") from None
     return plan_file, topics
 
 
@@ -833,7 +841,8 @@ def start_generate(body: GenerateInput) -> dict[str, Any]:
         return {"ok": True, "jobs": queue_generation(body)}
 
 
-def queue_generation(body: GenerateInput, previous: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+def queue_generation(body: GenerateInput, previous: dict[str, Any] | None = None,
+                     *, auto_revision: str | None = None, prefetch: bool = False) -> list[dict[str, Any]]:
     """Validate and enqueue under job_lock; retries use the same path as fresh jobs."""
     doc_id = body.docId
     row = document(doc_id)
@@ -865,6 +874,8 @@ def queue_generation(body: GenerateInput, previous: dict[str, Any] | None = None
                           if job["kind"] == "plan" and job.get("planId") == body.plan and job.get("traceId")),
                          previous.get("planTraceId") if previous else None)
     retry = {"retryOfJobId": previous["id"], "retryOfTraceId": previous.get("traceId")} if previous else {}
+    auto = {"autoRevision": auto_revision, "trigger": "topic-low-water" if prefetch else "topic-complete"} if auto_revision else (
+        {"trigger": previous["trigger"]} if previous and previous.get("trigger") else {})
     accepted = []
     for index in selection:
         topic = topics[index]
@@ -877,7 +888,7 @@ def queue_generation(body: GenerateInput, previous: dict[str, Any] | None = None
                 f"--complete={complete_file}", f"--plan={plan_file}", f"--topic-id={topic['id']}", f"--feedback={feedback}"]
         job = make_job("gen", args, output, doc_id, job_id, complete_file, [feedback],
                        bankId=doc_id, planId=body.plan, topic=index, topicId=topic['id'], taskType="generate",
-                       title=topic['title'], name=row["name"], per=per, planTraceId=plan_trace_id, **retry)
+                       title=topic['title'], name=row["name"], per=per, planTraceId=plan_trace_id, **retry, **auto)
         enqueue_job(job)
         accepted.append(job)
     dispatch_jobs()
@@ -923,6 +934,7 @@ def job_status(job: dict[str, Any], details: bool = False) -> dict[str, Any]:
         "ms": job.get("ms", job_elapsed(job) if job["state"] == "running" else 0),
         "planId": job.get("planId"),
         "topic": job.get("topic"),
+        "topicId": job.get("topicId"),
         "name": job.get("name"),
         "tail": "\n".join(job["lines"][-6:]),
         "progress": job.get("progress", {"phase": "starting", "completed": 0, "total": 1}),
@@ -931,6 +943,8 @@ def job_status(job: dict[str, Any], details: bool = False) -> dict[str, Any]:
         result["traceId"] = job["traceId"]
     if job.get("retryOfJobId"):
         result["retryOfJobId"] = job["retryOfJobId"]
+    if job.get("trigger"):
+        result["trigger"] = job["trigger"]
     if job["state"] == "fail":
         result["failure"] = job_failure.for_job(job)
     if job.get("activity"):
@@ -964,13 +978,141 @@ def get_trace(trace_id: str) -> Response:
 
 
 @app.get("/api/answers/runs")
-def list_answer_runs(archived: bool = False, before: int = MAX_SEQ, limit: int = 40) -> list[dict[str, Any]]:
-    return answer_store.runs(ANSWERS, archived, max(0, min(before, MAX_SEQ)), max(1, min(limit, 100)))
+def list_answer_runs(archived: bool = False, before: int = MAX_SEQ, limit: int = answer_store.ANSWER_RUN_LIMIT) -> list[dict[str, Any]]:
+    return answer_store.runs(ANSWERS, archived, max(0, min(before, MAX_SEQ)), max(1, min(limit, answer_store.ANSWER_RUN_LIMIT)))
+
+
+@app.get("/api/answers/progress-events")
+def answer_progress_events() -> Response:
+    return Response(json.dumps(answer_store.progress_events(ANSWERS), ensure_ascii=False),
+                    media_type="application/json", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/answers/runs/{bank_id}/{run_id}")
 def answer_run_details(bank_id: str, run_id: str, before: int = MAX_SEQ, limit: int = 60) -> list[dict[str, Any]]:
     return answer_store.details(ANSWERS, bank_id, run_id, max(0, min(before, MAX_SEQ)), max(1, min(limit, 100)))
+
+
+def recover_study_refills() -> None:
+    if not config()['key']:
+        return
+    for bank_id in answer_store.pending_study_banks(ANSWERS):
+        try:
+            refresh_study_topics(bank_id)
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            log.warning('Cannot resume an automatic topic refresh (%s)', type(exc).__name__)
+
+
+def run_study_refill_recovery(stop: threading.Event) -> None:
+    while not stop.is_set():
+        study_refill_wakeup.clear()
+        try:
+            recover_study_refills()
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            log.warning('Cannot read pending topic refreshes (%s)', type(exc).__name__)
+        if not stop.is_set():
+            study_refill_wakeup.wait(STUDY_REFILL_RETRY_SEC)
+
+
+@app.post("/api/study/refill")
+def prefetch_study_topics(payload: StudyRefillInput) -> dict[str, Any]:
+    if not config()['key']:
+        return {'ok': True, 'jobs': [], 'deferred': True, 'reason': 'model'}
+    accepted, deferred = refresh_study_topics(payload.bankId, {row.topic: row.total for row in payload.topics})
+    return {'ok': True, 'jobs': accepted, **({'deferred': True} if deferred else {})}
+
+
+def refresh_study_topics(bank_id: str, upcoming: dict[str, int] | None = None) -> tuple[list[dict[str, Any]], bool]:
+    """Return accepted jobs and whether some checks need a later retry."""
+    if not config()['key']:
+        return [], True
+
+    with job_lock:
+        prefetch = upcoming is not None
+        pending = [] if prefetch else answer_store.pending_study_refills(ANSWERS, bank_id)
+        signals: dict[str, list[tuple[str | None, int]]] = {
+            topic: [(None, total)] for topic, total in (upcoming or {}).items()
+        }
+        for topic, qid, total in pending:
+            signals.setdefault(topic, []).append((qid, total))
+        if not signals:
+            return [], False
+
+        def finish(topics: set[str]) -> None:
+            settled = [signal for signal in pending if signal[0] in topics]
+            if settled:
+                answer_store.finish_study_refills(ANSWERS, bank_id, settled)
+
+        try:
+            row = document(bank_id)
+            plan_id = imported_plan(row)
+            _, topics = read_plan(row, plan_id)
+        except HTTPException as exc:
+            if exc.status_code >= 500:
+                return [], True
+            finish(set(signals))
+            return [], False  # 内置题库、普通导入、未确认/已删除的文档没有可更新的原文章节。
+        indexes = {topic['id']: index for index, topic in enumerate(topics) if topic['id'] in signals}
+        if not indexes:
+            finish(set(signals))
+            return [], False
+        try:
+            text = (GEN_BANKS / f'{bank_id}.md').read_text(encoding='utf-8')
+        except FileNotFoundError:
+            finish(set(signals))
+            return [], False
+        try:
+            parsed = subprocess.run([node(), str(POOL_HELPER)], cwd=ROOT,
+                input=json.dumps({'action': 'topic-question-ids', 'text': text, 'topics': list(indexes)}),
+                capture_output=True, text=True, encoding='utf-8', timeout=3, check=True)
+            bank = json.loads(parsed.stdout)
+            if not isinstance(bank['issues'], list) or any(
+                not isinstance(bank['topics'][topic], list)
+                or not all(isinstance(qid, str) for qid in bank['topics'][topic])
+                for topic in indexes
+            ):
+                raise ValueError("Invalid topic inspection")
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
+            log.warning('Cannot verify an automatic topic refresh (%s)', type(exc).__name__)
+            return [], True
+        if bank['issues']:
+            return [], True
+
+        accepted = []
+        deferred = False
+        settled = set(signals) - indexes.keys()
+        for topic_id in signals:  # 优先排队接下来最先碰到的章。
+            if topic_id not in indexes:
+                continue
+            qids = set(bank['topics'][topic_id])
+            if not qids or not any(size == len(qids) and (qid in qids or prefetch) for qid, size in signals[topic_id]):
+                settled.add(topic_id)
+                continue  # 旧牌局的快照不能为当前批次触发补题。
+            revision = hashlib.sha256(json.dumps(sorted(qids), separators=(',', ':')).encode()).hexdigest()
+            covered = answer_store.topic_refresh_coverage(ANSWERS, bank_id, plan_id, topic_id, revision, qids,
+                prefetch_limit=STUDY_PREFETCH_LIMIT if prefetch else 0)
+            if covered is None:
+                settled.add(topic_id)
+                continue
+            # 如果进程在持久化任务后、写去重记录前退出，重传用已保存的任务补记。
+            if not any(job.get('lock_doc') == bank_id and job.get('planId') == plan_id
+                       and job.get('topicId') == topic_id and job.get('autoRevision') == revision for job in jobs.values()):
+                try:
+                    body = GenerateInput(docId=bank_id, plan=plan_id, topics=[indexes[topic_id]])
+                    early = prefetch and covered < len(qids)
+                    if early:
+                        body.per = STUDY_PREFETCH_BATCH
+                    accepted.extend(queue_generation(body, auto_revision=revision, prefetch=early))
+                except HTTPException as exc:
+                    if exc.status_code == 404:
+                        settled.add(topic_id)
+                    else:
+                        deferred = True
+                    continue  # 同主题可能正在处理；留给恢复流程再次确认。
+            answer_store.remember_topic_refresh(ANSWERS, bank_id, plan_id, topic_id, revision, covered)
+            settled.add(topic_id)
+        finish(settled)
+        return accepted, deferred
 
 
 @app.post("/api/answers")
@@ -986,7 +1128,14 @@ def save_answers(payload: AnswersInput) -> dict[str, Any]:
     if any(event.runId is not None and not re.fullmatch(r"run-[A-Za-z0-9_-]+", event.runId) for event in payload.events):
         raise HTTPException(400, "本局编号无效。")
     events = [event.model_dump(exclude_none=True) for event in payload.events]
-    return {'ok': True, 'written': answer_store.write(ANSWERS, payload.bankId, events)}
+    written = answer_store.write(ANSWERS, payload.bankId, events)
+    # 完成信号与作答已经一起落盘；配置缺失或检查失败不影响作答确认。
+    if any(event.completedTopicSize is not None for event in payload.events):
+        try:
+            refresh_study_topics(payload.bankId)
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            log.warning('Cannot schedule an automatic topic refresh (%s)', type(exc).__name__)
+    return {'ok': True, 'written': written}
 
 
 @app.get("/{path:path}")

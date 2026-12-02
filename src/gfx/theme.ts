@@ -68,7 +68,7 @@ export const PRESS = {
 /**
  * 全屏遮罩的**氛围**不透明度。它只负责让书架纹理退到面板后面，不负责挡字——`scenes/layers.ts`
  * 在只留背景的面板下根本不画世界层，所以底层没有文字可透出来。
- * 答题 / 判定面板走 `dimQuestion()` 的渐变，刻意让右侧战场可见。
+ * 答题面板走 `dimQuestion()` 的渐变，让周围的战场退到背景。
  */
 export const SCRIM = 0.34;
 

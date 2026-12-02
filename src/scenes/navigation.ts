@@ -1,6 +1,6 @@
 import { cancelPanel } from '../core/combat';
 import { G } from '../core/infra';
-import { ackCardGet, cancelPreview, leaveShop } from '../core/journey';
+import { ackCardGet, cancelPreview, leaveShop, requestReturnHome } from '../core/journey';
 import type { ExitAction } from './exit-control';
 import { backInLibrary, cancelBankDeletion } from './packio';
 import { closePlan } from './plangen';
@@ -24,13 +24,15 @@ export function panelExit(): ExitAction | null {
     }
     case 'topic': return back(cancelPanel);
     case 'test-deck': return back(() => { G.panel = { k: 'topic', mode: 'test', picks: p.picks }; });
-    case 'test-end': return back(() => { G.panel = p.from; });
+    case 'test-end':
+    case 'run-home': return back(() => { G.panel = p.from; });
     case 'cardpick':
       if (p.pick !== undefined) return back(cancelPreview);
       return p.from ? back(cancelPanel) : close(cancelPanel);
     case 'boon':
     case 'deck':
     case 'pile': return close(cancelPanel);
+    case 'answer-review': return close(() => { G.panel = { k: 'none' }; });
     case 'growth': {
       const from = p.from;
       return from ? back(() => { G.panel = { k: 'report', data: from }; })
@@ -49,5 +51,7 @@ export function panelExit(): ExitAction | null {
 
 export function leavePanel() {
   if (G.screen === 'atlas') { G.screen = 'title'; return; }
-  panelExit()?.run();
+  const exit = panelExit();
+  if (exit) exit.run();
+  else if (G.panel.k === 'none') requestReturnHome();
 }

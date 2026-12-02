@@ -1,23 +1,24 @@
 import { BAL, FOES, MODE_BY_ID, STAGES, STAGE_ROWS } from '../model/data';
-import type { CardId, ModeId, PowerId, Question } from '../model/types';
+import type { CardId, ModeId, PowerId, Question, QuestionBank } from '../model/types';
 import { G, newRunState, resetBattleFields } from '../infra/state';
 import { pick, shuffle } from '../infra/util';
 import { grantGold, raiseMaxHp, refillHp } from '../infra/write';
 import { basicDeck } from '../cards/basics';
 import { validTestDeck } from '../cards/test-deck';
 import { applyInstant, clearStageOnce, rulesOf } from '../cards/powers';
-import { activeBankId, bankTopicTitle, sourceBank } from '../library/bank';
-import { buildRunPool, isRetired, runLabel, studyTopicLabel } from '../library/stage';
+import { activeBankId, bankSnapshot, bankTopicTitle, sourceBank } from '../library/bank';
+import { newStudyQuestions } from '../library/pool';
+import { buildRunPool, isRetired, neverAnswered, runLabel, studyTopicLabel } from '../library/stage';
 import { wrongCount } from '../library/stagemem';
 import { availableNodes, floorOf, genStage } from '../map/gen';
-import { beginBattle, makeFoe, setSettleHandler, startBattle } from '../combat';
+import { beginBattle, makeFoe, refreshStudyTurnAvailability, setSettleHandler, startBattle } from '../combat';
 import { drawEvent } from './events';
 import { openReward, openPowerDrop } from './rewards';
 import { openShop } from './shop';
 import { endRun } from './report';
 import { settleBattleGrowth } from './growth';
 import { clearRun, saveRun } from './save';
-import { neverAnswered, orderedStudyTopics } from './chapters';
+import { orderedStudyTopics } from './chapters';
 
 // combat 只标出 G.pending，结算由这里接管
 // 注册发生在 journey 加载时，战斗代码不再反向 import journey。
@@ -37,7 +38,6 @@ function newRunId() {
 
 function initializeRun(mode: ModeId | null, startPowers: PowerId[], topics: string[], bankId: string,
   { rows, testDeck }: { rows?: number; testDeck?: readonly CardId[] } = {}) {
-  if (!testDeck) clearRun(); // 无尽不续档，也不覆盖正在学习或复习的存档。
   Object.assign(G, newRunState(), {
     screen: 'map', mode, deck: testDeck ? [...testDeck] : basicDeck(),
     map: testDeck ? [] : genStage(1, rows), powers: startPowers,
@@ -46,46 +46,66 @@ function initializeRun(mode: ModeId | null, startPowers: PowerId[], topics: stri
   for (const id of startPowers) applyInstant(id);
 }
 
-function useQuestionSnapshot(pool: Question[]) {
-  G.runQuestions = pool;
-  G.runQueue = pool.map(q => q.qid);
-}
+let scannedStudyBank: { bank: QuestionBank; pool: Question[] } | undefined;
 
 /** 保留完整塔通用入口，供旧挑战、模拟和调试使用。 */
 export function startRun(mode: ModeId | null = null, extraPowers: PowerId[] = [], topics?: string[], pool?: Question[], bankId = activeBankId()) {
   const powers = [...new Set([...(mode ? MODE_BY_ID[mode].powers : []), ...extraPowers])];
   const picked = (topics?.length ? topics : pickTopics()).slice(0, BAL.topicsMax);
+  clearRun();
   initializeRun(mode, powers, picked, bankId);
   if (pool) {
-    useQuestionSnapshot(pool);
+    G.runQuestions = pool;
   } else buildRunPool(picked);
 }
 
-/** 五幕地图固定；题库整本入池，章节在抽题时按掌握进度推进。 */
-export function startStudy(): boolean {
-  const bankId = activeBankId();
-  const bank = sourceBank();
+/** 五幕地图固定；题库整本入池，首轮按章节推进。 */
+export function startStudy(bankId = activeBankId()): boolean {
+  const bank = bankSnapshot(bankId);
+  if (!bank) return false;
   const topics = orderedStudyTopics(bank);
   const pool = topics.flatMap(topic => shuffle(bank.byTopic[topic]));
   if (!pool.length) return false;
   initializeRun('study', MODE_BY_ID.study.powers.slice(), topics, bankId);
-  useQuestionSnapshot(pool);
+  G.runQuestions = pool;
+  scannedStudyBank = { bank, pool };
   G.practice = { study: true, battle: 0, lastAsked: {} };
   G.stageTopic = studyTopicLabel();
   saveRun();
   return true;
 }
 
+/** 题库同步后只追加本局已选章节的新题。在一组出牌全部结算前保持原题池。 */
+export function syncStudyQuestions(): number {
+  if (!G.practice?.study || (G.screen !== 'map' && G.screen !== 'battle')
+    || G.combo || G.busy || G.pending || G.panel.k === 'question') return 0;
+  const bank = bankSnapshot(G.runBankId);
+  const pool = G.runQuestions;
+  // 每帧检查安全时机；只有题库或断点实际变化时才遍历题目。
+  if (!bank || (scannedStudyBank?.bank === bank && scannedStudyBank.pool === pool)) return 0;
+  const added = newStudyQuestions(pool, G.topics, bank.byTopic);
+  if (added.length) {
+    // 排到已有的新题之后。补完早期章节也不会抢占尚未开始的章节。
+    G.runQuestions = [...pool, ...added];
+    G.stageTopic = studyTopicLabel();
+    if (G.screen === 'battle') refreshStudyTurnAvailability();
+    else saveRun();
+  }
+  scannedStudyBank = { bank, pool: G.runQuestions };
+  return added.length;
+}
+
 export function startReview(topics: readonly string[]): boolean {
   const bank = sourceBank();
+  const bankId = activeBankId();
   const picked = [...new Set(topics)].filter(topic => bank.byTopic[topic]?.length).slice(0, BAL.topicsMax);
   if (!picked.length) return false;
-  const priority = (q: Question) => isRetired(q) ? 3
-    : wrongCount(q.topic, q.qid) ? 0 : neverAnswered(q) ? 2 : 1;
+  const priority = (q: Question) => isRetired(q, bankId) ? 3
+    : wrongCount(q.topic, q.qid, bankId) ? 0 : neverAnswered(q, bankId) ? 2 : 1;
   const pool = shuffle(picked.flatMap(topic => bank.byTopic[topic])).sort((a, b) => priority(a) - priority(b));
-  initializeRun('review', MODE_BY_ID.review.powers.slice(), picked, activeBankId(),
+  initializeRun('review', MODE_BY_ID.review.powers.slice(), picked, bankId,
     { rows: Math.min(7, Math.max(4, Math.ceil(pool.length / 9) + 3)) });
-  useQuestionSnapshot(pool);
+  G.runQuestions = pool;
   G.practice = { battle: 0, lastAsked: {} };
   G.stageTopic = runLabel(picked.map(topic => bankTopicTitle(bank, topic)));
   saveRun();
@@ -105,7 +125,7 @@ export function startEndlessTest(topics: readonly string[], deck: readonly CardI
   initializeRun('test', [], picked, activeBankId(), { testDeck: deck });
   G.endless = { kills: 0, firstCorrect: 0 };
   G.stageTopic = runLabel(picked.map(topic => bankTopicTitle(bank, topic)));
-  useQuestionSnapshot([...questions.values()]);
+  G.runQuestions = [...questions.values()];
   nextTestEnemy(0);
   return true;
 }
@@ -139,6 +159,23 @@ export function confirmEndTest() {
   if (G.screen !== 'battle' || !G.endless || G.panel.k !== 'test-end' || G.busy || G.pending) return;
   settleBattleGrowth('dead');
   endRun(false, { testReason: 'quit' });
+}
+
+export function canReturnHome() {
+  return (G.screen === 'map' || G.screen === 'battle') && !G.busy && !G.pending
+    && (G.panel.k === 'none' || G.panel.k === 'question');
+}
+
+export function requestReturnHome() {
+  const from = G.panel;
+  if (canReturnHome() && (from.k === 'none' || from.k === 'question')) G.panel = { k: 'run-home', from };
+}
+
+export function confirmReturnHome() {
+  if (G.panel.k !== 'run-home' || G.busy || G.pending) return;
+  // 无尽没有断点；离开等于提前结束，已提交的题照常结算。
+  if (G.endless) settleBattleGrowth('dead');
+  backToTitle();
 }
 
 export function enterNode(key: string): boolean {
@@ -188,9 +225,6 @@ export function settlePending() {
 function nextStage(gold: number) {
   const next = G.stage + 1;
   G.stage = next;
-  // 新的一幕重置本幕统计，学习章节和整局统计不动。
-  G.stageOk = 0;
-  G.stageBad = 0;
   G.pos = null;
   G.node = null;
   G.seen = {};
@@ -217,5 +251,6 @@ export function restart() {
 }
 
 export function backToTitle() {
+  scannedStudyBank = undefined;
   Object.assign(G, newRunState());
 }

@@ -10,8 +10,8 @@ import { studySnapshot } from '../core/library';
  * （`clock/single` 会拦），而立刻 revoke 又会在部分浏览器里把下载掐断。
  * data URL 没有生命周期要回收，两个问题一起消失。
  */
-export function downloadStudySnapshot() {
-  const json = JSON.stringify(studySnapshot(), null, 2);
+export function downloadStudySnapshot(bankId: string) {
+  const json = JSON.stringify(studySnapshot(bankId), null, 2);
   const a = document.createElement('a');
   a.href = `data:application/json;charset=utf-8,${encodeURIComponent(json)}`;
   a.download = 'cognirogue-study.json';

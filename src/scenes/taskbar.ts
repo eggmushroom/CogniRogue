@@ -148,6 +148,9 @@ function spiritOf(job: JobState): { name: string; kind: SpiritKind } {
   return { name: SPIRIT_NAMES[kind], kind };
 }
 
+const taskOrigin = (job: JobState): string =>
+  [job.trigger === 'topic-low-water' ? '提前补题' : job.trigger === 'topic-complete' ? '自动补题' : '', job.name].filter(Boolean).join(' · ');
+
 function drawTaskRow(job: JobState, y: number, t: number, listY: number, listBottom: number) {
   const x = PANEL.x + 18;
   const w = PANEL.w - 36;
@@ -177,7 +180,8 @@ function drawTaskRow(job: JobState, y: number, t: number, listY: number, listBot
   text(work?.label ?? stateText(job.state),
     x + w - 16, y + 22, { size: 12, align: 'right', color: stateColor(job.state) });
   text(job.title, tx, y + 43, { size: 14, weight: 600, maxW: x + w - 16 - tx });
-  if (job.name) text(job.name, tx, y + 63, { size: 11, color: C.dim, maxW: x + w - 16 - tx });
+  const origin = taskOrigin(job);
+  if (origin) text(origin, tx, y + 63, { size: 11, color: C.dim, maxW: x + w - 16 - tx });
   onClick(x, top, w, bottom - top, () => openTaskDetail(job.id), `任务:${job.id}`);
 }
 
@@ -231,9 +235,10 @@ function drawDetail(job: JobState, y: number, t: number) {
     text(work.label, x + w / 2, y + 144, { size: 14, align: 'center', color: stateColor(job.state) });
 
     text(job.title, x, y + 196, { size: 18, weight: 600, maxW: w });
-    if (job.name) text(job.name, x, y + 224, { size: 13, color: C.dim, maxW: w });
+    const origin = taskOrigin(job);
+    if (origin) text(origin, x, y + 224, { size: 13, color: C.dim, maxW: w });
     if (job.state !== 'queued') text((job.state === 'running' ? '已运行 ' : '耗时 ') + elapsed(job.ms),
-      x, y + (job.name ? 248 : 224), { size: 12, color: C.dim });
+      x, y + (origin ? 248 : 224), { size: 12, color: C.dim });
     drawGenerationProgress(job, x, y + 272, w);
 
     g.fillStyle = C.line;

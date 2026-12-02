@@ -89,6 +89,24 @@ class AnswerPersistenceTests(unittest.TestCase):
         parsed = service.AnswersInput.model_validate(base)
         self.assertEqual(parsed.events[0].choice, 3)
 
+    def test_progress_migration_keeps_scopes_and_reset_order(self) -> None:
+        for bank, event_id, kind, choice in [
+            ('bank-a', 'same-id', 'answer', 1), ('bank-b', 'same-id', 'answer', 2),
+            ('bank-b', 'reset-b', 'reset', None), ('bank-b', 'after', 'answer', 3),
+        ]:
+            service.save_answers(service.AnswersInput(v=2, bankId=bank, events=[
+                service.AnswerEventInput(id=event_id, runId='run-test', type=kind,
+                                         topic='Same chapter', qid='same-qid',
+                                         right=None if choice is None else choice == 1, choice=choice),
+            ]))
+        response = service.answer_progress_events()
+        rows = json.loads(response.body)
+        self.assertEqual(response.headers['Cache-Control'], 'no-store')
+        self.assertEqual([(row['bankId'], row['id'], row['type'], row['choice']) for row in rows], [
+            ('bank-a', 'same-id', 'answer', 1), ('bank-b', 'same-id', 'answer', 2),
+            ('bank-b', 'reset-b', 'reset', None), ('bank-b', 'after', 'answer', 3),
+        ])
+
     def test_archive_run_marks_every_event_in_that_run(self) -> None:
         payload = service.AnswersInput.model_validate({
             "v": 2,
@@ -129,6 +147,32 @@ class AnswerPersistenceTests(unittest.TestCase):
         archived = service.answer_store.runs(service.ANSWERS, True, service.MAX_SEQ, 100)
         self.assertEqual([(row['total'], row['correct']) for row in archived], [(4, 1)])
         self.assertEqual({r['runId'] for r in service.answer_store.runs(service.ANSWERS, False, service.MAX_SEQ, 100)}, {'run-first'})
+
+    def test_history_keeps_50_runs_across_banks_and_archive_without_losing_feedback(self) -> None:
+        old = {'id': 'event-0', 'type': 'answer', 'runId': 'run-0', 'topic': 'Basics',
+               'qid': 'q1', 'choice': 1, 'right': True, 'archived': True}
+        for i in range(51):
+            event = {**old, 'id': f'event-{i}', 'runId': f'run-{i}', 'archived': i % 2 == 0}
+            self.assertEqual(service.answer_store.write(service.ANSWERS, f'bank-{i % 2}', [event]), 1)
+        recent = service.list_answer_runs(False) + service.list_answer_runs(True)
+        self.assertEqual({row['runId'] for row in recent}, {f'run-{i}' for i in range(1, 51)})
+        self.assertEqual(service.answer_store.details(service.ANSWERS, 'bank-0', 'run-0', service.MAX_SEQ, 100), [])
+        self.assertEqual(service.answer_store.write(service.ANSWERS, 'bank-0', [old]), 0)
+        feedback = service.answer_store.feedback(service.ANSWERS, 'bank-0', 'Basics', 0)
+        self.assertEqual(len(feedback['records']), 26)
+        self.assertEqual(len(service.answer_store.progress_events(service.ANSWERS)), 51)
+
+    def test_history_limit_applies_when_opening_an_old_database(self) -> None:
+        with service.answer_store.connect(service.ANSWERS) as db, db:
+            for i in range(53):
+                service.answer_store.append(db, 'words', {
+                    'id': f'event-{i}', 'type': 'answer', 'topic': 'Basics', 'qid': 'q1',
+                    'runId': f'run-{i}', 'choice': 1, 'right': True,
+                }, '')
+            db.execute('PRAGMA user_version = 4')
+        self.assertEqual([row['runId'] for row in service.list_answer_runs()],
+                         [f'run-{i}' for i in range(52, 2, -1)])
+        self.assertEqual(len(service.answer_store.progress_events(service.ANSWERS)), 53)
 
 
 class ProcessRecoveryTests(unittest.TestCase):
@@ -480,6 +524,179 @@ class DocumentPersistenceTests(unittest.TestCase):
         report = summarize(service.job_trace.path_for(service.JOBS, replay["traceId"]))
         self.assertEqual(report["outcome"], "unfinished")
         self.assertEqual(report["retryOfTraceId"], old["traceId"])
+
+    def test_automatic_refresh_checks_current_topic_coverage_and_remembers_revision(self) -> None:
+        doc = self.upload()
+        bank_id = doc['docId']
+        topic, other = 't_' + 'a' * 24, 't_' + 'b' * 24
+        plan_id = bank_id + '-plan'
+        (service.PLANS / f'{plan_id}.json').write_text(json.dumps({'v': 2, 'topics': [
+            {'id': topic, 'title': 'Basics'}, {'id': other, 'title': 'Second'},
+        ]}), encoding='utf-8')
+        manifest = service.DOCS / f'{bank_id}.json'
+        manifest.write_text(json.dumps({**doc, 'planId': plan_id, 'importedPlanId': plan_id}), encoding='utf-8')
+        service.GEN_BANKS.mkdir()
+        (service.GEN_BANKS / f'{bank_id}.md').write_text('generated', encoding='utf-8')
+        qids = {topic: ['q1', 'q2'], other: ['q3']}
+
+        def inspect(*args, **kwargs):
+            request = json.loads(kwargs['input'])
+            self.assertEqual(request['action'], 'topic-question-ids')
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps({'issues': [], 'topics': {
+                t: qids[t] for t in request['topics']
+            }}))
+
+        def event(qid, *, key=None, group=topic, size=None, kind='answer'):
+            return service.AnswerEventInput(id=key or qid, type=kind, qid=qid, topic=group,
+                                            runId='run-test', right=False, choice=2, completedTopicSize=size)
+
+        def upload(*events, bank=bank_id):
+            return service.save_answers(service.AnswersInput(v=2, bankId=bank, events=list(events)))['written']
+
+        with patch.object(service, 'config', return_value={'key': 'mock'}), patch.object(service, 'dispatch_jobs'), \
+                patch.object(service.subprocess, 'run', side_effect=inspect) as parser:
+            upload(event('q3', group=other))  # 仅覆盖、未发学习完成信号，不排队。
+            self.assertEqual(parser.call_count, 0)
+            upload(event('q2', size=2))
+            self.assertEqual(service.list_jobs(), [])  # 当前章还缺 q1。
+            upload(event('q2', size=2), bank='not-a-document')
+            self.assertEqual(parser.call_count, 1)
+            upload(event('q2', key='reset-q2', kind='reset'))
+            upload(event('q1', size=2))
+            self.assertEqual(service.list_jobs(), [])  # 之前答过的 q2 已重置。
+
+            last = event('q2', key='new-q2', size=2)
+            self.assertEqual(upload(last), 1)
+            self.assertEqual(upload(last), 0)
+            accepted, = service.list_jobs()
+            self.assertEqual((accepted['topic'], accepted['trigger']), (0, 'topic-complete'))
+            job = service.jobs[accepted['id']]
+            self.assertIn(f'--topic-id={topic}', job['args'])
+            service.prepare_feedback(job)
+            feedback = json.loads((service.STORE / 'feedback' / f"{job['id']}.json").read_text(encoding='utf-8'))
+            self.assertEqual([row['qid'] for row in feedback['records']], ['q2', 'q2', 'q1', 'q2'])
+
+            service.jobs.clear()  # 即使历史任务被裁剪，重复上传或重答也不会再触发该批题。
+            upload(last)
+            self.assertEqual(service.list_jobs(), [])
+            qids[topic].append('q4')
+            upload(event('q4', size=2))  # 从旧快照发来的完成信号不作用于新批题。
+            self.assertEqual(service.list_jobs(), [])
+            upload(event('q4', key='new-coverage', size=3))
+            self.assertEqual([job['topic'] for job in service.list_jobs()], [0])
+
+    def test_completed_chapters_are_acknowledged_without_a_model_and_recovered_once(self) -> None:
+        doc = self.upload()
+        bank_id = doc['docId']
+        plan_id = bank_id + '-plan'
+        qids = {'t_' + 'a' * 24: ['a1'], 't_' + 'b' * 24: ['b1']}
+        (service.PLANS / f'{plan_id}.json').write_text(json.dumps({'v': 2, 'topics': [
+            {'id': topic, 'title': f'Chapter {i}'} for i, topic in enumerate(qids)
+        ]}), encoding='utf-8')
+        (service.DOCS / f'{bank_id}.json').write_text(
+            json.dumps({**doc, 'planId': plan_id, 'importedPlanId': plan_id}), encoding='utf-8')
+        service.GEN_BANKS.mkdir()
+        (service.GEN_BANKS / f'{bank_id}.md').write_text('generated', encoding='utf-8')
+        request = service.StudyRefillInput(bankId=bank_id, topics=[
+            {'topic': topic, 'total': 1} for topic in qids
+        ])
+        answers = service.AnswersInput(v=2, bankId=bank_id, events=[
+            service.AnswerEventInput(id=qid, runId='run-test', type='answer',
+                                     right=False, choice=2, topic=topic, qid=qid, completedTopicSize=1)
+            for topic, (qid,) in qids.items()
+        ])
+        model = {'key': ''}
+        result = subprocess.CompletedProcess([], 0, stdout=json.dumps({'issues': [], 'topics': qids}))
+        # Validation can time out or receive a bad worker response even after the model is configured.
+        with patch.object(service, 'config', return_value=model), patch.object(service, 'dispatch_jobs'), \
+                patch.object(service.subprocess, 'run', side_effect=[
+                    subprocess.TimeoutExpired('inspect', 3),
+                    subprocess.CompletedProcess([], 0, stdout='{}'),
+                    result,
+                ]) as parser:
+            self.assertEqual(service.prefetch_study_topics(request),
+                             {'ok': True, 'jobs': [], 'deferred': True, 'reason': 'model'})
+            self.assertEqual(service.save_answers(answers), {'ok': True, 'written': 2})
+            self.assertEqual(service.list_answer_runs()[0]['total'], 2)
+            self.assertEqual(service.answer_store.pending_study_refills(service.ANSWERS, bank_id),
+                             [(topic, ids[0], 1) for topic, ids in qids.items()])
+            self.assertEqual(service.list_jobs(), [])
+            parser.assert_not_called()
+
+            model['key'] = 'mock'
+            service.recover_study_refills()
+            self.assertEqual(service.list_jobs(), [])
+            self.assertEqual(service.prefetch_study_topics(request), {'ok': True, 'jobs': [], 'deferred': True})
+            service.recover_study_refills()  # No re-upload of the acknowledged answer.
+            self.assertEqual([(job['topic'], job['trigger']) for job in service.list_jobs()],
+                             [(0, 'topic-complete'), (1, 'topic-complete')])
+            self.assertEqual(service.answer_store.pending_study_banks(service.ANSWERS), [])
+            self.assertEqual(service.save_answers(answers), {'ok': True, 'written': 0})
+            service.recover_study_refills()
+            self.assertEqual(len(service.list_jobs()), 2)
+            self.assertEqual(parser.call_count, 3)
+
+    def test_low_water_prefetch_queues_two_topics_before_first_answer_and_deduplicates(self) -> None:
+        doc = self.upload()
+        bank_id = doc['docId']
+        a, b, full = ['t_' + ch * 24 for ch in 'abc']
+        plan_id = bank_id + '-plan'
+        (service.PLANS / f'{plan_id}.json').write_text(json.dumps({'v': 2, 'topics': [
+            {'id': topic, 'title': f'Chapter {i}'} for i, topic in enumerate([a, b, full])
+        ]}), encoding='utf-8')
+        (service.DOCS / f'{bank_id}.json').write_text(
+            json.dumps({**doc, 'planId': plan_id, 'importedPlanId': plan_id}), encoding='utf-8')
+        service.GEN_BANKS.mkdir()
+        (service.GEN_BANKS / f'{bank_id}.md').write_text('generated', encoding='utf-8')
+        qids = {a: ['a1'], b: ['b1'], full: [f'c{i}' for i in range(6)]}
+
+        def inspect(*args, **kwargs):
+            request = json.loads(kwargs['input'])
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps({'issues': [], 'topics': {
+                t: qids[t] for t in request['topics']
+            }}))
+
+        def prefetch(*topics):
+            return service.prefetch_study_topics(service.StudyRefillInput(bankId=bank_id, topics=[
+                {'topic': topic, 'total': total} for topic, total in topics
+            ]))['jobs']
+
+        def answer(topic, qid, completed=None):
+            return service.save_answers(service.AnswersInput(v=2, bankId=bank_id, events=[
+                service.AnswerEventInput(id=qid, runId='run-test', type='answer',
+                    right=False, choice=2, topic=topic, qid=qid, completedTopicSize=completed),
+            ]))
+
+        with patch.object(service, 'config', return_value={'key': 'mock'}), patch.object(service, 'dispatch_jobs'), \
+                patch.object(service.subprocess, 'run', side_effect=inspect):
+            self.assertEqual(prefetch((full, 6), (a, 2)), [])  # Not low, and stale snapshot.
+            queued = prefetch((a, 1), (b, 1))
+            self.assertEqual([(job['topic'], job['trigger'], job['state']) for job in queued],
+                             [(0, 'topic-low-water', 'queued'), (1, 'topic-low-water', 'queued')])
+            self.assertTrue(all('--per=8' in service.jobs[job['id']]['args'] for job in queued))
+            self.assertEqual(prefetch((a, 1), (b, 1)), [])
+            answer(a, 'a1', completed=1)
+            answer(b, 'b1', completed=1)
+            self.assertEqual(len(service.list_jobs()), 2)  # Completion does not enqueue duplicates.
+
+            service.jobs.clear()  # Ledger still remembers what was already queued.
+            self.assertEqual(prefetch((a, 1), (b, 1)), [])
+            qids[a].append('a2')
+            qids[b].append('b2')
+            qids[b].append('b3')
+            # First-answer progress in chapter a permits another low-water batch.
+            self.assertEqual([job['topic'] for job in prefetch((a, 2))], [0])
+            qids[a].append('a3')
+            service.jobs.clear()
+            self.assertEqual(prefetch((a, 3)), [])  # New bank revision but no additional first answer yet.
+            answer(a, 'a2')
+            self.assertEqual([job['topic'] for job in prefetch((a, 3))], [0])
+            # A legacy save may have no completion signal even though all answers are in the ledger.
+            answer(b, 'b2')
+            answer(b, 'b3')
+            self.assertEqual([(job['topic'], job['trigger']) for job in prefetch((b, 3))],
+                             [(1, 'topic-complete')])
+            self.assertEqual(prefetch((b, 3)), [])
 
     def test_trace_summary_separates_parallel_duration_and_reported_usage(self) -> None:
         job = service.make_job("gen", [], service.GEN_BANKS / "doc.md", "doc", "job-test",

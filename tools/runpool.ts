@@ -1,15 +1,12 @@
 import { readFileSync } from 'node:fs';
 import { parseAnyQuestionBank } from '../src/core/library/parse';
-import { selectRunQuestions } from '../src/core/library/pool';
 
 interface Input {
   text: string;
-  action?: 'inspect' | 'find-question';
+  action: 'inspect' | 'find-question' | 'topic-question-ids';
   topic?: string;
   qid?: string;
   topics?: string[];
-  retired?: string[];
-  quota?: number;
 }
 
 const input = JSON.parse(readFileSync(0, 'utf8')) as Input;
@@ -24,9 +21,9 @@ if (input.action === 'find-question') {
   process.stdout.write(JSON.stringify({ question: q ? { stem: q.q, options: q.options, answer: q.answer } : null }));
   process.exit(0);
 }
-const retired = new Set(input.retired ?? []);
-const quota = Math.max(1, Math.min(100, Math.floor(input.quota ?? 20)));
-const questions = selectRunQuestions(Object.values(bank.byTopic).flat(), input.topics ?? [],
-  (question) => retired.has(question.qid), quota);
-
-process.stdout.write(JSON.stringify({ questions }));
+if (input.action === 'topic-question-ids') {
+  const topics = Object.fromEntries((input.topics ?? []).map(topic => [topic, (bank.byTopic[topic] ?? []).map(q => q.qid)]));
+  process.stdout.write(JSON.stringify({ topics, issues: bank.issues }));
+  process.exit(0);
+}
+throw new Error('Unknown question-bank inspection action');

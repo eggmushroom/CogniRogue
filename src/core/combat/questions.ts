@@ -2,15 +2,13 @@ import type { PracticeRun, Question } from '../model/types';
 import { G } from '../infra/state';
 import { shuffle } from '../infra/util';
 import { battleQuestionCount } from '../cards/ask';
-import { isRetired, nextQuestions, runPool } from '../library/stage';
-import { lastAnswerRight } from '../library/stagemem';
+import { nextQuestions, runPool } from '../library/stage';
+import { questionProgress } from '../library/stagemem';
+import { drawReviewQuestion, drawStudyQuestion, drawTestQuestion, isStudyTurnBlocked } from '../library/draw';
 
 /**
- * combat/questions：一场战斗的题目池，开战前抽好。
- *
- * 题目来自本局的**临时题库**（`library/stage.ts`），那是一条按主题连续排列的队列：
- * 战斗开始时从队列头往后取，所以一局会先把一个主题走完、再进下一个。
- * 旧挑战预取题，学习、复习和测试逐题取用。
+ * 战斗只负责从本局题池取题和记账。学习、复习、测试怎么选题由 library/draw 决定；
+ * 旧挑战仍在开战时预取。
  */
 export const MAX_PICK_PER_RUN = 3;
 
@@ -42,9 +40,8 @@ export function drawBattleQuestions() {
 }
 
 /**
- * 取一道题：先取本场新题；池空后复用，不返回 null、不锁牌。
- * 复用时优先找**还没答对**的题，全都答对了才回头找答对的。
- * 新题不自动补回，补回会让答错的代价重新变成无限。
+ * 学习按实际提问取题，回合内不复用；复习和测试使用各自的取题规则。
+ * 旧挑战先取本场新题；池空后优先复用没答对的题。
  */
 export function takeQuestion(): Question | null {
   if (G.endless) return takeTestQuestion();
@@ -70,60 +67,39 @@ export function takeQuestion(): Question | null {
 }
 
 function takeTestQuestion(): Question | null {
-  const list = runPool();
-  if (!list.length) return null;
-  // 先完整覆盖题库；之后按原顺序轮转，避免连续撞到同一道重复题。
-  const q = list[G.runCursor % list.length];
-  G.runCursor += 1;
-  G.qPicked[q.qid] = (G.qPicked[q.qid] ?? 0) + 1;
-  return q;
+  const draw = drawTestQuestion(runPool(), G.runCursor);
+  if (!draw) return null;
+  G.runCursor = draw.nextCursor;
+  const { question } = draw;
+  G.qPicked[question.qid] = (G.qPicked[question.qid] ?? 0) + 1;
+  return question;
 }
 
-/** 只在最早的未完成章抽题。先覆盖新题，再按间隔轮换未掌握的旧题。 */
-function pickStudyQuestion(list: Question[], { battle, lastAsked, lastQuestion }: PracticeRun): Question | undefined {
-  let selected: Question | undefined;
-  let best: number[] = [];
-  for (const q of list) {
-    if (selected && q.topic !== selected.topic) break;
-    if (isRetired(q)) continue;
-    const right = lastAnswerRight(q.topic, q.qid);
-    const last = lastAsked[q.qid] ?? -1;
-    // 同场有替换题就不马上复用；最久没问过的优先，同档时优先最近答错的。
-    const rank = [Number(right !== undefined), Number(q.qid === lastQuestion),
-      Number(last >= battle - 1), last, Number(right === true), G.qPicked[q.qid] ?? 0];
-    const diff = rank.findIndex((n, i) => n !== best[i]);
-    if (!selected || (diff >= 0 && rank[diff] < best[diff])) { selected = q; best = rank; }
-  }
-  return selected;
-}
-
-/** 复习保留原有优先级；只在实际要提问时消费题目。 */
-function pickReviewQuestion(list: Question[], { battle, lastAsked }: PracticeRun): Question | undefined {
-  let q = list.find(({ qid }) => !G.qSolved[qid] && lastAsked[qid] !== undefined
-    && lastAsked[qid] <= battle - 2 && (G.qPicked[qid] ?? 0) < MAX_PICK_PER_RUN);
-  if (!q && G.runCursor < list.length) q = list[G.runCursor++];
-
-  // 没新题时也不能锁牌：先挑本场没问过的未答对题，最后才复用已答对题。
-  if (!q) {
-    const score = ({ qid }: Question) => [
-      lastAsked[qid] === battle ? 1 : 0, G.qSolved[qid] ? 1 : 0, G.qPicked[qid] ?? 0,
-    ];
-    let best: number[] = [];
-    for (const candidate of list) {
-      const ranks = score(candidate);
-      const first = ranks.findIndex((rank, i) => rank !== best[i]);
-      if (!q || (first >= 0 && ranks[first] < best[first])) { q = candidate; best = ranks; }
-    }
-  }
-  return q;
+/** 作答后更新回合门槛，不让渲染循环反复遍历题库。 */
+export function refreshStudyTurnAvailability() {
+  G.studyTurnBlocked = isStudyTurnBlocked(runPool(), G.studyAskedThisTurn, questionProgress);
 }
 
 function takePracticeQuestion(practice: PracticeRun): Question | null {
-  const list = runPool();
-  const q = practice.study ? pickStudyQuestion(list, practice) : pickReviewQuestion(list, practice);
-  if (!q) return null;
+  const history = { battle: practice.battle, lastAsked: practice.lastAsked, picked: G.qPicked };
+  let q: Question | undefined;
+  if (practice.study) {
+    q = drawStudyQuestion(runPool(), {
+      ...history, lastQuestion: practice.lastQuestion, answered: G.runOk + G.runBad,
+      askedThisTurn: G.studyAskedThisTurn, progressOf: questionProgress,
+    });
+    if (!q) return null;
+    practice.lastQuestion = q.qid;
+    G.studyAskedThisTurn.add(q.qid);
+  } else {
+    const draw = drawReviewQuestion(runPool(), {
+      ...history, cursor: G.runCursor, solved: G.qSolved, repeatLimit: MAX_PICK_PER_RUN,
+    });
+    if (!draw) return null;
+    q = draw.question;
+    G.runCursor = draw.nextCursor;
+  }
   practice.lastAsked[q.qid] = practice.battle;
-  if (practice.study) practice.lastQuestion = q.qid;
   G.qPicked[q.qid] = (G.qPicked[q.qid] ?? 0) + 1;
   return q;
 }

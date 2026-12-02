@@ -304,8 +304,7 @@ export function settle(s: Settlement, opts: SettleOpts = {}) {
     });
   }
 
-  const tail = Math.max(last * SEG_MS, 0) + (s.wrong ? 220 : 60);
-  after(tail, () => {
+  const finish = () => {
     if (s.budget.blk > 0) {
       grantBlock(s.budget.blk);
       emit({ t: 'blk', n: s.budget.blk, card });
@@ -325,5 +324,9 @@ export function settle(s: Settlement, opts: SettleOpts = {}) {
     // 所有写入都落地后才判胜负；无头模拟的同步调度器下这就是最后一次。
     checkPending();
     opts.onDone?.();
-  });
+  };
+  // 普通失误没有延后的状态写入；即时反应已落地，不为空结算再开一个计时器。
+  const { blk, heal, hurt } = s.budget;
+  if (s.wrong && !hasHits && blk <= 0 && heal <= 0 && hurt <= 0) return finish();
+  after(Math.max(last * SEG_MS, 0) + (s.wrong ? 220 : 60), finish);
 }

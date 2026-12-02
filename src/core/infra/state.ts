@@ -14,18 +14,20 @@ export function newRunState(): GameState {
     panel: { k: 'none' }, deck: [], powers: [],
     hp: BAL.baseHp, maxHp: BAL.baseHp, gold: BAL.economy.start, block: 0, stamina: BAL.staminaPerTurn,
     selected: [], combo: null, spentCards: [],
+    studyAskedThisTurn: new Set(), studyTurnBlocked: false,
     turn: 1, enemy: null, draw: [], discard: [], hand: [],
     map: [], pos: null, node: null, seen: {}, eventsSeen: [],
-    qLeft: [], qPicked: {}, topics: [], runQueue: [], runQuestions: [], runBankId: '', runId: '', runCursor: 0, qAnswered: {}, qSolved: {},
+    qLeft: [], qPicked: {}, topics: [], runQuestions: [], runBankId: '', runId: '', runCursor: 0, qAnswered: {}, qSolved: {},
+    runAnswers: [],
     topicWrong: {}, okThisTurn: 0, topOkTopic: null,
     onceUsed: {}, onceStage: {}, onceRun: {},
     carryBlock: 0, upGrade: 0,
     answerDraws: 0, answerDrawsThisTurn: 0,
     drawnThisTurn: 0, strikesThisTurn: 0, selfPaidThisTurn: 0, edge: 0,
-    drawnThisBattle: 0, selfPaidThisBattle: 0, battleAttemptedQids: [], battleSolvedQids: [], lastBattleXp: 0,
+    drawnThisBattle: 0, selfPaidThisBattle: 0, lastBattleXp: 0,
     cardsThisTurn: 0, cardPlays: {}, nextBoost: null,
     drawCut: 0,
-    runOk: 0, runBad: 0, stageOk: 0, stageBad: 0, floors: 0,
+    runOk: 0, runBad: 0, floors: 0,
     pending: null, pendingCost: 0, pendingHeal: 0, busy: false,
   };
 }
@@ -57,6 +59,8 @@ export function resetTurnState() {
   G.stamina = BAL.staminaPerTurn;
   G.selected = [];
   G.combo = null;
+  G.studyAskedThisTurn.clear();
+  G.studyTurnBlocked = false;
   G.answerDrawsThisTurn = 0;
   G.drawnThisTurn = 0;
   G.strikesThisTurn = 0;
@@ -83,8 +87,6 @@ export function resetBattleFields() {
   G.nextBoost = null;
   G.drawnThisBattle = 0;
   G.selfPaidThisBattle = 0;
-  G.battleAttemptedQids = [];
-  G.battleSolvedQids = [];
   resetTurnState();
   G.spentCards = [];
   G.drawCut = 0;

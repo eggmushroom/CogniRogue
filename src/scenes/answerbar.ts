@@ -1,40 +1,42 @@
 import {
-  allQuestions, archiveAnswerRun, answerHistory, pendingAnswerEvents, listBanks, listDocuments, remoteAnswerRuns, remoteAnswerRun,
+  ANSWER_RUN_LIMIT, answerHistory, flattenBank, pendingAnswerEvents, listBanks, listDocuments, readBank, remoteAnswerRuns, remoteAnswerRun,
   type RemoteAnswerRecord, type RemoteAnswerRun,
 } from '../core/library';
-import { g, roundRect, VH, VW } from '../gfx/canvas';
-import { C, FONT_TITLE, withAlpha } from '../gfx/theme';
-import { action, panel, text } from '../gfx/ui';
-import { consumeModalWheel, hover, onBlock, onClick, onDismiss } from '../input';
+import type { Question } from '../core/model';
+import { g, VH, VW } from '../gfx/canvas';
+import { C, FONT_TITLE } from '../gfx/theme';
+import { action, text } from '../gfx/ui';
+import { consumeModalWheel, onBlock, onDismiss } from '../input';
 import { DrawerMotion } from '../gfx/motion';
-import { drawArtIcon } from '../gfx/art/icons';
-import { drawExitControl, type ExitAction } from './exit-control';
-import { overflowAffordance, resetScroll, scrollArea } from './overlay/common';
+import type { ExitAction } from './exit-control';
+import {
+  box, menuRow, overflowAffordance, resetScroll, scrollArea, MENU_GAP, MENU_RADIUS, MENU_ROW_RADIUS,
+} from './overlay/common';
+import { drawAnswerReview, resetAnswerReviewScroll, selectReviewEntry, type AnswerReview } from './overlay/answer-review';
 
 const PANEL = { x: 22, y: 78, w: 402, h: 754 };
 let opened = false;
 let archived = false;
-let expanded: string | undefined;
+let review: RunReview | undefined;
 const LIST = 'answers:pending';
 const ARCHIVE = 'answers:archive';
 let remoteRecords: RemoteAnswerRun[] | null = null;
-const runDetails = new Map<string, RemoteAnswerRecord[]>();
+const bankLookups = new Map<string, { questions?: Map<string, Question> | null }>();
 let refreshAt = 0;
 let request = 0;
 const runKey = (bankId: string, runId: string) => `${bankId}:${runId}`;
-let stemSource: ReturnType<typeof allQuestions> | null = null;
-let stemById = new Map<string, string>();
 const motion = new DrawerMotion();
 
 export const answerbarOpen = () => motion.visible(opened);
+export const answerbarReviewOpen = () => review !== undefined;
 export function closeAnswerbar(immediate = false) {
   opened = false;
   archived = false;
-  expanded = undefined;
+  closeReview();
   resetScroll(LIST);
   resetScroll(ARCHIVE);
   remoteRecords = null;
-  runDetails.clear();
+  bankLookups.clear();
   request++;
   if (immediate) motion.reset();
 }
@@ -51,39 +53,86 @@ function refreshRecords() {
 function showArchive(next: boolean) {
   archived = next;
   remoteRecords = null;
-  expanded = undefined;
   refreshRecords();
 }
 
 export function answerbarExit(): ExitAction | null {
   if (!opened) return null;
+  if (review) return { kind: 'close', run: closeReview };
   return archived ? { kind: 'back', run: () => showArchive(false) } : { kind: 'close', run: closeAnswerbar };
 }
 
 type RecordRow = ReturnType<typeof answerHistory>[number] | RemoteAnswerRecord;
+type AnswerRow = RecordRow & { type: 'answer' };
+const isAnswerRow = (record: RecordRow): record is AnswerRow => record.type === 'answer';
+
+interface RunReview extends AnswerReview<RecordRow> {
+  label: string;
+  date: string;
+}
+
+function reviewRows(records: readonly RecordRow[]) {
+  const rank = (row: RecordRow) => isAnswerRow(row) ? (row.right ? 1 : 0) : 2;
+  return [...records].sort((a, b) => rank(a) - rank(b));
+}
+
+function closeReview() {
+  review = undefined;
+  resetAnswerReviewScroll();
+}
+
+function openReview(group: AnswerGroup, bankId: string, label: string, date: string) {
+  const run: RunReview = { label, date, entries: reviewRows(group.records), index: 0 };
+  review = run;
+  resetAnswerReviewScroll();
+  loadQuestionBank(bankId);
+  const summary = group.summary;
+  if (!summary) return;
+
+  const load = () => {
+    run.loading = true;
+    run.retry = undefined;
+    void remoteAnswerRun(summary.bankId, summary.runId).then(rows => {
+      if (review !== run) return;
+      run.loading = false;
+      if (!rows) { run.retry = load; return; }
+      // 同步可能仍在进行：补上服务端未返回的本机记录，避免同一次作答出现两遍。
+      const synced = new Set(rows.map(row => row.clientId));
+      const local = group.records.filter(row => !synced.has(row.id)).reverse();
+      run.entries = reviewRows([...rows.reverse(), ...local]);
+      selectReviewEntry(run, 0);
+    });
+  };
+  load();
+}
+
+/** 仅查看记录来源的题库，不切换正在使用的题库。undefined 表示仍在读取。 */
+function loadQuestionBank(bankId: string) {
+  if (bankLookups.has(bankId)) return;
+  const lookup: { questions?: Map<string, Question> | null } = {};
+  bankLookups.set(bankId, lookup);
+  void readBank(bankId).then((result) => {
+    lookup.questions = result.ok ? new Map(flattenBank(result.bank).map(q => [q.qid, q])) : null;
+  }).catch(() => { lookup.questions = null; });
+}
+
+function questionOf(record: RecordRow) {
+  const lookup = bankLookups.get(record.bankId)?.questions;
+  if (lookup === undefined) return { missing: '正在读取原题库…' };
+  if (lookup === null) return {
+    missing: '原题库不可用，无法查看题目和正确答案。',
+    retry: () => { bankLookups.delete(record.bankId); loadQuestionBank(record.bankId); },
+  };
+  return { question: lookup.get(record.qid) };
+}
 
 function queuedArchives() {
   return new Set(pendingAnswerEvents().flatMap((event) =>
     event.type === 'archive' && event.runId ? [runKey(event.bankId, event.runId)] : []));
 }
 
-function row(record: RecordRow, y: number, stem: string) {
-  const { x, w } = PANEL;
-  const h = 48;
-  roundRect(x + 26, y, w - 52, h, 5);
-  g.fillStyle = withAlpha('#ffffff', 0.025);
-  g.fill();
-  const right = record.type === 'answer' && record.right;
-  g.fillStyle = record.type === 'reset' ? C.dim : right ? C.green : C.red;
-  g.fillRect(x + 26, y + 8, 2, h - 16);
-  const title = record.type === 'reset' ? '已重置' : right ? '答对' : '答错';
-  text(title + ' · ' + record.topic, x + 38, y + 15, { size: 12, weight: 600, color: C.ink, maxW: w - 88 });
-  text(stem.replace(/\s+/g, ' ') || record.qid, x + 38, y + 34, { size: 12, color: C.dim, maxW: w - 88 });
-}
-
 interface AnswerGroup {
   key: string;
-  runId?: string;
   records: RecordRow[];
   summary?: RemoteAnswerRun;
 }
@@ -91,137 +140,87 @@ interface AnswerGroup {
 function groupRecords(records: RecordRow[]): AnswerGroup[] {
   const groups = new Map<string, AnswerGroup>();
   for (const record of records) {
-    const key = record.runId ? runKey(record.bankId, record.runId) : `record:${record.id}`;
-    const group = groups.get(key) ?? { key, runId: record.runId, records: [] };
+    if (!record.runId) continue;
+    const key = runKey(record.bankId, record.runId);
+    const group = groups.get(key) ?? { key, records: [] };
     group.records.push(record);
     groups.set(key, group);
   }
   return [...groups.values()];
 }
 
-function removeRemoteGroup(group: AnswerGroup) {
-  if (!remoteRecords) return;
-  remoteRecords = remoteRecords.filter((record) => runKey(record.bankId, record.runId) !== group.key);
-  runDetails.delete(group.key);
-}
-
-function questionStems() {
-  const questions = allQuestions();
-  if (questions !== stemSource) {
-    stemSource = questions;
-    stemById = new Map(questions.map((question) => [question.qid, question.q]));
-  }
-  return stemById;
-}
-
-function archiveGroup(group: AnswerGroup) {
-  if (!group.runId) return;
-  archiveAnswerRun(group.runId, group.summary?.bankId ?? group.records[0]?.bankId);
-  removeRemoteGroup(group);
-  if (expanded === group.key) expanded = undefined;
-  request++;
-}
-
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
 
-function groupDate(record: RecordRow) {
-  if (!record) return '';
+function recordTime(record: RecordRow | undefined) {
+  if (!record) return 0;
   // Older offline records have no timestamp field; their event ID starts with the creation time.
   const local = record.id.match(/^([a-z0-9]+)-/i);
-  const at = 'at' in record ? new Date(record.at) : new Date(local ? parseInt(local[1], 36) : NaN);
-  return Number.isFinite(at.getTime()) ? dateFormat.format(at) : '';
+  return ('at' in record ? Date.parse(record.at) : Number.parseInt(local?.[1] ?? '', 36)) || 0;
 }
+
+const groupTime = ({ summary, records }: AnswerGroup) =>
+  Math.max(recordTime(records[0]), Date.parse(summary?.at ?? '') || 0);
 
 function drawPanel() {
   const { x, y, w, h } = PANEL;
-  panel(x, y, w, h, { stroke: C.lineHi, accent: C.gold });
   // 空白处仍属于抽屉；后注册的按钮热区会覆盖这层拦截。
   onBlock(x, y, w, h, '答题记录面板');
   const exit = answerbarExit();
-  const titleX = x + (exit?.kind === 'back' ? 108 : 24);
-  text(archived ? '已归档' : '答题记录', titleX, y + 34, { size: 20, weight: 700, family: FONT_TITLE, color: C.ink });
-  const pending = answerHistory().filter((record) => record.archived === archived).slice().reverse();
+  box(x, y, w, h, C.gold, exit, MENU_RADIUS);
+  const left = x + 24, width = w - 48;
+  const titleX = exit?.kind === 'back' ? x + 72 : left;
+  text(archived ? '已归档' : '答题记录', titleX, y + 32, { size: 22, weight: 600, family: FONT_TITLE });
+  const pending = answerHistory().filter((record) => record.archived === archived).reverse();
   const groupsByKey = new Map(groupRecords(pending).map((group) => [group.key, group]));
   for (const summary of remoteRecords ?? []) {
     const key = runKey(summary.bankId, summary.runId);
-    const group = groupsByKey.get(key) ?? { key, runId: summary.runId, records: [] };
+    const group = groupsByKey.get(key) ?? { key, records: [] };
     group.summary = summary;
     groupsByKey.set(key, group);
   }
-  const groups = [...groupsByKey.values()].sort((a, b) => (b.summary?.latest ?? 0) - (a.summary?.latest ?? 0));
+  const groups = [...groupsByKey.values()].sort((a, b) => groupTime(b) - groupTime(a)).slice(0, ANSWER_RUN_LIMIT);
   const count = groups.reduce((sum, group) => sum + (group.summary?.total ?? group.records.length), 0);
-  text(`${groups.length} 局 · ${count} 题`, titleX, y + 60, { size: 12, color: C.dim });
-  if (!archived) action(x + 176, y + 17, 88, 34, '已归档', () => showArchive(true), 'ghost', { size: 12 });
-  drawExitControl(x, y, w, exit);
+  text(`${groups.length} 局 · ${count} 题`, titleX, y + 60, { size: 13, color: C.dim });
+  if (!archived) action(x + w - 148, y + 16, 88, 32, '已归档', () => showArchive(true), 'ghost', { size: 13, r: MENU_ROW_RADIUS });
   g.fillStyle = C.line;
-  g.fillRect(x + 18, y + 78, w - 36, 1);
+  g.fillRect(left, y + 80, width, 1);
+  const wheel = consumeModalWheel();
   if (!groups.length) {
-    text(archived ? '暂无归档记录' : '答题后，记录会显示在这里。', x + 24, y + 120, { size: 13, color: C.dim });
-    consumeModalWheel();
+    text(archived ? '暂无归档记录' : '答题后，记录会显示在这里', left, y + 120, { size: 14, color: C.dim });
     return;
   }
-  const top = y + 92;
-  const viewH = h - 108;
-  const left = x + 18;
-  const width = w - 36;
-  const header = 56;
-  const recordStep = 52;
-  const gap = 8;
-  const total = groups.reduce((sum, group) => sum + header + gap + (expanded === group.key ? (runDetails.get(group.key) ?? group.records).length * recordStep : 0), 0);
-  const view = scrollArea(left, top, width, viewH, total, archived ? ARCHIVE : LIST, consumeModalWheel());
+  const top = y + 96, viewH = h - 120, rowH = 56;
+  const total = groups.length * (rowH + MENU_GAP) - MENU_GAP;
+  const view = scrollArea(left, top, width, viewH, total, archived ? ARCHIVE : LIST, wheel);
   const bottom = top + viewH;
   const banks = new Map(listBanks().map((bank) => [bank.id, bank.name]));
   for (const doc of listDocuments()) banks.set(doc.docId, doc.name);
-  const stems = expanded ? questionStems() : undefined;
   let cy = view.y;
   for (const group of groups) {
     if (cy >= bottom) break;
-    const open = expanded === group.key;
-    const hitTop = Math.max(cy, top);
-    const hitH = Math.min(cy + header, bottom) - hitTop;
-    if (hitH > 0) {
-      const record = group.records[0] ?? ({ bankId: group.summary?.bankId ?? '', runId: group.runId, topic: '', qid: '', id: '', type: 'reset', archived } as RecordRow);
-      const canArchive = !archived && !!group.runId;
-      const archiveW = canArchive ? 100 : 0;
-      const toggleW = width - archiveW;
-      const lit = hover(left, hitTop, toggleW, hitH);
-      panel(left, cy, width, header, { radius: 8, fill: open || lit ? C.panelHi : C.panel, stroke: C.line });
-      g.save();
-      g.translate(left + 18, cy + 27);
-      if (open) g.rotate(Math.PI);
-      drawArtIcon('expand', 0, 0, 16, lit ? C.gold : C.dim);
-      g.restore();
-      const label = banks.get(record.bankId) ?? record.bankId;
-      const answers = group.records.filter((item) => item.type === 'answer');
-      const score = group.summary ? `${group.summary.correct}/${group.summary.total}` : answers.length ? `${answers.filter((item) => 'right' in item && item.right).length}/${answers.length}` : '已重置';
-      const date = group.summary?.at ? dateFormat.format(new Date(group.summary.at)) : groupDate(record);
-      text(label, left + 36, cy + 17, { size: 14, weight: 600, maxW: toggleW - 44 });
-      text([date, score].filter(Boolean).join(' · '), left + 36, cy + 38, { size: 12, color: C.dim, maxW: toggleW - 44 });
-      onClick(left, hitTop, toggleW, hitH, () => {
-        expanded = open ? undefined : group.key;
-        if (!open && group.runId && group.summary && !runDetails.has(group.key)) {
-          void remoteAnswerRun(group.summary.bankId, group.runId).then((rows) => { if (opened && expanded === group.key) runDetails.set(group.key, rows.reverse()); });
-        }
-      }, `答题局:${group.key}`);
-      const by = cy + 12;
-      if (canArchive && by >= top && by + 32 <= bottom) {
-        action(left + width - 92, by, 80, 32, '归档本局', () => archiveGroup(group), 'ghost', { size: 12 });
-      }
+    if (cy + rowH > top) {
+      const record = group.records[0];
+      const bankId = group.summary?.bankId ?? record?.bankId ?? '';
+      const label = banks.get(bankId) ?? bankId;
+      const answers = group.records.filter(isAnswerRow);
+      const total = group.summary?.total ?? answers.length;
+      const correct = group.summary?.correct ?? answers.filter(item => item.right).length;
+      const timestamp = groupTime(group);
+      const date = timestamp ? dateFormat.format(timestamp) : '';
+      menuRow(view, cy, rowH, {
+        name: label, detail: date, status: total ? `答对 ${correct}/${total}` : '已重置', textWidth: width - 144,
+        label: `答题局:${group.key}`, run: () => openReview(group, bankId, label, date),
+      });
     }
-    cy += header;
-    if (open) {
-      for (const record of (runDetails.get(group.key) ?? group.records)) {
-        if (cy + recordStep > top && cy < bottom) row(record, cy, stems?.get(record.qid) ?? '');
-        cy += recordStep;
-      }
-    }
-    cy += gap;
+    cy += rowH + MENU_GAP;
   }
   view.restore();
   overflowAffordance(view, left, width);
 }
 
 export function drawAnswerbar(dt: number, onOpen: () => void) {
+  if (opened && Date.now() >= refreshAt) refreshRecords();
+  if (review) return drawAnswerReview(review, [review.label, review.date].filter(Boolean).join(' · '), closeReview, questionOf);
   const x = 22;
   const y = 22;
   if (answerbarOpen()) onDismiss(0, 0, VW, VH, () => closeAnswerbar(), '答题记录遮罩');
@@ -229,6 +228,5 @@ export function drawAnswerbar(dt: number, onOpen: () => void) {
     if (opened) answerbarExit()?.run();
     else { onOpen(); opened = true; refreshRecords(); }
   }, 'ghost', { size: 13, mark: 'records' });
-  if (opened && Date.now() >= refreshAt) refreshRecords();
   motion.draw(opened, dt, -1, drawPanel);
 }

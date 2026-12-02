@@ -1,6 +1,5 @@
 import { bankTopicTitle } from '../library/bank';
-import { rightCount, wrongCount } from '../library/stagemem';
-import type { Question, QuestionBank } from '../model/types';
+import type { QuestionBank } from '../model/types';
 
 function chapterNumbers(title: string): number[] | null {
   const match = title.match(/^\s*(\d+(?:\.\d+)*)(?:[.、:：]\s*|\s+)/)
@@ -19,8 +18,4 @@ export function orderedStudyTopics(bank: QuestionBank): string[] {
     return x.length - y.length;
   }) : chapters;
   return ordered.map(ch => ch.topic);
-}
-
-export function neverAnswered(q: Question): boolean {
-  return rightCount(q.topic, q.qid) + wrongCount(q.topic, q.qid) === 0;
 }

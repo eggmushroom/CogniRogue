@@ -2,25 +2,28 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   BAL, EVENTS, G, GROWTH_TIERS, PACK, SAVE_KEY, applyInstant, availableRewardCards,
-  chooseEventOption, endRun, growthLevel, isGrowthCard, loadQuestionBank, mergePacks,
-  openReward, openShop, panelOf, resumeRun, rulesStatic, saveRun, startRun, takeCard,
+  answer, answerHistory, askCard, chooseEventOption, confirmReturnHome, endRun, enterNode, growthLevel,
+  initStudyMemory, isGrowthCard, loadQuestionBank, mergePacks, openReward, openShop, panelOf, questionProgress,
+  recordAnswer, requestReturnHome, resetStageMemory, resumeRun, rulesStatic, saveRun, setScheduler,
+  startEndlessTest, startRun, startStudy, takeCard,
 } from '../src/core';
 import { EMPTY_LINK } from '../src/core/combat/link';
 import { planCardStrike } from '../src/core/combat/strike';
-import { growthXp, PROGRESS_KEY } from '../src/core/infra/progress';
-import { creditNodeExploration, settleBattleGrowth } from '../src/core/journey/growth';
+import { growthXp, PROGRESS_KEY, resetGrowthCache } from '../src/core/infra/progress';
+import { settleBattleGrowth } from '../src/core/journey/growth';
 
 const store = new Map<string, string>([[PROGRESS_KEY, '{invalid']]);
 Object.defineProperty(globalThis, 'localStorage', { value: {
   getItem: (key: string) => store.get(key) ?? null,
   setItem: (key: string, value: string) => { store.set(key, value); },
+  removeItem: (key: string) => { store.delete(key); },
 } });
+setScheduler((_, fn) => fn());
 loadQuestionBank(mergePacks([readFileSync(new URL('../packs/words.md', import.meta.url), 'utf8')], '测试'));
 const [first, second] = GROWTH_TIERS;
 const [firstId, ...firstOthers] = first.ids;
 const event = EVENTS.find(ev => ev.id === 'index-cards')!;
 const shopCards = () => panelOf('shop')!.offers.filter(o => o.k === 'card');
-const progressNode = (key: string) => ({ r: 0, i: 0, key, col: 0, type: 'fight' as const, next: [] });
 const capOriginals = (except?: string) => {
   G.deck = PACK.cards.filter(c => !isGrowthCard(c.id) && c.id !== except)
     .flatMap(c => Array<string>(BAL.maxCopies).fill(c.id));
@@ -68,23 +71,22 @@ endRun(false);
 assert.equal(panelOf('report')!.data.growth.total, 0, 'empty run cannot farm experience');
 
 startRun();
-const [correct, wrong] = G.runQueue;
-G.runOk = 6;
-G.runBad = 9;
-G.qAnswered = { [correct]: true, [wrong]: true };
-G.qSolved = { [correct]: true };
-G.node = progressNode('growth-test-battle');
-G.battleAttemptedQids = [correct, wrong];
-G.battleSolvedQids = [correct];
-assert.equal(settleBattleGrowth('dead'), 4, 'a battle settles question XP even on defeat');
-G.floors = 23;
-for (let i = 0; i < G.floors; i++) creditNodeExploration(progressNode('growth-test-floor-' + i));
+const qids = G.runQuestions.slice(0, 32).map(q => q.qid);
+assert.equal(qids.length, 32);
+G.runOk = 64;
+G.runBad = 32;
+G.qAnswered = Object.fromEntries(qids.map(qid => [qid, true]));
+G.qSolved = Object.fromEntries(qids.slice(0, 16).map(qid => [qid, true]));
+G.stage = 3;
+G.pos = { r: 1, i: 0 };
+assert.equal(settleBattleGrowth('dead'), 50, 'only distinct questions and completed floors earn XP');
+assert.equal(settleBattleGrowth('dead'), 0, 'battles cannot reissue XP');
 saveRun();
 const oldSnapshot = store.get(SAVE_KEY)!;
 assert.ok(oldSnapshot);
 endRun(false);
 assert.deepEqual(panelOf('report')!.data.growth, {
-  before: 0, total: 50, attempts: 2, accuracy: 2, exploration: 46, victory: 0,
+  before: 0, total: 50, attempts: 4, accuracy: 4, exploration: 42, victory: 0,
 }, 'a loss counts progress and each unique question at most once');
 assert.equal(growthLevel().level, 1);
 assert.equal(JSON.parse(store.get(PROGRESS_KEY)!).xp, 50);
@@ -134,12 +136,58 @@ startRun();
 endRun(true);
 assert.equal(growthXp(), 50 + BAL.growthXp.victory);
 
-startRun();
-const wonXp = growthXp();
-G.floors = (second.xp - wonXp) / BAL.growthXp.floor;
-for (let i = 0; i < G.floors; i++) creditNodeExploration(progressNode('growth-tier-floor-' + i));
+// A 400-question clear cannot unlock the entire five-tier progression.
+const rate = BAL.growthXp;
+const bestWholeBank = Math.floor(400 / rate.attemptsPerXp) + Math.floor(400 / rate.correctPerXp) + 100 * rate.floor + rate.victory;
+assert.ok(bestWholeBank >= second.xp && bestWholeBank * 4 < GROWTH_TIERS.at(-1)!.xp);
+
+// Old growth XP is kept, but an old checkpoint does not pay for the same work twice.
+const legacy = JSON.parse(oldSnapshot);
+delete legacy.growthTracked;
+legacy.runId = 'run-old-growth';
+store.set(SAVE_KEY, JSON.stringify(legacy));
+store.set(PROGRESS_KEY, JSON.stringify({ xp: 750, settled: [] }));
+resetGrowthCache();
+assert.ok(resumeRun());
+assert.equal(growthLevel().level, 4);
+assert.equal(settleBattleGrowth('dead'), 0);
+G.qSolved = { ...G.qSolved, ...Object.fromEntries(qids.slice(16, 20).map(qid => [qid, true])) };
+assert.equal(settleBattleGrowth('dead'), 1);
 endRun(false);
-assert.equal(panelOf('report')!.data.growth.total, second.xp);
+assert.deepEqual(panelOf('report')!.data.growth, {
+  before: 750, total: 751, attempts: 0, accuracy: 1, exploration: 0, victory: 0,
+});
+
+assert.ok(startStudy());
+const firstRun = G.runId;
+const checkpoint = store.get(SAVE_KEY);
+assert.ok(checkpoint);
+assert.ok(enterNode('0:0') && askCard(0));
+const oldAnswers = answerHistory().length;
+answer(panelOf('question')!.view.answer);
+assert.ok(askCard(0));
+const pendingQuestion = panelOf('question');
+requestReturnHome();
+assert.equal(panelOf('run-home')?.from, pendingQuestion);
+confirmReturnHome();
+assert.equal(G.screen, 'title');
+assert.equal(answerHistory().length, oldAnswers + 1, 'submitted learning answers survive leaving a battle');
+assert.equal(store.get(SAVE_KEY), checkpoint);
+assert.ok(resumeRun() && G.runId === firstRun && G.pos === null);
+assert.equal(G.screen, 'map');
+const topic = G.topics[0];
+assert.ok(startEndlessTest([topic]));
+requestReturnHome();
+confirmReturnHome();
+assert.equal(G.screen, 'title');
+assert.equal(store.get(SAVE_KEY), checkpoint, 'an endless test cannot overwrite the paused map run');
+assert.ok(startStudy() && G.runId !== firstRun);
+assert.deepEqual(G.deck, starter);
+assert.notEqual(store.get(SAVE_KEY), checkpoint);
+requestReturnHome();
+confirmReturnHome();
+assert.ok(resumeRun() && G.runId !== firstRun);
+assert.equal(growthXp(), 751, 'going home and starting fresh retains cross-run experience');
 
 const availableGrowth = (xp: number) => availableRewardCards(xp).filter(c => isGrowthCard(c.id)).map(c => c.id);
 assert.equal(GROWTH_TIERS.length, 5);
@@ -177,5 +225,23 @@ assert.equal(siege.out.blk, 24);
 assert.deepEqual(finisher.hits, [34, 34, 34]);
 assert.equal(finisher.blk, 108);
 assert.ok(finisher.pierce);
+
+// The file edition stores history locally; eviction must not erase mastery.
+resetStageMemory();
+G.runBankId = 'words';
+for (let i = 0; i < 51; i++) {
+  G.runId = `run-offline-${i}`;
+  recordAnswer({ stageTopic: 'Basics', qid: 'q1', right: true, choice: 1 });
+}
+assert.equal(answerHistory().length, 51, 'source-mode sync queue is never capped');
+await initStudyMemory(true);
+assert.equal(answerHistory().length, 50, 'old offline records are pruned at startup');
+assert.equal(answerHistory()[0].runId, 'run-offline-1');
+G.runId = 'run-offline-51';
+recordAnswer({ stageTopic: 'Basics', qid: 'q1', right: true, choice: 1 });
+assert.equal(answerHistory()[0].runId, 'run-offline-2');
+assert.equal(answerHistory().length, 50, 'a new offline run evicts the oldest one');
+assert.equal(questionProgress('Basics', 'q1')?.ok, 52);
+assert.equal(growthXp(), 751, 'history retention does not change XP');
 
 console.log('✓ 成长回归通过：经验结算、领取路径、五级十五张牌与递进数值');

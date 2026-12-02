@@ -1,6 +1,6 @@
 import { g, roundRect, VW } from '../gfx/canvas';
 import { C, PRESS, FONT_TITLE, withAlpha } from '../gfx/theme';
-import { bar, panel, text } from '../gfx/ui';
+import { action, bar, panel, text } from '../gfx/ui';
 import { playBattleSound } from '../gfx/battle-audio';
 import { drawArtIcon } from '../gfx/art/icons';
 import { drawPowerIcon } from '../gfx/art/powers';
@@ -11,7 +11,7 @@ import { NODE_META, POWER_BY_ID, STAGES, STAGE_ROWS, stageOf } from '../core/mod
 import { G } from '../core/infra';
 import { FLOOR_MAX, MAP_COLS, availableNodes, curFloor, floorOf } from '../core/map';
 import { currentStudyChapter } from '../core/library';
-import { enterNode } from '../core/journey';
+import { canReturnHome, enterNode, requestReturnHome, runSaveFailed } from '../core/journey';
 import type { MapNode } from '../core/model';
 
 /**
@@ -337,6 +337,7 @@ function glyph(type: MapNode['type'], x: number, y: number, s: number, col: stri
 }
 
 function header(st: { name: string; sub: string; color: string }) {
+  action(VW - 168, 31, 128, 38, '回到首页', requestReturnHome, 'ghost', { size: 14, disabled: !canReturnHome() });
   text('记忆的档案馆', 40, 52, { size: 34, weight: 700, family: FONT_TITLE, color: C.ink });
   const floor = curFloor();
   const study = G.practice?.study;
@@ -344,11 +345,13 @@ function header(st: { name: string; sub: string; color: string }) {
   const chapter = study && currentStudyChapter();
   // 幕名是这一屏最重要的一个字：它告诉玩家"换地方了"，层号只回答"爬了多远"
   text(chapter ? `章节 ${chapter.index} / ${chapter.total} · ${chapter.title}`
-    : review ? `复习 · ${G.stageTopic}` : `第 ${G.stage} 幕 · ${st.name}`,
+    : study ? G.stageTopic : review ? `复习 · ${G.stageTopic}` : `第 ${G.stage} 幕 · ${st.name}`,
   40, 86, { size: 16, color: st.color, weight: 700, maxW: VW - 80 });
   text(review ? `第 ${floor} / ${G.map.length} 层`
-    : `第 ${floor} / ${FLOOR_MAX} 层${chapter ? '' : ` · ${G.stageTopic}`}`,
-  40, 110, { size: 13, color: C.dim, maxW: VW - 80 });
+    : `第 ${floor} / ${FLOOR_MAX} 层${study ? '' : ` · ${G.stageTopic}`}`,
+  40, 110, { size: 13, color: C.dim, maxW: runSaveFailed() ? VW / 2 - 52 : VW - 80 });
+  if (runSaveFailed()) text('本次进度未保存 · 已有存档不受影响', VW - 40, 110,
+    { size: 14, color: C.hpWarn, align: 'right' });
   // 一道短金线把标题和层级收在一起，和地图里"走过的路"同一个颜色
   g.fillStyle = withAlpha(st.color, 0.55);
   g.fillRect(40, 122, 46, 2);

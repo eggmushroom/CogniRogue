@@ -1,6 +1,6 @@
 import { g, roundRect, VH, VW, wrapText } from '../../gfx/canvas';
 import { C, FONT_NUM, font, FONT_TITLE, FONT_UI, withAlpha } from '../../gfx/theme';
-import { action, bar, panel, text } from '../../gfx/ui';
+import { action, panel, text } from '../../gfx/ui';
 import { drawArtIcon } from '../../gfx/art/icons';
 import { AccordionMotion } from '../../gfx/motion';
 import { battleSoundEnabled, toggleBattleSound } from '../../gfx/battle-audio';
@@ -11,7 +11,7 @@ import { G, panelOf } from '../../core/infra';
 import { bankTopicTitle, clearQuestionMemory, countQuestions, isRetired, listBanks, listDocuments, rightCount, serviceModelName, serviceReady, sourceBank, wrongCount, type BankRow } from '../../core/library';
 import type { BankPage, ModelForm, Panel, PlanView, Question, QuestionBank, QuestionSourceSection, QuestionSourceView } from '../../core/model';
 import {
-  box, heading, overflowAffordance, resetScroll, scrollArea,
+  box, heading, menuRow, overflowAffordance, resetScroll, scrollArea,
   MENU_BUTTON_H, MENU_GAP, MENU_H, MENU_PAD, MENU_RADIUS, MENU_ROW_RADIUS,
   MENU_W, MENU_X, MENU_Y,
 } from './common';
@@ -107,8 +107,8 @@ function drawBankList(rows: BankRow[], loading: boolean) {
     text(group.label, listX + 16, y + 12, { size: 14, weight: 500, color: C.dim });
     y += groupH;
     for (const bank of group.list) {
-      menuRow(view, y, rowH, bank.name, bank.detail, '', `bank:${bank.id}`, loading ? undefined : bank.run,
-        { current: bank.selected, visited: bank.id === lastPreview });
+      menuRow(view, y, rowH, { name: bank.name, detail: bank.detail, label: `bank:${bank.id}`,
+        run: loading ? undefined : bank.run, current: bank.selected, visited: bank.id === lastPreview });
       y += rowH + gap;
     }
   }
@@ -133,10 +133,10 @@ function drawBankTopics(row: BankRow, title: string, fromDocument: boolean, bank
   let y = view.y;
   for (const [name, questions] of topics) {
     if (y + rowH > view.y0 && y < view.y0 + view.h) {
-      const mastered = questions.filter((q) => isRetired(q)).length;
-      menuRow(view, y, rowH, bankTopicTitle(bank, name), '', `${mastered}/${questions.length}`, `topic:${name}`,
-        loading ? undefined : () => openBankTopic(name),
-        { visited: name === lastTopic, progress: questions.length ? mastered / questions.length : 0 });
+      const mastered = questions.filter((q) => isRetired(q, row.id)).length;
+      menuRow(view, y, rowH, { name: bankTopicTitle(bank, name), status: `${mastered}/${questions.length}`, label: `topic:${name}`,
+        run: loading ? undefined : () => openBankTopic(name), visited: name === lastTopic,
+        progress: questions.length ? mastered / questions.length : 0 });
     }
     y += rowH + gap;
   }
@@ -153,41 +153,16 @@ function drawBankTopics(row: BankRow, title: string, fromDocument: boolean, bank
     () => askToDeleteBank(row, fromDocument), 'ghost', { size: 13, r: MENU_ROW_RADIUS });
 }
 
-function menuRow(
-  view: { y0: number; h: number }, y: number, h: number, name: string, detail: string, status: string,
-  label: string, run?: () => void, state: { progress?: number; current?: boolean; visited?: boolean } = {},
-) {
-  const top = Math.max(y, view.y0);
-  const bottom = Math.min(y + h, view.y0 + view.h);
-  if (bottom <= top) return;
-  const hv = !!run && hover(listX, top, listW, bottom - top);
-  roundRect(listX, y, listW, h, MENU_ROW_RADIUS);
-  g.fillStyle = hv ? C.panelHi : withAlpha(C.ink, state.visited ? 0.085 : 0.025);
-  g.fill();
-  const right = listX + listW;
-  const cy = y + h / 2;
-  const maxW = listW - 256;
-  text(name, listX + 16, cy - (detail ? 10 : 0), { size: 16, weight: 500, maxW });
-  if (detail) text(detail, listX + 16, cy + 12, { size: 13, color: C.dim, maxW });
-  if (state.progress !== undefined) bar(right - 156, cy - 3, 64, 6, state.progress, C.gold);
-  if (state.current) drawArtIcon('check', right - 56, cy, 20, C.gold);
-  if (status) text(status, right - 44, cy, {
-    size: 13, color: C.dim, align: 'right', maxW: 192,
-  });
-  drawArtIcon('forward', right - 20, cy, 20, hv ? C.gold : run ? C.dim : C.faint);
-  if (run) onClick(listX, top, listW, bottom - top, run, label);
-}
-
 function drawBankQuestions(page: BankPage, name: string, fromDocument: boolean, bank: QuestionBank, topic: string, t: number) {
-  const list = packSorted(bank.byTopic[topic] ?? []);
+  const list = packSorted(bank.byTopic[topic] ?? [], page.bankId);
   packHeading(bankTopicTitle(bank, topic), name);
   let motion = questionMotion.get(page);
   if (!motion) questionMotion.set(page, motion = new AccordionMotion());
   const progress = motion.update(page.question, t);
   const gap = 6;
   const layouts = list.map((q) => {
-    const ok = rightCount(q.topic, q.qid);
-    const bad = wrongCount(q.topic, q.qid);
+    const ok = rightCount(q.topic, q.qid, page.bankId);
+    const bad = wrongCount(q.topic, q.qid, page.bankId);
     const amount = progress.get(q.qid) ?? 0;
     const evidence = page.questionSource?.qid === q.qid ? page.questionSource : undefined;
     const layout = amount > 0 ? questionLayout(q, listW, !!(ok + bad), evidence) : null;
@@ -286,11 +261,11 @@ function drawSourceReader(page: BankPage, reader: NonNullable<BankPage['sourceRe
  * 排的是"接下来该练哪道"，所以键是 错的次数多 → 对的次数少 → 题库原序。
  * 原序当兜底：没有历史的题按题库的顺序读，比按题号 hash 排好找得多。
  */
-function packSorted(list: Question[]): Question[] {
+function packSorted(list: Question[], bankId: string): Question[] {
   const key = (q: Question) => ({
-    done: isRetired(q),
-    ok: rightCount(q.topic, q.qid),
-    bad: wrongCount(q.topic, q.qid),
+    done: isRetired(q, bankId),
+    ok: rightCount(q.topic, q.qid, bankId),
+    bad: wrongCount(q.topic, q.qid, bankId),
   });
   return list
     .map((q, i) => ({ q, i, k: key(q) }))
@@ -303,8 +278,8 @@ function packSorted(list: Question[]): Question[] {
 }
 
 /** 状态和抽题共用掌握判据。 */
-function qStatusOf(q: Question, ok: number, bad: number): { color: string; label: string } | null {
-  if (isRetired(q)) return { color: C.green, label: '已掌握' };
+function qStatusOf(q: Question, ok: number, bad: number, bankId: string): { color: string; label: string } | null {
+  if (isRetired(q, bankId)) return { color: C.green, label: '已掌握' };
   if (ok > 0) return { color: C.gold, label: `${ok} 对 / ${bad} 错` };
   if (bad > 0) return { color: C.red, label: `答错 ${bad}` };
   return null;
@@ -321,7 +296,7 @@ function drawPackQuestion(
   const hitBottom = Math.min(cy + rowH, view.y0 + view.h);
   if (hitBottom <= hitTop) return;
   const hv = hover(x, hitTop, w, hitBottom - hitTop);
-  const st = qStatusOf(q, ok, bad);
+  const st = qStatusOf(q, ok, bad, page.bankId);
   let infoY = 0;
 
   onClick(x, hitTop, w, hitBottom - hitTop, () => {
@@ -689,9 +664,8 @@ export function drawSettingsPanel(t: number) {
     },
   ];
 
-  const view = { y0: listTop, h: rows.length * (rowH + MENU_GAP) };
-  rows.forEach((r, i) => menuRow(view, listTop + i * (rowH + MENU_GAP), rowH,
-    r.name, '', r.status, r.name, r.run));
+  const view = { x: listX, w: listW, y0: listTop, h: rows.length * (rowH + MENU_GAP) };
+  rows.forEach((r, i) => menuRow(view, listTop + i * (rowH + MENU_GAP), rowH, { ...r, label: r.name }));
 
   const fy = y + h - 36;
   if (p.msg) {

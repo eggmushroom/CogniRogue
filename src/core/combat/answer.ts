@@ -8,8 +8,9 @@ import { defOf } from '../cards/registry';
 import { correctExtras, onceThisFight, rulesOf } from '../cards/powers';
 import { loseStamina } from '../infra/write';
 import { nextComboQuestion } from './play';
+import { refreshStudyTurnAvailability } from './questions';
 import { recordAnswer } from '../library/stagemem';
-import { isRetired, studyTopicLabel } from '../library/stage';
+import { completedStudyTopicSize, isRetired, neverAnswered, studyTopicLabel } from '../library/stage';
 import {
   addNote, appliedCardFace, buildSettlement, emptySettlement, planThorns, settle, viewOf,
 } from './settlement';
@@ -135,27 +136,29 @@ export function answer(choice: number) {
   if (!card || line.slots[line.at] !== idx || G.hand[idx] !== card.id) return;
   if (!Number.isInteger(choice) || choice < 0 || choice >= view.options.length) return;
   const right = choice === view.answer;
+  const originalChoice = view.originalIndices[choice] + 1;
+  G.runAnswers.push({ type: 'answer', qid, right, choice: originalChoice });
   card.result = right ? 'right' : 'wrong';
   card.response = { choice, q, view };
   const firstAttempt = !G.qAnswered[qid];
-  const firstSolve = right && !G.qSolved[qid];
   G.qAnswered[qid] = true;
-  if (firstAttempt) G.battleAttemptedQids.push(qid);
   if (right) {
     G.runOk += 1;
-    G.stageOk += 1;
     if (G.endless && firstAttempt) G.endless.firstCorrect += 1;
-    if (firstSolve && (!G.endless || firstAttempt)) G.battleSolvedQids.push(qid);
     G.qSolved[qid] = true;
   } else {
     G.runBad += 1;
-    G.stageBad += 1;
     line.misses += 1;
   }
   // 题库可能回退到其他主题；按原题主题和洗牌前的选项序号记账。
   if (!G.endless || firstAttempt) {
-    recordAnswer({ stageTopic: q.topic, qid, right, choice: view.originalIndices[choice] + 1 });
-    if (G.practice?.study && isRetired(q)) G.stageTopic = studyTopicLabel();
+    const firstStudyAnswer = G.practice?.study && neverAnswered(q);
+    const completedTopicSize = firstStudyAnswer ? completedStudyTopicSize(q) : undefined;
+    recordAnswer({ stageTopic: q.topic, qid, right, choice: originalChoice, completedTopicSize });
+    if (G.practice?.study) {
+      if (firstStudyAnswer || isRetired(q)) G.stageTopic = studyTopicLabel();
+      refreshStudyTurnAvailability();
+    }
   }
   line.at += 1;
   G.panel = { k: 'none' };
@@ -233,9 +236,12 @@ export function replayCombo(line: Combo) {
       onDone: () => {
         if (!current()) return;
         if (right) card.applied = appliedCardFace(ctx.s);
-        lastFb = feedbackOf(ctx);
+        const fb = feedbackOf(ctx);
+        lastFb = fb;
         // 给光刃或举盾留出完整的动作时间。
-        later(ctx.v.blk > 0 ? 540 : right ? 430 : 60, advance);
+        if (fb.blk > 0) later(540, advance);
+        else if (right) later(430, advance);
+        else advance();
       },
     });
   };

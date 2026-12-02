@@ -20,9 +20,9 @@ import { answer } from '../core/combat';
 import { basicsSummary, planStrike } from '../core/combat/strike';
 import {
   ackCardGet, ackPower, cancelPreview, cardPickSlots, chooseEventOption,
-  copyPickedCard, eventOptionBlocker, forgetCard,
+  confirmReturnHome, copyPickedCard, eventOptionBlocker, forgetCard,
   openCardPick, previewUpgrade,
-  restHeal, restWanted, startReview, startStudy, skipReward, takeCard, upgradeCard,
+  restHeal, restWanted, runSaveFailed, runSaveInfo, startReview, startStudy, skipReward, takeCard, upgradeCard,
 } from '../core/journey';
 import type { CardPickMode, Panel, Question, QView } from '../core/model';
 import { drawPackPanel, drawPlanPanel, drawSettingsPanel } from './overlay/library';
@@ -33,16 +33,32 @@ import { drawRelicList, RELIC_SCOPE } from './overlay/relics';
 import { drawReport } from './report';
 import { drawGrowth } from './growth';
 import { questionCard, type QuizFlipCard } from './battle';
+import { drawAnswerReview } from './overlay/answer-review';
+import { panelExit } from './navigation';
+
+let openPickMode: CardPickMode | undefined;
 
 export function drawOverlay(t: number, entry: QuestionMotion | null = null, age = 0) {
   const p = G.panel;
+  const pickMode = p.k === 'cardpick' ? p.mode : undefined;
+  if (pickMode !== openPickMode) {
+    if (pickMode) resetScroll(`pick:${pickMode}`);
+    openPickMode = pickMode;
+  }
   quizFrameInfo = quizIdleFrame;
   switch (p.k) {
     case 'question': return drawQuestion(p.idx, p.q, p.view, entry);
+    case 'answer-review': {
+      const partial = p.entries.length < G.runOk + G.runBad;
+      return drawAnswerReview(p, partial ? '最近错题优先 · 旧存档明细不完整' : '本局作答 · 最近错题优先',
+        () => panelExit()?.run(), ({ qid }) => ({ question: G.runQuestions.find(q => q.qid === qid) }),
+        '旧存档未保留作答明细，继续答题后可在此查看。');
+    }
     case 'boon': return drawBoon(p.msg);
     case 'topic': return drawTopics(p);
     case 'test-deck': return drawTestDeck(p);
     case 'test-end': return drawEndTest(p);
+    case 'run-home': return drawRunHome(p);
     case 'reward': return drawReward(age);
     case 'shop': return drawShop(p);
     case 'relics': return drawRelicList(p.from?.powers ?? G.powers);
@@ -63,11 +79,23 @@ export function drawOverlay(t: number, entry: QuestionMotion | null = null, age 
     default: return;
   }
 }
+
+function drawRunHome(p: Extract<Panel, { k: 'run-home' }>) {
+  const w = 560, h = 246;
+  const x = (VW - w) / 2, y = (VH - h) / 2;
+  box(x, y, w, h, C.gold);
+  const note = G.endless ? '本次测试会结束，已提交的答案会保留。'
+    : runSaveFailed() || !runSaveInfo() ? '本次最新进度尚未存档，已提交的答案会保留。'
+      : G.screen === 'battle' ? '续玩时从上一处断点开始，本场需要重打。'
+        : '已保留当前断点，可以从首页继续本局。';
+  heading('回到首页？', x + 34, y + 63, note);
+  action(x + 34, y + 151, 232, 50, '留下', () => { G.panel = p.from; });
+  action(x + 294, y + 151, 232, 50, '确认返回首页', confirmReturnHome, 'primary');
+}
 /* ── 答题 ─────────────────────────────────────────────────── */
 
-// 题面偏左，避免覆盖右侧敌人的血量和意图。
-const QX = 52;
 const QW = 892;
+const QX = (VW - QW) / 2;
 
 /** 调试/冒烟用：答题面板的显示与几何。 */
 export interface QuizFrameInfo {
@@ -437,7 +465,7 @@ function drawRest(t: number) {
  *
  * 精炼分两态：先在**未精炼的牌**里挑一张（列表里画的都是原样），
  * 点中之后切到预览态 —— 这时才画「精炼后会变成什么样」，再由玩家确认或返回。
- * 取消了从不精炼的牌里挑，所以列表本身不需要 `+` 号、也不需要任何"第几张"的标注。
+ * 精炼候选不含已精炼的牌；遗忘和复制则按副本当前状态显示 `+`。
  *
  * 遗忘只有一态：点哪张删哪张，本来就没有"之后"。
  * 取消不付 `G.pendingCost`，选了才付。
@@ -456,7 +484,7 @@ function drawCardPick(mode: CardPickMode) {
   const pending = G.pendingCost;
   heading(mode === 'up' ? '精炼哪一张' : copy ? '复制哪一张' : '遗忘哪一张', x + 44, y + 66,
     mode === 'up'
-      ? '挑一张，下一页会显示它精炼后的样子。基础牌也能精炼。'
+      ? '只显示未精炼的牌。点选后可预览强化效果。'
       : copy ? '点选即复制，副本保留精炼状态。'
         : '移除后这张卡本局不会再出现。牌组会更薄，也更好抽；基础牌也能丢。');
   if (pending > 0) {
@@ -481,29 +509,30 @@ function drawCardPick(mode: CardPickMode) {
   const totalW = cols * cw + (cols - 1) * gapx;
   const gx0 = x + (w - totalW) / 2;
   const rows = Math.ceil(items.length / cols);
-  const gridH = rows * (ch + gapy) - gapy;
+  const gridH = Math.max(0, rows * (ch + gapy) - gapy);
   const areaH = h - 180;
   const area = scrollArea(x + 30, y + 130, w - 60, areaH, gridH, `pick:${mode}`);
 
+  let first = 0;
+  let last = 0;
   items.forEach((o, k) => {
     const col = k % cols;
     const row = Math.floor(k / cols);
-    const px = gx0 - x - 30 + area.x + col * (cw + gapx);
+    const px = gx0 + col * (cw + gapx);
     const py = area.y + row * (ch + gapy);
-    const hv = hover(px, py, cw, ch);
-    // 列表里一律画原样：这里是"还没精炼的牌"，画强化后的样子会先把答案说掉。
-    drawCard(px, py, cw, ch, o.d, planStrike(o.id, { noBoost: true }), {
-      highlighted: hv, up: copy && isUpgraded(o.id),
-    });
-    // 热区只登记当前露在列表里的那一段；按整卡登记会点到被裁掉的牌。
     const top = Math.max(py, area.y0);
     const bot = Math.min(py + ch, area.y0 + area.h);
-    if (bot > top) {
-      onClick(px, top, cw, bot - top, () => {
-        const picked = mode === 'up' ? previewUpgrade(o.i) : copy ? copyPickedCard(o.i) : forgetCard(o.i);
-        if (picked) playBattleSound('select');
-      }, 'pick', o.i);
-    }
+    if (bot <= top) return;
+    first ||= k + 1;
+    last = k + 1;
+    drawCard(px, py, cw, ch, o.d, planStrike(o.id, { noBoost: true }), {
+      highlighted: hover(px, top, cw, bot - top), up: isUpgraded(o.id),
+    });
+    // 热区只登记当前露在列表里的那一段；按整卡登记会点到被裁掉的牌。
+    onClick(px, top, cw, bot - top, () => {
+      const picked = mode === 'up' ? previewUpgrade(o.i) : copy ? copyPickedCard(o.i) : forgetCard(o.i);
+      if (picked) playBattleSound('select');
+    }, 'pick', o.i);
   });
   area.restore();
   overflowAffordance(area, x + 30, w - 60);
@@ -511,8 +540,17 @@ function drawCardPick(mode: CardPickMode) {
   if (!items.length) {
     text(mode === 'up' ? '所有能精炼的牌都精炼过了。' : copy ? '没有可以复制的牌。' : '没有可以移除的牌。',
       x + w / 2, y + h / 2, { size: 17, align: 'center', color: C.faint });
-  } else if (area.max > 0) {
-    text('滚轮查看更多', x + w / 2, y + h - 26, { size: 12, align: 'center', color: C.faint });
+    return;
+  }
+  const mid = x + w / 2;
+  const footer = y + h - 41;
+  const range = area.max > 0 ? `${first}–${last} / ` : '';
+  const refined = mode === 'up' ? G.deck.length - items.length : 0;
+  text(`${range}${items.length} 张可选${refined ? ` · 已精炼 ${refined} 张` : ''}`, mid, footer + 22,
+    { size: 14, align: 'center', color: C.ink2 });
+  if (area.max > 0) {
+    action(mid - 252, footer, 92, 32, '上一屏', () => area.scrollBy(-area.h), 'ghost', { disabled: area.cur <= 0 });
+    action(mid + 160, footer, 92, 32, '下一屏', () => area.scrollBy(area.h), 'ghost', { disabled: area.cur >= area.max });
   }
 }
 
@@ -664,7 +702,7 @@ function drawBoon(msg?: string) {
   const y = (VH - h) / 2;
   box(x, y, w, h, C.gold);
   heading('这次从哪个模式开始', x + 44, y + 62,
-    '学习按题库顺序推进；复习和测试可以选主题。');
+    runSaveInfo() ? '新开学习或复习会替换旧断点；测试不会覆盖。' : '学习按题库顺序推进；复习和测试可以选主题。');
 
   const pad = 44;
   const gap = 26;

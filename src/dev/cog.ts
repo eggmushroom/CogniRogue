@@ -4,7 +4,8 @@ import { C } from '../gfx/theme';
 import { text } from '../gfx/ui';
 import { hitAt, hotRects, lastClickInfo } from '../input';
 import { G } from '../core/infra';
-import { BANK } from '../core/library';
+import { BANK, clearQuestionMemory, markAnswersUploaded, pendingAnswerEvents, recordAnswer,
+  resetStageMemory, rightCount, stageMemOf, wrongCount } from '../core/library';
 import { PACK } from '../core/cards';
 import { answer, endTurn, lastFeedback } from '../core/combat';
 import { planStrike } from '../core/combat/strike';
@@ -20,6 +21,9 @@ export interface CogHooks {
   locked(): boolean;
   victoryProgress(): number | null;
 }
+
+const studyDebug = { clearQuestionMemory, markAnswersUploaded, pendingAnswerEvents,
+  recordAnswer, resetStageMemory, rightCount, stageMemOf, wrongCount };
 
 declare global {
   interface Window {
@@ -44,6 +48,8 @@ declare global {
       readonly pack: typeof PACK;
       /** 调试用：当前题库（可换）。题目挂在 Panel 快照上，测试一般不用读这里 */
       readonly bank: typeof BANK;
+      /** Reuse the app's live study store instead of dynamically importing a second Vite module. */
+      readonly study: typeof studyDebug;
       /** 调试/自动化用：直接答题，绕过点击 */
       pick: (i: number) => void;
       /** 调试/自动化用：关掉增益掉落面板（它只有一个出口） */
@@ -96,6 +102,7 @@ export function installCog(hooks: CogHooks) {
     },
     get pack() { return PACK; },
     get bank() { return BANK; },
+    study: studyDebug,
     pick: (i: number) => answer(i),
     ackPower: () => ackPower(),
     fx: () => ({ ...fxCount(), enemy: FX.enemyActCount() }),

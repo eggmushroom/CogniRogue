@@ -8,12 +8,13 @@ import { BAL, MODE_BY_ID, POWER_BY_ID, STAGES } from '../src/core/model';
 import type { CardDef, ModeId, PowerId } from '../src/core/model';
 import { EMPTY_LINK } from '../src/core/combat/link';
 import { planCardStrike } from '../src/core/combat/strike';
-import { creditXpOnce, resetGrowthCache } from '../src/core/infra/progress';
+import { creditRunXp, resetGrowthCache } from '../src/core/infra/progress';
+import { acquireRelic } from '../src/core/journey/relics';
 import {
   G, PACK, answer, ackCardGet, availableNodes, bankQuestionCount, canAsk, cardPickSlots, chooseEventOption, defOf,
   copyPickedCard, eventOptionBlocker,
   endTurn, enterNode, forgetCard, initBank, openCardPick, restHeal,
-  skipReward, startRun, takeCard, ackPower, toggleCard, submitCombo, upgradeCard, cardKind,
+  skipReward, startRun, startStudy, takeCard, ackPower, toggleCard, submitCombo, upgradeCard, cardKind,
   resetStageMemory,
   moveOf, cancelPanel, isUpgraded, setScheduler,
   buyShopOffer, leaveShop, shopOfferBlocker,
@@ -223,6 +224,7 @@ interface Stat {
   shops: number;
   cardPurchases: number;
   relicPurchases: number;
+  won: { battles: number; fights: number; answers: number; knowledge: number; refined: number; powers: number };
 }
 
 function runOne(p: number, st: Stat, seed: number) {
@@ -231,13 +233,17 @@ function runOne(p: number, st: Stat, seed: number) {
   // 固定局与局之间的起跑线，不让前几局解锁卡牌、退役题目影响后续样本。
   resetStageMemory();
   resetGrowthCache();
-  if (START_XP) creditXpOnce('simulation:start', START_XP);
-  startRun(MODE, BOON ? [BOON] : []);
+  if (START_XP) creditRunXp('simulation:start', { attempts: 0, accuracy: 0, exploration: START_XP, victory: 0 });
+  if (MODE === 'study') {
+    if (!startStudy('words')) throw new Error('无法启动学习模式');
+    if (BOON) acquireRelic(BOON);
+  } else startRun(MODE, BOON ? [BOON] : []);
   let guard = 0;
   let answers = 0;
   let right = 0;
   let wasBattle = false;
   let battles = 0;
+  let fights = 0;
   let turns = 0;
   let basics = 0;
 
@@ -375,7 +381,10 @@ function runOne(p: number, st: Stat, seed: number) {
     if (panel.k === 'report') break;
 
     // 进入战斗的那一帧记一场（必须放在 map 分支之前：那个分支会 continue）
-    if (!wasBattle && G.screen === 'battle') battles += 1;
+    if (!wasBattle && G.screen === 'battle') {
+      battles += 1;
+      if (G.node?.type === 'fight') fights += 1;
+    }
     wasBattle = G.screen === 'battle';
 
     if (G.screen === 'map') {
@@ -407,7 +416,15 @@ function runOne(p: number, st: Stat, seed: number) {
   const rep = G.panel.k === 'report' ? G.panel.data : null;
   if (!rep) throw new Error(`模拟未结算（局种子 ${seed}，第 ${G.stage} 幕，${G.screen}/${G.panel.k}，${answers} 答，${guard} 步；${G.enemy?.name ?? '无敌人'}，第 ${G.turn} 回合）`);
   st.runs += 1;
-  if (rep.win) st.wins += 1;
+  if (rep.win) {
+    st.wins += 1;
+    st.won.battles += battles;
+    st.won.fights += fights;
+    st.won.answers += answers;
+    st.won.knowledge += G.deck.filter(id => cardKind(defOf(id)) === 'knowledge').length;
+    st.won.refined += G.deck.filter(isUpgraded).length;
+    st.won.powers += G.powers.length;
+  }
   st.floors += rep.floor;
   for (let i = 0; i < rep.stage; i++) st.reached[i] += 1;
   st.answers += answers;
@@ -429,7 +446,7 @@ const LEVELS = ACCURACY !== null ? [{ name: '指定', p: ACCURACY }] : [
   { name: '精通', p: 0.88 },
 ];
 
-console.log(`\nCogniRogue 五幕塔基准模拟（不代表学习/复习短关） · 每组 ${RUNS} 局 · 随机种子 ${SEED} · 初始经验 ${START_XP} · 内置 ${PACK.cards.length} 张卡 / 题库 ${bankQuestionCount()} 道题`
+console.log(`\nCogniRogue 五幕塔模拟 · 每组 ${RUNS} 局 · 随机种子 ${SEED} · 初始经验 ${START_XP} · 内置 ${PACK.cards.length} 张卡 / 题库 ${bankQuestionCount()} 道题`
   + `${MODE ? ` · ${MODE_BY_ID[MODE].name}模式` : ''}`
   + `${BOON ? ` · 额外「${POWER_BY_ID[BOON]?.name ?? BOON}」` : ''}\n`);
 
@@ -458,6 +475,7 @@ for (const lv of LEVELS) {
     wins: 0, floors: 0, answers: 0, right: 0, runs: 0, draws: 0, reached: STAGES.map(() => 0),
     deck: 0, kinds: 0, battles: 0, turns: 0, powers: 0,
     misses: 0, basics: 0, shops: 0, cardPurchases: 0, relicPurchases: 0,
+    won: { battles: 0, fights: 0, answers: 0, knowledge: 0, refined: 0, powers: 0 },
   };
   for (const seed of runSeeds) runOne(lv.p, st, seed);
   const win = (st.wins / st.runs) * 100;
@@ -482,6 +500,11 @@ for (const lv of LEVELS) {
   if (lv.p === 0.5 || ACCURACY !== null) {
     console.log(`  各幕到达（含第一幕）：${st.reached.map(n => `${(100 * n / st.runs).toFixed(1)}%`).join(' → ')}`);
     console.log(`  商店：进入 ${st.shops} 次，购买知识卡 ${st.cardPurchases} 张、宝物 ${st.relicPurchases} 件`);
+    if (st.wins) {
+      const mean = (total: number) => (total / st.wins).toFixed(1);
+      const { battles, fights, answers, knowledge, refined, powers } = st.won;
+      console.log(`  通关局均值：${mean(battles)} 场（普通 ${mean(fights)}）、${mean(answers)} 题；结束时 ${mean(knowledge)} 张知识卡、${mean(refined)} 张精炼卡、${mean(powers)} 件宝物`);
+    }
     if (lv.p === 0.5) {
       // 单侧 95% Wilson 上界：实测不到 10% 但上界仍超线时，不能算已验证。
       const z = 1.6448536269514722;

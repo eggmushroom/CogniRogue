@@ -120,16 +120,19 @@ async function evalJs(expression) {
   return r.result.value;
 }
 
-async function boot(url = URL_) {
+async function boot(url = URL_, retryCold = true) {
   await send('Page.enable');
   await send('Runtime.enable');
+  const previous = await evalJs('performance.timeOrigin').catch(() => null);
   await send('Page.navigate', { url });
-  for (let i = 0; i < 100; i++) {
-    const ok = await evalJs('!!(window.cog && document.querySelector("#game"))').catch(() => false);
-    if (ok) break;
+  for (let i = 0; i < 120; i++) {
+    const ok = await evalJs(`performance.timeOrigin !== ${JSON.stringify(previous)} && !!(window.cog && document.querySelector("#game"))`).catch(() => false);
+    if (ok) { await sleep(600); return; }
     await sleep(150);
   }
-  await sleep(600); // 等美术资源加载完、第一帧画出来
+  // The first cold Vite module graph can outlive the readiness window on Windows.
+  if (retryCold) return boot(url, false);
+  throw new Error('页面没有完成启动：' + url);
 }
 
 /**
@@ -397,6 +400,38 @@ async function waitGone(label, ms = 3000) {
   return false;
 }
 
+/** Canvas 没有 DOM 文本节点；读取作答详情的同一帧题干、选项和标记。 */
+const readAnswerPaint = (left = 280, right = 1320) => evalJs(`new Promise(resolve => {
+  const ctx = document.querySelector('#game').getContext('2d');
+  const original = ctx.fillText;
+  const rows = [];
+  ctx.fillText = function(value, x, y, ...rest) {
+    if (x >= ${left} && x <= ${right}) rows.push({ value: String(value), x, y });
+    return original.call(this, value, x, y, ...rest);
+  };
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    ctx.fillText = original;
+    resolve(rows);
+  }));
+})`);
+
+async function waitAnswerPaint(label) {
+  const until = Date.now() + 5000;
+  while (Date.now() < until) {
+    const painted = await readAnswerPaint();
+    if (painted.some(row => row.value === label)) return painted;
+    await sleep(50);
+  }
+  throw new Error('作答详情没有显示「' + label + '」');
+}
+
+function verifyAnswerOption(painted, label, value) {
+  const mark = painted.find(row => row.value === label);
+  if (!mark || !painted.some(row => row.value === value && row.y === mark.y && row.x < mark.x)) {
+    throw new Error('「' + label + '」没有标在对应选项上：' + value);
+  }
+}
+
 /** 等开局三个模式里出现任意一个，返回它的完整 label（`mode:<id>`）。 */
 async function waitBoon(ms = 20000) {
   const t0 = Date.now();
@@ -447,7 +482,9 @@ await step('答题存档：旧版与离线回退可迁移，增量事件和归�
     Object.defineProperty(window, 'indexedDB', { value: undefined });
     localStorage.setItem('cognirogue.answers.pending.v2', JSON.stringify([{
       type: 'answer', id: 'old-answer', bankId: 'words', runId: 'legacy-run', topic: '测试章', qid: 'old',
-      right: true, choice: 1, archived: false,
+      right: true, choice: 1, archived: true,
+    }, {
+      type: 'archive', id: 'old-archive', bankId: 'words', runId: 'legacy-run', topic: '', qid: '', archived: true,
     }]));
     localStorage.setItem('cognirogue.stage-memory.v2', JSON.stringify({
       测试章: { ok: 1, bad: 0, q: { old: { ok: 1, bad: 0, attempts: [1] } } },
@@ -455,7 +492,7 @@ await step('答题存档：旧版与离线回退可迁移，增量事件和归�
   })()` });
   const topic = '测试章';
   const check = (source) => evalJs(`(async () => {
-    const mem = await import('/src/core/library/stagemem.ts');
+    const mem = window.cog.study;
     const topic = ${JSON.stringify(topic)};
     const want = (ok, why) => { if (!ok) throw new Error(why); };
     ${source}
@@ -469,10 +506,9 @@ await step('答题存档：旧版与离线回退可迁移，增量事件和归�
     `);
     await boot(URL_ + '?study-smoke=reload');
     await check(`
-      want(mem.pendingAnswerEvents().map(r => r.qid).join() === 'old,new', '迁移后事件顺序错误');
+      want(mem.pendingAnswerEvents().map(r => r.qid).join() === 'old,,new', '迁移后事件顺序错误');
       want(mem.rightCount(topic, 'old') === 1 && mem.wrongCount(topic, 'new') === 1, '迁移后掌握数据不全');
       want(!localStorage.getItem('cognirogue.study-recovery.v3'), '成功迁移后未清理回退档');
-      mem.archiveAnswerRun('legacy-run', 'words');
       mem.markAnswersUploaded([{ id: 'old-answer', archived: false }]);
       want(mem.pendingAnswerEvents().some(r => r.id === 'old-answer' && r.archived), '过期确认删掉了归档中的事件');
       const sent = mem.pendingAnswerEvents().find(r => r.qid === 'new');
@@ -500,6 +536,101 @@ await step('答题存档：旧版与离线回退可迁移，增量事件和归�
       mem.resetStageMemory();
     `);
   }
+}, async () => true);
+
+await step('答题存档：IndexedDB v1 迁移按题库分开，重载后仍隔离', async () => {
+  await boot();
+  const seed = `(async () => {
+    const result = request => new Promise((resolve, reject) => {
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    await result(indexedDB.deleteDatabase('cognirogue-study'));
+    const request = indexedDB.open('cognirogue-study', 1);
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore('pending');
+      request.result.createObjectStore('memory');
+    };
+    const db = await result(request);
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(['pending','memory'], 'readwrite');
+      tx.oncomplete = resolve; tx.onabort = () => reject(tx.error);
+      const m = tx.objectStore('memory');
+      m.put(true, 'ready');
+      m.put({ topic:'同章', ok:8, bad:0 }, ['同章']);
+      m.put({ topic:'同章', qid:'same', stat:{ok:8,bad:0,attempts:[1]} }, ['同章','same']);
+      tx.objectStore('pending').put({seq:1,event:{id:'offline-a',bankId:'bank-a',topic:'同章',qid:'same',
+        type:'answer',right:true,choice:1,archived:false}}, 'offline-a');
+    });
+    db.close();
+    return true;
+  })()`;
+  await evalJs(seed);
+  const { identifier } = await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+    const fetchLive = window.fetch;
+    window.fetch = (url, ...args) => {
+      const path = new URL(url, location.href).pathname;
+      if (path === '/api/answers') return Promise.reject(new Error('离线测试'));
+      if (path === '/api/answers/progress-events') return Promise.resolve(Response.json(
+        ['bank-a','bank-b'].map((bankId,i) => ({id:'same-client-id',bankId,topic:'同章',qid:'same',
+          type:'answer',right:i===0,choice:i+1}))
+      ));
+      return fetchLive(url, ...args);
+    };
+  })()` });
+  const check = (source) => evalJs(`(async () => {
+    const mem = window.cog.study;
+    ${source}
+    return true;
+  })()`);
+  try {
+    await boot();
+    await check(`
+      if(mem.rightCount('同章','same','bank-a') !== 2 || mem.wrongCount('同章','same','bank-b') !== 1)
+        throw Error('旧 IDB 流水未按题库恢复');
+      mem.clearQuestionMemory('bank-b','同章','same');
+    `);
+    await boot();
+    await check(`
+      if(mem.rightCount('同章','same','bank-a') !== 2 || mem.wrongCount('同章','same','bank-b') !== 0)
+        throw Error('重载后串进度，或重放覆盖了重置');
+    `);
+  } finally {
+    await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+    await check('mem.resetStageMemory();');
+  }
+}, async () => true);
+
+await step('战斗补题：失败时能在出牌区重试，结束回合始终可用', async () => {
+  await boot(URL_ + '?dev=battle');
+  await evalJs(`(async () => {
+    const { registerJobs } = await import('/src/scenes/jobstate.ts');
+    const bankId = 'ui-refill-bank', topicId = 't_' + 'a'.repeat(24);
+    const failed = { id:'ui-failed',state:'fail',bankId,topicId,taskType:'generate',title:'第一章',
+      trigger:'topic-complete',tail:'服务不可用',ms:0 };
+    const next = { ...failed, id:'ui-retry', state:'queued' };
+    const original = window.fetch;
+    window.refillRetries = 0;
+    window.fetch = (url, ...args) => {
+      const path = new URL(url,location.href).pathname;
+      if (path === '/api/health') return Promise.resolve(Response.json({ apiVersion: 1 }));
+      if (path === '/api/jobs/ui-failed/retry') {
+        window.refillRetries++;
+        return Promise.resolve(Response.json({ok:true,job:next}));
+      }
+      if (path === '/api/jobs') return Promise.resolve(Response.json([window.refillRetries ? next : failed]));
+      return original(url, ...args);
+    };
+    Object.assign(cog.state, { runBankId:bankId, topics:[topicId], studyTurnBlocked:true,
+      practice:{study:true,battle:1,lastAsked:{}} });
+    registerJobs([failed]);
+    return true;
+  })()`);
+  if (!await waitFor('retry-study-refill') || !await waitFor('endturn')) throw Error('未显示重试或结束回合按钮');
+  await clickLabel('retry-study-refill');
+  for (let i = 0; i < 40 && !await evalJs('window.refillRetries === 1'); i++) await sleep(75);
+  if (!await evalJs('window.refillRetries === 1')) throw Error('没有触发当前章节重试');
+  if (!await waitFor('endturn')) throw Error('重试影响结束回合');
 }, async () => true);
 
 await boot();
@@ -613,7 +744,9 @@ await step('菜单过渡：旧热区退场、落位后可操作，减少动态�
   const entry = await early;
   if (!entry?.locked || entry.labels.length) throw new Error('旧画面尚在时仍有可点击热区');
   if (!await waitFor('出题模型')) throw new Error('设置面板未交还输入');
-  await nextFrames(4);
+  // 热区在转场结束前就会交还输入；比较静止坐标，不能把入场偏移当作尺寸差异。
+  await sleep(200);
+  await nextFrames();
   const settingsClose = await S('cog.hots().find((h) => h.label === "×")');
 
   // 关页和采样放在同一个浏览器任务里，节流时 CDP 往返可能错过短暂的退场帧。
@@ -639,11 +772,11 @@ await step('菜单过渡：旧热区退场、落位后可操作，减少动态�
       || settingsClose.w !== packClose.w || settingsClose.h !== packClose.h) {
       throw new Error('题库和设置窗口尺寸不一致');
     }
-    await pressKey('Escape', 'Escape', 27);
-    if (!await waitFor('题库')) throw new Error('关闭后未返回首页');
   } finally {
+    if (await S('cog.state.panel.k === "pack"')) await pressKey('Escape', 'Escape', 27);
     await send('Emulation.setEmulatedMedia', { features: [] });
   }
+  if (!await waitFor('题库')) throw new Error('关闭后未返回首页');
 }, async () => true);
 
 /**
@@ -1387,7 +1520,22 @@ await step('学习跳过选题进入完整塔、复习可只选一个主题', as
   if (!await S(`cog.state.screen === 'map' && cog.state.practice?.study && cog.state.map.length === 20`)) {
     throw new Error('刷新后无法恢复学习章节');
   }
-  await evalJs(`(async () => { (await import('/src/core/journey/index.ts')).backToTitle(); })()`);
+  const runId = await S('cog.state.runId');
+  await clickLabel('node');
+  if (!await waitFor('回到首页')) throw new Error('战斗没有回首页入口');
+  await clickCard(0);
+  if (!await waitFor('opt')) throw new Error('战斗没有进入答题');
+  await clickLabel('回到首页');
+  await clickLabel('留下');
+  if (!await waitFor('opt') || await S('cog.state.panel.k') !== 'question') throw new Error('取消返回后没有恢复原题');
+  await clickLabel('回到首页');
+  await clickLabel('确认返回首页');
+  await clickLabel('继续这一局');
+  if (!await S(`cog.state.screen === 'map' && !cog.state.pos && cog.state.runId === ${JSON.stringify(runId)}`)) {
+    throw new Error('离开战斗后未恢复到同一局的上一个节点');
+  }
+  await clickLabel('回到首页');
+  await clickLabel('确认返回首页');
   if (!await waitFor('开始新的一局')) throw new Error('从章节地图回到首页后，没有新局入口');
   await clickLabel('开始新的一局');
   await waitBoon();
@@ -1395,7 +1543,7 @@ await step('学习跳过选题进入完整塔、复习可只选一个主题', as
   await clickLabel('topic:0');
   await clickLabel('开始这一局');
   if (!await S(`cog.state.screen === 'map' && cog.state.mode === 'review' && cog.state.topics.length === 1
-    && !!cog.state.practice && !cog.state.practice.study`)) {
+    && !!cog.state.practice && !cog.state.practice.study && cog.state.runId !== ${JSON.stringify(runId)}`)) {
     throw new Error('单选主题未开启复习短关');
   }
   await evalJs(`(async () => {
@@ -2469,12 +2617,16 @@ await step('战斗 HUD：左上增益、护盾蓝边、状态层数随值更新�
 }, async () => true);
 
 await boot(URL_ + '?dev=battle');
-await step('战斗顶栏：楼层准确，首次提交才计入题目覆盖进度，重答不重复计数', async () => {
+await step('战斗顶栏：重答不重复计覆盖，作答详情按最近错题优先且不推进战斗', async () => {
   await evalJs(`(() => {
     const G = cog.state;
-    const [a, b] = G.runQuestions;
-    G.qLeft = [a, b, a];
-    G.hand = ['base:guard', 'base:guard', 'base:guard'];
+    const [a, b, c] = G.runQuestions;
+    [a, b, c].forEach((q, i) => Object.assign(q, {
+      q: ['第一道题', '第二道题', '第三道题'][i], options: ['正确选项', '错误选项'], answer: 0,
+      noShuffle: false, explain: '作答解析示例',
+    }));
+    G.qLeft = [a, c, b, a];
+    G.hand = Array(5).fill('base:guard');
   })()`);
   const assertTopbar = async () => {
     if (!await S(`(() => {
@@ -2492,27 +2644,71 @@ await step('战斗顶栏：楼层准确，首次提交才计入题目覆盖进�
     })()`)) throw new Error('进度栏没有贴住战斗画幅顶部并延伸至两侧');
   };
   const assertProgress = async (answered) => {
-    const { total, progress } = await S('({ total: cog.state.runQueue.length, progress: cog.battleLayout().hud.progress })');
-    if (total < 2 || progress.floor !== 1 || progress.answered !== answered || progress.unanswered !== total - answered) {
+    const { total, progress } = await S('({ total: cog.state.runQuestions.length, progress: cog.battleLayout().hud.progress })');
+    if (total < 3 || progress.floor !== 1 || progress.answered !== answered || progress.unanswered !== total - answered) {
       throw new Error('战斗进度统计错误：' + JSON.stringify({ total, progress, expected: answered }));
     }
   };
   await assertProgress(0);
   await assertTopbar();
-  for (const idx of [0, 1, 2]) await selectCard(idx);
+  if (!await waitGone('本局已答')) throw new Error('无作答时不应有详情热区');
+  for (const idx of [0, 1, 2, 3]) await selectCard(idx);
   await clickLabel('submit-combo');
-  for (const [right, before, after] of [[false, 0, 1], [true, 1, 2], [true, 2, 2]]) {
+  for (const [right, before, after] of [[false, 0, 1], [true, 1, 2], [false, 2, 3], [true, 3, 3]]) {
     if (!await waitFor('opt')) throw new Error('没有显示进度测试题');
     await assertTopbar();
-    if (!await S("cog.quiz().geom.y > cog.battleLayout().hud.topbar.h && !cog.hots().some(h => ['draw-pile', 'discard-pile', 'deck', 'endturn', 'submit-combo'].includes(h.label))")) {
-      throw new Error('答题面板覆盖顶栏，或答题期间仍可操作底栏');
+    if (!await S("cog.quiz().geom.y > cog.battleLayout().hud.topbar.h && !cog.hots().some(h => ['本局已答', 'draw-pile', 'discard-pile', 'deck', 'endturn', 'submit-combo'].includes(h.label))")) {
+      throw new Error('答题面板覆盖顶栏，或答题期间仍可看记录或操作底栏');
     }
     await assertProgress(before);
     const answer = await S('cog.state.panel.view.answer');
     await clickLabel('opt', right ? answer : (answer + 1) % await S('cog.state.panel.view.options.length'));
     await assertProgress(after);
   }
+  if (!await waitGone('本局已答')) throw new Error('结算演出期间仍可查看作答详情');
   if (!await waitReady()) throw new Error('进度测试后战斗没有解锁');
+  // 确认同步确实移除了待上传事件，详情仍可完整回看。
+  const synced = await evalJs(`(async () => {
+    const m = await import('/src/core/library/index.ts');
+    const { runId, runBankId } = cog.state;
+    const deadline = Date.now() + 8000;
+    while (m.pendingAnswerEvents().some(row => row.runId === runId) && Date.now() < deadline)
+      await new Promise(resolve => setTimeout(resolve, 100));
+    return (await m.remoteAnswerRun(runBankId, runId))?.length === 4
+      && !m.pendingAnswerEvents().some(row => row.runId === runId);
+  })()`);
+  if (!synced) throw new Error('测试作答还未同步到服务');
+  await selectCard(0);
+  const battleState = `(() => {
+    const { turn, hand, selected, stamina, hp, block, enemy } = cog.state;
+    return JSON.stringify({ turn, hand, selected, stamina, hp, block, enemy });
+  })()`;
+  const before = await S(battleState);
+  if (!await waitFor('本局已答')) throw new Error('本局已答未开放点击');
+  await clickLabel('本局已答');
+  if (!await waitFor('作答详情窗口') || !await waitGone('本局已答') || !await waitGone('submit-combo')) {
+    throw new Error('详情窗口未打开，或仍可操作战斗');
+  }
+  for (const [i, title, right] of [[1, '第三道题', false], [2, '第一道题', false], [3, '第一道题', true], [4, '第二道题', true]]) {
+    if (i > 1) await clickLabel('下一题');
+    const painted = await waitAnswerPaint(`${i} / 4`);
+    if (![title, right ? '答对' : '答错', '作答解析示例'].every(value => painted.some(row => row.value === value))) {
+      throw new Error(`作答详情第 ${i} 项的顺序、判定或解析不正确`);
+    }
+    verifyAnswerOption(painted, right ? '正确答案 · 你的选择' : '正确答案', '正确选项');
+    if (!right) verifyAnswerOption(painted, '你的选择', '错误选项');
+  }
+  await clickLabel('上一题');
+  await waitAnswerPaint('3 / 4');
+  await pressKey('Enter', 'Enter', 13);
+  if (await S('cog.state.panel.k') !== 'answer-review') throw new Error('回车键穿透详情窗口');
+  await pressKey('Escape', 'Escape', 27);
+  if (!await waitFor('本局已答') || before !== await S(battleState)) throw new Error('关闭窗口改变了战斗状态');
+  await clickLabel('本局已答');
+  await waitAnswerPaint('1 / 4');
+  if (!await waitFor('×')) throw new Error('再次打开后没有关闭按钮');
+  await clickLabel('×');
+  if (!await waitFor('本局已答') || before !== await S(battleState)) throw new Error('点击关闭没有返回同一战斗');
 }, async () => true);
 
 await boot(URL_ + '?dev=battle');
@@ -2989,6 +3185,63 @@ await step('精炼面板：滚轮能滚动列表', async () => {
   return true;
 });
 
+await boot(URL_ + '?dev=rest');
+await step('精炼面板：不用滚轮也能找到后排的回锋连缀，只精炼未精炼副本', async () => {
+  const idx = await evalJs(`(() => {
+    const target = cog.pack.cards.find(c => c.id === 'c107');
+    const earlier = cog.pack.cards.filter(c => c.name.localeCompare(target.name) < 0).slice(0, 18);
+    cog.state.deck = [...earlier.map(c => c.id), target.id, target.id + '+'];
+    cog.state.powers = ['press'];
+    return earlier.length;
+  })()`);
+  const picks = () => evalJs("cog.hots().filter(h => h.label === 'pick').map(h => h.idx)");
+  await clickLabel('精炼一张卡');
+  if (!await waitFor('pick')) throw new Error('精炼面板没有打开');
+  if ((await picks()).includes(idx)) throw new Error('测试牌应在第一屏之外');
+  await clickLabel('下一屏');
+  const second = await picks();
+  if (!second.includes(idx) || second.includes(idx + 1)) throw new Error('候选没有区分普通和已精炼副本');
+  await clickLabel('pick', second.indexOf(idx));
+  if ((await S('cog.state.panel.pick')) !== idx) throw new Error('预览没选中回锋连缀');
+  await clickLabel('返回');
+  if (!await waitFor('pick') || !(await picks()).includes(idx)) throw new Error('退出预览后没有保留画面位置');
+  await clickLabel('上一屏');
+  if ((await picks()).includes(idx)) throw new Error('上一屏没有回到开头');
+  await clickLabel('下一屏');
+  await clickLabel('pick', (await picks()).indexOf(idx));
+  await clickLabel('确认精炼');
+  if (!(await evalJs(`cog.state.deck.slice(${idx}).every(id => id === 'c107+')`))) {
+    throw new Error('确认精炼后回锋连缀没有升级');
+  }
+}, async () => (await S('cog.state.panel.k')) === 'none');
+
+await boot(URL_ + '?dev=rest');
+await step('遗忘面板：只给已精炼的同名副本绘制 + 号', async () => {
+  await evalJs(`(() => {
+    cog.state.deck = ['c107', 'c107+', 'base:strike', 'base:guard', 'base:heavy'];
+  })()`);
+  await clickLabel('遗忘');
+  if (!await waitFor('pick')) throw new Error('没有打开遗忘列表');
+  const slots = await evalJs(`cog.hots().filter(h => h.label === 'pick' && (h.idx === 0 || h.idx === 1))`);
+  if (slots.length !== 2) throw new Error('普通和精炼副本应各占一格');
+  const marks = await evalJs(`new Promise(resolve => {
+    const ctx = CanvasRenderingContext2D.prototype;
+    const original = ctx.fillText;
+    const marks = [];
+    ctx.fillText = function (value, x, y, ...rest) {
+      if (value === '+') marks.push({ x, y });
+      return original.call(this, value, x, y, ...rest);
+    };
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      ctx.fillText = original;
+      resolve(marks);
+    }));
+  })`);
+  const marked = slots.filter(h => marks.some(({ x, y }) =>
+    x > h.x && x < h.x + h.w && y > h.y && y < h.y + h.h));
+  if (marked.length !== 1 || marked[0].idx !== 1) throw new Error('金色 + 号应只画在精炼副本上');
+}, async () => (await S('cog.state.panel.mode')) === 'rm');
+
 // ── 同名副本：点哪一份，动的是哪一份 ────────────────────────
 await boot(URL_ + '?dev=battle');
 await step('三张同名卡：点第 3 张，被拿走的就是第 3 张', async () => {
@@ -3022,12 +3275,15 @@ await step('三张同名卡：点第 3 张，被拿走的就是第 3 张', async
   return true;
 });
 
-// ── 回合结束：没打出的牌飞进弃牌堆 ──────────────────────────
+// ── 回合结束：没打出的牌飞进弃牌堆，新牌从抽牌堆翻出 ─────────
 await boot(URL_ + '?dev=battle');
-await step('结束回合 → 上一轮没打出的牌飞进弃牌堆（同名牌还躺在牌堆里也一样）', async () => {
+await step('结束回合 → 旧牌缩进弃牌堆，新牌翻面并错峰落位', async () => {
   await evalJs(`(() => {
     const G = cog.state;
     G.hand = ['base:strike'];
+    G.powers = [];
+    G.drawCut = 0;
+    Object.assign(G.enemy, { dmg: 0, moves: [{ k: 'atk' }], mv: 0 });
     // 关键：抽牌堆里留着**同种牌的另一份**，而且抽完 5 张之后它还在堆里 ——
     // 牌是从尾部 pop 的，所以把它放在第 0 位。表现层早先拿 G.draw.includes(id) 判去处，
     // id 是牌种不是副本，于是这张进弃牌堆的斩击会被画成飞回抽牌堆 ——
@@ -3036,24 +3292,46 @@ await step('结束回合 → 上一轮没打出的牌飞进弃牌堆（同名牌
     G.draw = ['base:strike', 'base:guard', 'base:guard', 'base:guard', 'base:guard', 'base:guard'];
   })()`);
   if (!await waitHand()) throw new Error('手牌没有落位');
+  // 测试搭手牌会让原有的牌离场，也要等它们收完再观察本次结束回合。
+  const oldDiscardsEnd = Date.now() + 5000;
+  while (await S('cog.fx().discard') && Date.now() < oldDiscardsEnd) await nextFrames();
+  if (await S('cog.fx().discard')) throw new Error('上一次弃牌还没收完');
   // 观察同一条绘制轨迹：不能用恒等于「弃牌堆」的调试标签验证飞行方向。
   const flight = await evalJs(`new Promise((resolve) => {
     const { discard, draw } = cog.battleLayout().hud.controls;
     const distance = (p, pile) => Math.hypot(p.x - pile.x - pile.w / 2, p.y - pile.y - pile.h / 2);
     const deadline = performance.now() + 5000;
     let first = null, last = null;
-    const tick = () => {
-      const [p] = cog.fx().discardCards;
+    const drawn = new Map();
+    let peakDraw = 0, settledWithHots = false, tooEarly = false;
+    const tick = (now) => {
+      const { discardCards, drawCards } = cog.fx();
+      const [p] = discardCards;
       if (p) { first ??= p; last = p; }
-      if ((!p && last) || performance.now() >= deadline) {
-        resolve(last && { start: distance(first, discard), end: distance(last, discard), draw: distance(last, draw) });
+      const hots = cog.hots().filter(h => h.label === 'card');
+      for (const card of drawCards) {
+        if (!drawn.has(card.idx)) drawn.set(card.idx, { origin: distance(card, draw), start: now, back: false, front: false });
+        drawn.get(card.idx)[card.back ? 'back' : 'front'] = true;
+        tooEarly ||= hots.some(h => h.idx === card.idx);
+      }
+      peakDraw = Math.max(peakDraw, drawCards.length);
+      settledWithHots = cog.handReady() && hots.length === cog.state.hand.length;
+      if ((drawn.size && settledWithHots) || performance.now() >= deadline) {
+        resolve(last && { start: distance(first, discard), end: distance(last, discard), draw: distance(last, draw),
+          startScale: first.scale, endScale: last.scale, drawn: [...drawn.values()],
+          peakDraw, hand: cog.state.hand.length, settledWithHots, tooEarly });
       } else requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
     cog.endTurn();
   })`);
-  if (!flight || flight.end >= flight.start * 0.4 || flight.end >= flight.draw) {
+  if (!flight || flight.end >= flight.start * 0.25 || flight.end >= flight.draw || flight.endScale >= flight.startScale * 0.55) {
     throw new Error('结束回合后，牌没有向弃牌堆落下：' + JSON.stringify(flight));
+  }
+  if (flight.drawn.length !== flight.hand || flight.drawn.some(f => f.origin > 175 || !f.front)
+      || !flight.drawn.some(f => f.back) || new Set(flight.drawn.map(f => f.start)).size < 2
+      || flight.peakDraw < 2 || !flight.settledWithHots || flight.tooEarly) {
+    throw new Error('发牌没有从牌堆翻出、错峰飞行并在落位后才可点击：' + JSON.stringify(flight));
   }
 }, async () => {
   if (!await S('cog.state.discard.includes("base:strike") && cog.state.draw.includes("base:strike")')) {
@@ -3315,11 +3593,18 @@ await step('万页齐鸣：选入队列保持当前伤害，结算与卡面一�
 }, () => S('cog.state.enemy.hp === 979'));
 
 await boot(URL_ + '?dev=battle');
-await step('长代码题 → 选项可滚动到并作答，自动播放结算', async () => {
+await step('答题框居中，长代码题可滚动到选项并作答', async () => {
   await waitHand();
   const idx = await ensureKnowledge();
   await clickCard(idx);
   if (!await waitFor('opt')) throw new Error('没有出题');
+  const checkCentered = async () => {
+    const g = await S('cog.quiz().geom');
+    if (g.x + g.w / 2 !== 800 || g.y + g.h / 2 !== 450) {
+      throw new Error('答题框没有居中：' + JSON.stringify(g));
+    }
+  };
+  await checkCentered();
   await evalJs(`(() => {
     const p = cog.state.panel;
     const fence = String.fromCharCode(96).repeat(3);
@@ -3327,6 +3612,7 @@ await step('长代码题 → 选项可滚动到并作答，自动播放结算', 
     p.q = { ...p.q, q: '**输出是什么？**\\n' + code, explain: code };
   })()`);
   await nextFrames();
+  await checkCentered();
   const v = await S('cog.state.panel.view');
   if (await S('cog.hots().some(h => h.label === "opt")')) throw new Error('不可见选项仍可点击');
   const pt = await S(`(() => {
@@ -3382,81 +3668,224 @@ await step('答题记录和任务只在首页出现', async () => {
   if (!await waitFor('答题记录') || !await waitFor('后台任务')) throw new Error('首页工具没有恢复');
 }, async () => true);
 
-await step('首页答题记录：可查看、手动归档，结算不自动归档', async () => {
+await step('结算按钮用原题库，存档失败在地图可见', async () => {
+  await boot(URL_);
+  const bankId = await evalJs(`(async () => {
+    const bank = await import('/src/core/library/index.ts');
+    const journey = await import('/src/core/journey/index.ts');
+    const imported = await bank.importRemoteBank('# A 库 ' + Date.now() + '\\n\\n## A 章\\n\\n### A 题\\nA) 正解\\nB) 错解\\n= A\\n');
+    if (!imported.ok || !(await bank.useBank(imported.id)).ok || !journey.startStudy()) throw new Error('无法建立 A 库学习档');
+    journey.backToTitle();
+    await bank.useBank('words');
+    if (!journey.resumeRun()) throw new Error('无法恢复 A 库学习档');
+    bank.recordAnswer({ stageTopic: 'A 章', qid: cog.state.runQuestions[0].qid, right: false, choice: 2 });
+    journey.endRun(false);
+    const original = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function() {
+      window.__studyExport = JSON.parse(decodeURIComponent(this.href.split(',')[1]));
+      HTMLAnchorElement.prototype.click = original;
+    };
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(key, value) {
+      if (key === journey.SAVE_KEY) throw new DOMException('Storage full', 'QuotaExceededError');
+      return setItem.call(this, key, value);
+    };
+    window.__restoreRunStorage = () => { Storage.prototype.setItem = setItem; };
+    return imported.id;
+  })()`);
+  try {
+    if (!await waitFor('导出错题')) throw new Error('结算按钮未就绪');
+    await clickLabel('导出错题');
+    if (!await S('window.__studyExport?.topics["A 章"]?.bad === 1')) throw new Error('结算导出了首页题库');
+    if (!await waitFor('继续学习')) throw new Error('原题库可用但不能继续学习');
+    await clickLabel('继续学习');
+    if (!await S(`cog.state.screen === "map" && cog.state.runBankId === ${JSON.stringify(bankId)}`)) {
+      throw new Error('继续学习开了首页题库');
+    }
+    const warning = '本次进度未保存 · 已有存档不受影响';
+    if (!(await readAnswerPaint(0, 1600)).some(row => row.value === warning)) throw new Error('丢档没有提示');
+    await evalJs(`(async () => {
+      window.__restoreRunStorage();
+      const journey = await import('/src/core/journey/index.ts');
+      if (!journey.saveRun()) throw new Error('存储恢复后仍无法保存');
+      journey.clearRun();
+    })()`);
+    if ((await readAnswerPaint(0, 1600)).some(row => row.value === warning)) throw new Error('成功保存后仍有失败提示');
+  } finally {
+    await evalJs(`(async () => {
+      window.__restoreRunStorage?.();
+      await (await import('/src/core/library/bank.ts')).removeServiceBank(${JSON.stringify(bankId)});
+    })()`);
+    await boot(URL_);
+  }
+}, async () => true);
+
+await step('首页答题记录：无需手动归档，旧归档仍可查看', async () => {
+  if (!await waitFor('答题记录', 30000)) throw new Error('首页答题记录入口未就绪');
   const created = await evalJs(`(async () => {
     const m = await import('/src/core/library/index.ts');
     const j = await import('/src/core/journey/index.ts');
     const topic = Object.keys(cog.bank.byTopic)[0];
-    const q = cog.bank.byTopic[topic][0];
+    const [q, q2, q3] = cog.bank.byTopic[topic];
     const qid = q.qid;
     const correct = q.answer + 1;
     const wrong = correct === 1 ? 2 : 1;
     // 通过真实开局路径生成 runId，避免测试绕过游戏状态初始化。
     j.startRun(null, [], [topic], [], 'words');
+    const legacyRunId = cog.state.runId;
+    // 直接用旧事件协议灌入历史数据，不为测试保留游戏里的废弃写入口。
+    if (!await m.sendAnswers({ v: 2, bankId: 'words', events: [
+      { id: legacyRunId + '-answer', type: 'answer', runId: legacyRunId, topic, qid, right: true, choice: correct, archived: true },
+      { id: legacyRunId + '-archive', type: 'archive', runId: legacyRunId, archived: true },
+    ] })) throw new Error('旧归档写入失败');
+    j.startRun(null, [], [topic], [], 'words');
     const otherRunId = cog.state.runId;
-    m.recordAnswer({ stageTopic: topic, qid, right: true, choice: correct });
-    const other = m.answerHistory().at(-1).id;
+    const events = Array.from({ length: 101 }, (_, i) => ({
+      id: otherRunId + '-' + i, type: 'answer', runId: otherRunId, topic,
+      qid, right: i > 0, choice: i > 0 ? correct : wrong,
+    }));
     j.startRun(null, [], [topic], [], 'words');
     const runId = cog.state.runId;
-    m.recordAnswer({ stageTopic: topic, qid, right: true, choice: correct });
-    const first = m.answerHistory().at(-1).id;
+    m.recordAnswer({ stageTopic: topic, qid: q2.qid, right: true, choice: q2.answer + 1 });
     m.recordAnswer({ stageTopic: topic, qid, right: false, choice: wrong });
-    const second = m.answerHistory().at(-1).id;
+    m.recordAnswer({ stageTopic: topic, qid: q3.qid, right: true, choice: q3.answer + 1 });
     j.backToTitle();
-    return { runId, otherRunId, clientIds: { other, first, second } };
+    if (!await m.sendAnswers({ v: 2, bankId: 'words', events })) throw new Error('长局作答写入失败');
+    return { runId, otherRunId, legacyRunId };
   })()`);
-  // 同步确认后浏览器会删掉临时事件，归档应检查服务端的记录。
+  // 同步确认后浏览器会删掉临时事件，同时验证新记录和旧归档都能从服务取回。
   let remote = null;
   const syncStarted = Date.now();
   while (!remote && Date.now() - syncStarted < 10000) {
     const found = await evalJs(`(async () => {
       const m = await import('/src/core/library/index.ts');
-      const rows = await m.remoteAnswerRuns(false);
-      return rows?.filter((r) => r.runId === ${JSON.stringify(created.runId)}) ?? [];
+      const [rows, archive] = await Promise.all([m.remoteAnswerRuns(false), m.remoteAnswerRuns(true)]);
+      const pending = m.pendingAnswerEvents().some(r => ${JSON.stringify(Object.values(created))}.includes(r.runId));
+      return !pending && rows?.some(r => r.runId === ${JSON.stringify(created.runId)} && r.total === 3)
+        && rows.some(r => r.runId === ${JSON.stringify(created.otherRunId)} && r.total === 101)
+        && archive?.some(r => r.runId === ${JSON.stringify(created.legacyRunId)});
     })()`);
-    remote = found.length === 1 ? found : null;
+    remote = found;
     if (!remote) await sleep(100);
   }
-  if (!remote) throw new Error('同局答题事件没有形成服务端局摘要');
+  if (!remote) throw new Error('新记录或旧归档未同步到服务端');
 
-  const target = await evalJs(`(async () => { const m = await import('/src/core/library/index.ts'); return m.remoteAnswerRun('words', ${JSON.stringify(created.runId)}); })()`);
-  if (target.length !== 2) throw new Error('目标局答题明细没有找到');
+  const waitPaint = waitAnswerPaint;
   const row = `答题局:words:${created.runId}`;
   const otherRow = `答题局:words:${created.otherRunId}`;
+  const legacyRow = `答题局:words:${created.legacyRunId}`;
   await clickLabel('答题记录');
-  if (!await waitFor(row)) throw new Error('左侧记录列表没有显示刚玩的那局');
-  const otherY = () => evalJs(`cog.hots().find(h => h.label === ${JSON.stringify(otherRow)})?.y`);
-  const folded = await otherY();
-  await clickLabel(row);
-  if (await otherY() !== folded + 104) throw new Error('同局两道题没有一起展开');
-  await clickLabel(row);
-  if (await otherY() !== folded) throw new Error('同局两道题没有一起收起');
-  const buttonIndex = await evalJs(`(() => {
-    const hits = cog.hots();
-    const group = hits.find(h => h.label === ${JSON.stringify(row)});
-    return hits.filter(h => h.label === '归档本局').findIndex(h => Math.abs(h.y - group.y - 12) < 1);
-  })()`);
-  if (buttonIndex < 0) throw new Error('归档按钮没有独立热区');
-  await clickLabel('归档本局', buttonIndex);
-  let archived = null;
-  const archiveStarted = Date.now();
-  while ((!archived || !archived.archived) && Date.now() - archiveStarted < 5000) {
-    archived = await evalJs(`(async () => {
-      const m = await import('/src/core/library/index.ts');
-      const archived = (await m.remoteAnswerRuns(true))?.some((r) => r.runId === ${JSON.stringify(created.runId)});
-      const pending = (await m.remoteAnswerRuns(false))?.some((r) => r.runId === ${JSON.stringify(created.otherRunId)});
-      return { archived, otherStillPending: pending };
-    })()`);
-    if (!archived.archived) await sleep(100);
+  if (!await waitFor(row) || !await waitFor(otherRow)) throw new Error('左侧记录列表没有显示新记录');
+  if (await evalJs(`cog.hots().some(h => h.label === '归档本局' || h.label === ${JSON.stringify(legacyRow)})`)) {
+    throw new Error('新记录列表仍有手动归档按钮或混入了旧归档');
   }
-  if (!archived.archived || !archived.otherStillPending) throw new Error('归档本局后记录状态不正确：' + JSON.stringify(archived));
+  const box = await evalJs(`cog.hots().find(h => h.label === ${JSON.stringify(row)})`);
+  const rightClick = await clickLogical(box.x + box.w - 12, box.y + box.h / 2);
+  if (rightClick?.label !== row || !await waitFor('作答详情窗口')) throw new Error('点击对局后没有打开详情窗口');
+  const standardFrame = await evalJs(`(async () => {
+    const { MENU_X, MENU_Y, MENU_W, MENU_H } = await import('/src/scenes/overlay/common.ts');
+    const modal = cog.hots().find(h => h.label === '作答详情窗口');
+    return modal?.x === MENU_X && modal.y === MENU_Y && modal.w === MENU_W && modal.h === MENU_H;
+  })()`);
+  if (!standardFrame || !await waitGone(otherRow) || !await waitGone('题库') || !await waitGone('后台任务')) {
+    throw new Error('作答详情没有复用菜单窗口框架，或者底层仍可交互');
+  }
+  const painted = await waitPaint('1 / 3');
+  verifyAnswerOption(painted, '正确答案', '放弃');
+  verifyAnswerOption(painted, '你的选择', '相信');
+  if (!painted.some(row => row.value.includes('abandon 的常见中文释义'))) throw new Error('没有渲染题库解析');
+  if (!await waitGone('上一题')) throw new Error('第一题不应还能往前翻');
+  await clickLabel('下一题');
+  const second = await waitPaint('2 / 3');
+  verifyAnswerOption(second, '正确答案 · 你的选择', '接受');
+  if (second.some(row => row.value.includes('abandon 的常见中文释义'))) throw new Error('翻页后不应同时显示上一题');
+  await clickLabel('下一题');
+  verifyAnswerOption(await waitPaint('3 / 3'), '正确答案 · 你的选择', '实现');
+  if (!await waitGone('下一题')) throw new Error('最后一题不应还能往后翻');
+  await clickLabel('上一题');
+  verifyAnswerOption(await waitPaint('2 / 3'), '正确答案 · 你的选择', '接受');
+  await pressKey('Escape', 'Escape', 27);
+  if (!await waitFor(row) || !await waitGone('作答详情窗口')) throw new Error('Esc 没有返回对局列表');
+  await clickLabel(otherRow);
+  verifyAnswerOption(await waitPaint('1 / 101'), '你的选择', '相信');
+  await clickLabel('×');
+  if (!await waitFor(otherRow)) throw new Error('关闭详情后没有返回对局列表');
   await clickLabel('已归档');
-  if (!await waitFor(row)) throw new Error('归档记录没有出现在已归档列表');
+  if (!await waitFor(legacyRow)) throw new Error('旧归档记录没有出现在已归档列表');
+  if (await evalJs(`cog.hots().some(h => h.label === ${JSON.stringify(row)})`)) throw new Error('新记录被意外归档');
+  await clickLabel(legacyRow);
+  verifyAnswerOption(await waitPaint('1 / 1'), '正确答案 · 你的选择', '放弃');
+  await pressKey('Escape', 'Escape', 27);
+  if (!await waitFor(legacyRow)) throw new Error('归档详情关闭后没有返回已归档列表');
   await pressKey('Escape', 'Escape', 27);
   if (!await waitFor('已归档')) throw new Error('Esc 跳过了未归档列表');
   await clickLabel('已归档');
   await clickLabel('返回');
   if (!await waitFor('已归档')) throw new Error('返回按钮跳过了未归档列表');
+
+  // 相同题号，不同来源题库；用模拟的题库响应验证不会从当前英语库误读答案。
+  const source = await evalJs(`(async () => {
+    const m = await import('/src/core/library/index.ts');
+    const j = await import('/src/core/journey/index.ts');
+    const topic = Object.keys(cog.bank.byTopic)[0];
+    const qid = cog.bank.byTopic[topic][0].qid;
+    const bank = 'review-probe-' + ${JSON.stringify(created.runId)};
+    const originalFetch = window.fetch;
+    window.__reviewSourceAvailable = true;
+    window.__restoreReviewFetch = () => { window.fetch = originalFetch; };
+    window.fetch = (url, ...args) => {
+      if (new URL(url, location.href).pathname !== '/api/banks/' + bank) return originalFetch(url, ...args);
+      const md = ['# 作答详情测试', '## ' + topic, '### 原题库题干', '^ ' + qid,
+        'A) 原题库正确项', 'B) 原题库所选项', '= A', '+ 原题库解析'].join(String.fromCharCode(10));
+      return Promise.resolve(window.__reviewSourceAvailable ? new Response(md) : new Response('', { status: 404 }));
+    };
+    j.startRun(null, [], [topic], [], bank);
+    const runId = cog.state.runId;
+    m.recordAnswer({ stageTopic: topic, qid, right: false, choice: 2 });
+    j.backToTitle();
+    return { bank, runId };
+  })()`);
+  try {
+    const sourceRow = `答题局:${source.bank}:${source.runId}`;
+    await pressKey('Escape', 'Escape', 27);
+    if (!await waitGone('答题记录遮罩')) throw new Error('未关闭答题记录抽屉');
+    const syncUntil = Date.now() + 10000;
+    let ready = false;
+    while (!ready && Date.now() < syncUntil) {
+      ready = await evalJs(`(async () => {
+        const m = await import('/src/core/library/index.ts');
+        const runId = ${JSON.stringify(source.runId)};
+        return (await m.remoteAnswerRuns(false))?.some(r => r.runId === runId)
+          && !m.pendingAnswerEvents().some(r => r.runId === runId);
+      })()`);
+      if (!ready) await sleep(100);
+    }
+    if (!ready) throw new Error('原题库作答未同步');
+    await clickLabel('答题记录');
+    const openSourceDetail = async () => {
+      if (!await waitFor(sourceRow)) throw new Error('原题库作答没有出现在列表');
+      await clickLabel(sourceRow);
+      if (!await waitFor('作答详情窗口')) throw new Error('没有打开原题库作答明细');
+    };
+    await openSourceDetail();
+    const original = await waitPaint('原题库解析');
+    verifyAnswerOption(original, '正确答案', '原题库正确项');
+    verifyAnswerOption(original, '你的选择', '原题库所选项');
+    if (!original.some(row => row.value === '原题库题干')) throw new Error('没有按原题库查看题目');
+    await pressKey('Escape', 'Escape', 27);
+    await pressKey('Escape', 'Escape', 27);
+    if (!await waitGone('答题记录遮罩')) throw new Error('未关闭答题记录抽屉');
+    await evalJs('window.__reviewSourceAvailable = false');
+    await clickLabel('答题记录');
+    await openSourceDetail();
+    if (!await waitFor('重试')) throw new Error('原题库缺失时没有提供重试');
+    await waitPaint('原题库不可用，无法查看题目和正确答案。');
+    await evalJs('window.__reviewSourceAvailable = true');
+    await clickLabel('重试');
+    await waitPaint('原题库解析');
+  } finally {
+    await evalJs('window.__restoreReviewFetch()');
+  }
 
   const autoArchived = await evalJs(`(async () => {
     const m = await import('/src/core/library/index.ts');

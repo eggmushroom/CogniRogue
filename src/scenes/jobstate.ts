@@ -1,4 +1,4 @@
-import { jobState, refreshRemoteBanks, serviceJobs, type JobState } from '../core/library';
+import { jobState, refreshBank, serviceJobs, type JobState } from '../core/library';
 
 interface Watcher {
   onProgress: (job: JobState) => void;
@@ -10,8 +10,50 @@ let jobs: JobState[] = [];
 let nextPoll = 0;
 let polling = false;
 let revision = 0;
-let loaded = false;
 const watchers = new Map<string, Watcher>();
+const bankRefreshes = new Map<string, { version: number; running: boolean; due: number; failures: number }>();
+let bankRefreshNow = 0;
+
+export function bankReadStatus(bankId: string): 'reading' | 'retrying' | undefined {
+  const refresh = bankRefreshes.get(bankId);
+  return refresh ? (refresh.failures ? 'retrying' : 'reading') : undefined;
+}
+
+/** 同一题库的任务合并刷新；另一批题在请求期间完成时，再读一次。 */
+export function queueBankRefresh(bankId: string) {
+  const refresh = bankRefreshes.get(bankId);
+  if (refresh) {
+    refresh.version++;
+    refresh.due = 0;
+  } else {
+    bankRefreshes.set(bankId, { version: 0, running: false, due: 0, failures: 0 });
+  }
+}
+
+function refreshFinishedBanks(rows: JobState[]) {
+  const done = new Set(jobs.filter(job => job.state === 'done').map(job => job.id));
+  const banks = new Set(rows.flatMap(job =>
+    job.bankId && job.taskType !== 'plan' && job.state === 'done' && !done.has(job.id) ? [job.bankId] : []));
+  for (const id of banks) queueBankRefresh(id);
+}
+
+function tickBankRefreshes(now: number) {
+  bankRefreshNow = Math.max(now, bankRefreshNow);
+  for (const [id, refresh] of bankRefreshes) {
+    if (refresh.running || bankRefreshNow < refresh.due) continue;
+    const version = refresh.version;
+    refresh.running = true;
+    void refreshBank(id).then(result => {
+      refresh.running = false;
+      if (refresh.version !== version) return;
+      if (result !== 'retry') bankRefreshes.delete(id);
+      else {
+        refresh.due = bankRefreshNow + Math.min(15000, 1000 * 2 ** refresh.failures);
+        refresh.failures = Math.min(4, refresh.failures + 1);
+      }
+    });
+  }
+}
 
 export const jobsSnapshot = (): JobState[] => jobs;
 
@@ -85,11 +127,11 @@ export function jobFailureReason({ failure, tail }: JobState): string {
 }
 
 export function registerJobs(accepted: JobState[]) {
+  refreshFinishedBanks(accepted);
   const ids = new Set(accepted.map((job) => job.id));
   jobs = [...accepted.slice().reverse(), ...jobs.filter((job) => !ids.has(job.id))];
   revision++;
   nextPoll = 0;
-  if (accepted.some((job) => job.state === 'done')) void refreshRemoteBanks();
 }
 
 export function watchJob(id: string, onProgress: (job: JobState) => void): Promise<JobState | null> {
@@ -105,6 +147,7 @@ export function watchJob(id: string, onProgress: (job: JobState) => void): Promi
 
 /** 同一轮轮询同时供任务侧栏与等待结果的流程使用。 */
 export function tickJobs(now: number) {
+  tickBankRefreshes(now);
   if (polling || now < nextPoll) return;
   const active = jobs.some((job) => job.state === 'running' || job.state === 'queued');
   nextPoll = now + (watchers.size || active ? 1000 : 2200);
@@ -114,12 +157,9 @@ export function tickJobs(now: number) {
   const ids = [...watchers.keys()];
   return serviceJobs().then(async (rows) => {
     if (!rows || polledRevision !== revision) return;
-    const done = new Set(jobs.filter((job) => job.state === 'done').map((job) => job.id));
-    if (loaded && rows.some((job) => job.bankId && job.state === 'done' && !done.has(job.id))) {
-      void refreshRemoteBanks();
-    }
+    refreshFinishedBanks(rows);
     jobs = rows.slice().reverse();
-    loaded = true;
+    tickBankRefreshes(now);
 
     for (const id of ids) {
       const watcher = watchers.get(id);

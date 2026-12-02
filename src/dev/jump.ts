@@ -176,10 +176,8 @@ export function devJump() {
     G.answerDraws = 14;
     G.runOk = 12;
     G.runBad = 6;
-    G.qAnswered = Object.fromEntries(G.runQueue.slice(0, 18).map(qid => [qid, true]));
-    G.qSolved = Object.fromEntries(G.runQueue.slice(0, 12).map(qid => [qid, true]));
-    G.stageOk = 12;
-    G.stageBad = 6;
+    G.qAnswered = Object.fromEntries(G.runQuestions.slice(0, 18).map(({ qid }) => [qid, true]));
+    G.qSolved = Object.fromEntries(G.runQuestions.slice(0, 12).map(({ qid }) => [qid, true]));
     G.floors = 5;
     G.stage = 3;
     const fresh = PACK.cards.find((c) => !G.deck.includes(c.id));

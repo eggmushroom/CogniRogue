@@ -1,7 +1,8 @@
 import { g, roundRect, VH, VW } from '../../gfx/canvas';
 import { C, FONT_TITLE, withAlpha } from '../../gfx/theme';
-import { panel, text } from '../../gfx/ui';
-import { consumeWheel, hover, onDrag } from '../../input';
+import { bar, panel, text } from '../../gfx/ui';
+import { drawArtIcon } from '../../gfx/art/icons';
+import { consumeWheel, hover, onClick, onDrag } from '../../input';
 import { clamp } from '../../core/infra';
 import { drawExitControl, type ExitAction } from '../exit-control';
 import { panelExit } from '../navigation';
@@ -27,9 +28,42 @@ export function box(
   drawExitControl(x, y, w, exit, radius);
 }
 
-export function heading(s: string, x: number, y: number, sub?: string) {
-  text(s, x, y, { size: 30, weight: 600, family: FONT_TITLE, color: C.ink });
-  if (sub) text(sub, x, y + 32, { size: 14, color: C.dim });
+export function heading(s: string, x: number, y: number, sub?: string, maxW?: number) {
+  text(s, x, y, { size: 30, weight: 600, family: FONT_TITLE, color: C.ink, maxW });
+  if (sub) text(sub, x, y + 32, { size: 14, color: C.dim, maxW });
+}
+
+interface MenuRow {
+  name: string;
+  detail?: string;
+  status?: string;
+  label: string;
+  run?: () => void;
+  progress?: number;
+  current?: boolean;
+  visited?: boolean;
+  textWidth?: number;
+}
+
+export function menuRow(view: { x: number; y0: number; w: number; h: number }, y: number, h: number, row: MenuRow) {
+  const { x, w } = view;
+  const top = Math.max(y, view.y0);
+  const bottom = Math.min(y + h, view.y0 + view.h);
+  if (bottom <= top) return;
+  const hv = !!row.run && hover(x, top, w, bottom - top);
+  roundRect(x, y, w, h, MENU_ROW_RADIUS);
+  g.fillStyle = hv ? C.panelHi : withAlpha(C.ink, row.visited ? 0.085 : 0.025);
+  g.fill();
+  const right = x + w;
+  const cy = y + h / 2;
+  const maxW = row.textWidth ?? w - 256;
+  text(row.name, x + 16, cy - (row.detail ? 10 : 0), { size: 16, weight: 500, maxW });
+  if (row.detail) text(row.detail, x + 16, cy + 12, { size: 13, color: C.dim, maxW });
+  if (row.progress !== undefined) bar(right - 156, cy - 3, 64, 6, row.progress, C.gold);
+  if (row.current) drawArtIcon('check', right - 56, cy, 20, C.gold);
+  if (row.status) text(row.status, right - 44, cy, { size: 13, color: C.dim, align: 'right', maxW: 192 });
+  drawArtIcon('forward', right - 20, cy, 20, hv ? C.gold : row.run ? C.dim : C.faint);
+  if (row.run) onClick(x, top, w, bottom - top, row.run, row.label);
 }
 
 const scrolls = new Map<string, number>();
@@ -45,7 +79,8 @@ export function scrollArea(
   g.save();
   roundRect(x, y, w, h, 10);
   g.clip();
-  return { x, y: y - cur, restore: () => g.restore(), y0: y, h, max, cur, key };
+  const scrollBy = (dy: number) => scrolls.set(key, clamp(cur + dy, 0, max));
+  return { x, y: y - cur, restore: () => g.restore(), y0: y, w, h, max, cur, key, scrollBy };
 }
 
 export function overflowAffordance(a: ReturnType<typeof scrollArea>, x: number, w: number, interactive = true) {
@@ -72,7 +107,6 @@ export function overflowAffordance(a: ReturnType<typeof scrollArea>, x: number, 
   roundRect(tx, ty, 4, thumbH, 2);
   g.fillStyle = lit ? C.gold : withAlpha(C.lineHi, 0.9);
   g.fill();
-  if (interactive) onDrag(tx - 4, ty, 12, thumbH, (dy) => {
-    scrolls.set(a.key, clamp(a.cur + dy * a.max / travel, 0, a.max));
-  }, `scroll:${a.key}`);
+  if (interactive) onDrag(tx - 4, ty, 12, thumbH,
+    (dy) => a.scrollBy(dy * a.max / travel), `scroll:${a.key}`);
 }

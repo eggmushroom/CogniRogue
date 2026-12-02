@@ -41,14 +41,6 @@ export interface QuestionBank {
   issues: string[];
 }
 
-/** 一章的答题摘要：结算页按它算每章正确率。 */
-export interface StageDigest {
-  ok: number;
-  bad: number;
-  /** 当前章节的正确率（0..1），只用于结算页。 */
-  mastery: number;
-}
-
 /**
  * 卡牌身份，管规则不管数值：能不能答题、能不能被获取。
  * 与 `CardType`（类别）是两条独立的轴。
@@ -228,8 +220,6 @@ export interface StageDef {
   color: string;
   /** 立绘色相偏移；同一幕的怪共用一个色相 */
   hue: number;
-  /** 幕内每层（除去首行与末两行）的节点权重；整数份数，四类加起来是 100 份 */
-  mix: { fight: number; event: number; rest: number; elite: number };
 }
 
 /** 敌人的版画造型。旧怪可共用一套造型；各造型的动作在表现层定义。 */
@@ -356,13 +346,16 @@ export interface Feedback {
 
 export interface ReportRow { t: string; ok: number; bad: number; mast: number }
 
-export interface RunGrowth {
-  before: number;
-  total: number;
+export interface GrowthParts {
   attempts: number;
   accuracy: number;
   exploration: number;
   victory: number;
+}
+
+export interface RunGrowth extends GrowthParts {
+  before: number;
+  total: number;
 }
 
 export interface ChapterRef {
@@ -387,6 +380,7 @@ export interface EndlessTest {
 
 export interface ReportData {
   win: boolean;
+  bankId: string;
   test?: EndlessTest & { reason: 'quit' | 'dead'; answered: number; total: number };
   practice?: true;
   study?: { remaining: number; total: number };
@@ -396,9 +390,6 @@ export interface ReportData {
   stage: number;
   /** 这一局最后一章的题目主题 */
   stageTopic: string;
-  /** 最后一章本局的答题数 */
-  stageOk: number;
-  stageBad: number;
   /** 这一局的开局模式名 */
   mode: string;
   runOk: number;
@@ -472,6 +463,14 @@ interface ShopPanel {
 
 type QuestionPanel = { k: 'question'; idx: number; qid: string; topic: string; q: Question; view: QView };
 
+export interface RunAnswer {
+  type: 'answer';
+  qid: string;
+  right: boolean;
+  /** 洗牌前的 1-based 选项下标。 */
+  choice: number;
+}
+
 export type Panel =
   | { k: 'none' }
   | { k: 'boon'; msg?: string }
@@ -482,8 +481,10 @@ export type Panel =
   | { k: 'topic'; mode: 'review' | 'test'; picks: string[]; msg?: string }
   | { k: 'test-deck'; picks: string[]; deck: CardId[]; msg?: string }
   | { k: 'test-end'; from: QuestionPanel | { k: 'none' } }
+  | { k: 'run-home'; from: QuestionPanel | { k: 'none' } }
   /** `q` 是点开那一刻抽到的题目快照，答题期间不随题库变。 */
   | QuestionPanel
+  | { k: 'answer-review'; entries: RunAnswer[]; index: number }
   | { k: 'reward'; cards: CardDef[]; ledger?: boolean; gold?: number }
   | ShopPanel
   | { k: 'relics'; from?: ReportData }
@@ -608,6 +609,10 @@ export interface GameState {
   /** 排牌阶段的手牌下标，按点击顺序。 */
   selected: number[];
   combo: Combo | null;
+  /** 学习模式：本回合已问过的题不能再分给另一张牌。 */
+  studyAskedThisTurn: Set<string>;
+  /** 仍有未掌握题，但本回合都已经问过；下回合再练。 */
+  studyTurnBlocked: boolean;
   /** 本回合已出过的牌，下回合才参与洗牌，避免抽牌无限重抽自己。 */
   spentCards: CardId[];
   turn: number;
@@ -631,11 +636,10 @@ export interface GameState {
   /** 本局每题被抽到几次；到 3 次不再进新题池。跨场保留，`startRun` 清。 */
   qPicked: Record<string, number>;
   /**
-   * 开局固定的抽题范围：学习为一个章节，复习/测试为玩家所选主题。
+   * 开局固定的抽题范围：学习用整份题库，复习/测试为玩家所选主题。
    */
   topics: string[];
-  /** 本局临时题库：题号队列，按主题连续排列。开局建一次，整局只消费不重建。 */
-  runQueue: string[];
+  /** 本局题号队列：开局按主题排列；学习可将新题追加到末尾，不替换旧题。 */
   runQuestions: Question[];
   /** 来源题库固定到本局，避免切换题库后续档时把作答归到别处。 */
   runBankId: string;
@@ -645,6 +649,8 @@ export interface GameState {
   runCursor: number;
   /** 本局实际提交过答案的题号（对错都算；不把抽取或重答当成覆盖新题）。 */
   qAnswered: Record<string, true>;
+  /** 按提交顺序保留每次作答（含重答）。与学习记忆及上传队列独立。 */
+  runAnswers: RunAnswer[];
   /**
    * 本局已经答对过的题：优先让位给没答对的题，题池用尽时才复用。
    */
@@ -678,8 +684,6 @@ export interface GameState {
   /** 本场因卡牌代价实际失去的生命，不包括敌人伤害。 */
   selfPaidThisBattle: number;
   /** 本场首次作答 / 首次答对的题号，按题号收经验凭据以支持结算恢复。 */
-  battleAttemptedQids: string[];
-  battleSolvedQids: string[];
   /** 最近一场战斗结算实际发放的经验，仅用于结算界面展示。 */
   lastBattleXp: number;
   /** 本回合后续每段伤害的固定加数。 */
@@ -695,8 +699,6 @@ export interface GameState {
   runOk: number;
   runBad: number;
   /** 本章本局答对 / 答错；过幕清零、随断点存。结算页的“本章答题”只读它。 */
-  stageOk: number;
-  stageBad: number;
   floors: number;
   pending: null | 'clear' | 'win' | 'dead';
   /** 事件里"选完牌才付的血"，>0 表示有一笔待付。放 G 上是因为取消要跨层读写。 */

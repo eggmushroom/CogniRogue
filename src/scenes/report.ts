@@ -6,6 +6,7 @@ import { stageOf } from '../core/model';
 import { GROWTH_TIERS, defOf, growthLevel } from '../core/cards';
 import { G } from '../core/infra/state';
 import { backToTitle, restart, startStudy } from '../core/journey';
+import { bankSnapshot } from '../core/library';
 import type { ReportData } from '../core/model';
 import { downloadStudySnapshot } from './studyio';
 import { drawGrowthMeter } from './growth';
@@ -38,7 +39,6 @@ export function drawReport(d: ReportData) {
     [`${total ? Math.round((d.runOk / total) * 100) : 0}%`, '正确率'],
     [d.study || d.practice ? `第 ${d.floor} 层` : `第 ${d.stage} 幕`,
       d.study || d.practice ? '到达楼层' : `主题 · ${d.stageTopic}`],
-    [`${d.stageOk}/${d.stageOk + d.stageBad}`, d.practice ? '本段答题' : '本幕答题'],
     [`${d.deckSize}`, '牌组张数'],
     [`${Math.round(d.mastery * 100)}%`, d.study ? '全库掌握度' : '主题掌握度'],
   ];
@@ -85,9 +85,11 @@ export function drawReport(d: ReportData) {
   const vTop = vy + (100 - vLines.length * 24) / 2 + 17;
   vLines.forEach((ln, i) => text(ln, x + 72, vTop + i * 24, { size: 15, color: C.ink2 }));
 
-  action(x + w - 584, y + h - 74, 170, 52, '导出错题', () => downloadStudySnapshot());
+  action(x + w - 584, y + h - 74, 170, 52, '导出错题', () => downloadStudySnapshot(d.bankId));
   if (d.study && d.study.remaining > 0) {
-    action(x + w - 400, y + h - 74, 170, 52, '继续学习', () => { if (!startStudy()) restart(); }, 'primary');
+    const unavailable = !bankSnapshot(d.bankId);
+    action(x + w - 400, y + h - 74, 170, 52, '继续学习', () => { startStudy(d.bankId); }, 'primary',
+      unavailable ? { disabled: true, sub: '原题库暂不可用' } : {});
   } else action(x + w - 400, y + h - 74, 170, 52, '再来一局', () => restart(), 'primary');
   action(x + w - 216, y + h - 74, 170, 52, '回到首页', () => backToTitle());
 }
@@ -112,7 +114,7 @@ function drawTestReport(d: ReportData, test: NonNullable<ReportData['test']>) {
   });
   text('重复题可以继续驱动战斗，但不计入测试成绩。', x + 48, y + 262, { size: 14, color: C.dim });
   drawRunGrowth(d, x + 48, y + 298, w - 96);
-  action(x + w - 584, y + h - 86, 170, 52, '导出错题', () => downloadStudySnapshot());
+  action(x + w - 584, y + h - 86, 170, 52, '导出错题', () => downloadStudySnapshot(d.bankId));
   action(x + w - 400, y + h - 86, 170, 52, '再来一局', restart, 'primary');
   action(x + w - 216, y + h - 86, 170, 52, '回到首页', backToTitle);
 }

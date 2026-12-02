@@ -1,10 +1,11 @@
 import { G, newRunState } from '../infra/state';
-import { readStore, writeStore } from '../infra/storage';
+import { readStore, removeStore, writeStore } from '../infra/storage';
 import { MODE_BY_ID, NODE_META, POWER_BY_ID, STAGES, STAGE_ROWS } from '../model/data';
 import { MAP_COLS, floorOf } from '../map';
 import { isKnownCardId } from '../cards/registry';
 import { runLabel, studyTopicLabel } from '../library/stage';
-import type { GameState, MapNode, ModeId, PowerId } from '../model/types';
+import type { GameState, MapNode, ModeId, PowerId, RunAnswer } from '../model/types';
+import { primeLegacyGrowth } from './growth';
 
 /**
  * 一局的断点：只在节点之间存，只存白名单字段，版本号不对就当没有。
@@ -20,15 +21,19 @@ export const SAVE_KEY = `cognirogue.run.v${SNAP_V}`;
 type SavedFields = Pick<GameState,
   | 'stage' | 'mode' | 'hp' | 'maxHp' | 'deck' | 'powers' | 'map' | 'pos' | 'seen'
   | 'topicWrong' | 'floors' | 'runOk' | 'runBad' | 'answerDraws' | 'upGrade' | 'eventsSeen'
-  | 'qPicked' | 'stageOk' | 'stageBad' | 'topics' | 'runQueue' | 'runQuestions' | 'runBankId' | 'runId' | 'runCursor' | 'qSolved'
+  | 'qPicked' | 'topics' | 'runQuestions' | 'runBankId' | 'runId' | 'runCursor' | 'qSolved'
 >;
 
 interface Snapshot extends SavedFields {
   v: typeof SNAP_V;
   /** 本版本早期的断点没有钱包，续档时使用初始余额。 */
   gold?: GameState['gold'];
+  /** Older checkpoints already settled XP at the previous rate. */
+  growthTracked?: true;
   /** 可选：旧断点只在节点间落盘，可用该断点的发题记录补回。 */
   qAnswered?: GameState['qAnswered'];
+  /** 旧断点没有逐次作答明细，仍允许继续。 */
+  runAnswers?: RunAnswer[];
   /** 旧的五幕断点没有此字段，继续按原有路线运行。 */
   practice?: NonNullable<GameState['practice']>;
   /** 「每幕一次」「整局一次」的宝物记账；不存则读档后可再用。每场一次的不存 */
@@ -38,6 +43,9 @@ interface Snapshot extends SavedFields {
 
 /** 首页摘要缓存。null 表示算过但没有存档，undefined 表示还没算过 */
 let infoCache: SaveInfo | null | undefined;
+let saveFailedRun: string | undefined;
+
+export const runSaveFailed = (): boolean => saveFailedRun === G.runId;
 
 export type SaveInfo = { stage: number; stageName: string; floor: number; hp: number; maxHp: number };
 
@@ -55,7 +63,7 @@ function usedTable(ids: string[]): Partial<Record<PowerId, boolean>> {
 
 /** 每走完一个节点存一次 */
 export function saveRun() {
-  if (G.screen !== 'map' || !G.map.length || G.panel.k !== 'none' || G.pending) return;
+  if (G.screen !== 'map' || !G.map.length || G.panel.k !== 'none' || G.pending) return false;
   const snap: Snapshot = {
     v: SNAP_V,
     stage: G.stage,
@@ -63,6 +71,7 @@ export function saveRun() {
     hp: G.hp,
     maxHp: G.maxHp,
     gold: G.gold,
+    growthTracked: true,
     deck: G.deck,
     powers: G.powers,
     map: G.map,
@@ -73,31 +82,34 @@ export function saveRun() {
     floors: G.floors,
     runOk: G.runOk,
     runBad: G.runBad,
-    stageOk: G.stageOk,
-    stageBad: G.stageBad,
     answerDraws: G.answerDraws,
     qPicked: G.qPicked,
-    // 本局题目和消费队列一起快照，题库更新或服务离线都不改变已经开始的一局。
+    // 题目快照自身就是有序队列，包括已追加的新题。续档不重建题池。
     topics: G.topics,
-    runQueue: G.runQueue,
     runQuestions: G.runQuestions,
     runBankId: G.runBankId,
     runId: G.runId,
     runCursor: G.runCursor,
     qAnswered: G.qAnswered,
+    runAnswers: G.runAnswers,
     qSolved: G.qSolved,
     ...(G.practice ? { practice: G.practice } : {}),
     onceStage: usedIds(G.onceStage),
     onceRun: usedIds(G.onceRun),
     upGrade: G.upGrade,
   };
-  writeStore(SAVE_KEY, JSON.stringify(snap));
-  infoCache = undefined;
+  const saved = writeStore(SAVE_KEY, JSON.stringify(snap));
+  saveFailedRun = saved ? undefined : G.runId;
+  if (saved) infoCache = undefined;
+  return saved;
 }
 
-export function clearRun() {
-  writeStore(SAVE_KEY, '');
+export function clearRun(runId?: string) {
+  // 新局首写若失败，保留另一局最后一次成功的存档。
+  if (runId !== undefined && readSnapshot()?.runId !== runId) return;
+  removeStore(SAVE_KEY);
   infoCache = undefined;
+  saveFailedRun = undefined;
 }
 
 /** 首页用：有存档返回摘要，否则 null */
@@ -139,17 +151,20 @@ export function resumeRun(): boolean {
     onceStage: usedTable(s.onceStage),
     onceRun: usedTable(s.onceRun),
     upGrade: s.upGrade,
-    runOk: s.runOk, runBad: s.runBad, stageOk: s.stageOk, stageBad: s.stageBad, floors: s.floors,
+    runOk: s.runOk, runBad: s.runBad, floors: s.floors,
     // 主题与临时题库都要复原：重建一份池子会让读档后的题和存档前不一样
-    topics: s.topics, runQueue: s.runQueue, runQuestions: s.runQuestions, runCursor: s.runCursor,
-    qAnswered: s.qAnswered ?? Object.fromEntries(s.runQueue.filter((qid) => s.qPicked[qid] > 0).map((qid) => [qid, true])),
+    topics: s.topics, runQuestions: s.runQuestions, runCursor: s.runCursor,
+    qAnswered: s.qAnswered ?? Object.fromEntries(s.runQuestions.filter(q => s.qPicked[q.qid] > 0).map(q => [q.qid, true])),
+    runAnswers: s.runAnswers ?? [],
     qSolved: s.qSolved, runBankId: s.runBankId, runId: s.runId,
     practice: s.practice ?? null,
     stageTopic: runLabel(s.practice
       ? s.topics.map(topic => s.runQuestions.find(q => q.topic === topic)?.topicTitle ?? topic)
       : s.topics),
   });
+  saveFailedRun = undefined;
   if (G.practice?.study) G.stageTopic = studyTopicLabel();
+  if (!s.growthTracked) primeLegacyGrowth();
   return true;
 }
 
@@ -163,6 +178,11 @@ function isNum(v: unknown): v is number {
 
 function isBoolRecord(v: unknown): v is Record<string, boolean> {
   return isRecord(v) && Object.values(v).every((x) => typeof x === 'boolean');
+}
+
+function isRunAnswer(v: unknown): v is RunAnswer {
+  return isRecord(v) && v.type === 'answer' && typeof v.qid === 'string' && typeof v.right === 'boolean'
+    && typeof v.choice === 'number' && Number.isSafeInteger(v.choice) && v.choice > 0;
 }
 
 function isNonNegRecord(v: unknown): v is Record<string, number> {
@@ -245,18 +265,17 @@ function readSnapshot(): Snapshot | null {
   if (!isNonNegRecord(s.qPicked)) return null;
   if (typeof s.runBankId !== 'string' || !/^[A-Za-z0-9_-]+$/.test(s.runBankId)) return null;
   if (typeof s.runId !== 'string' || !/^run-[A-Za-z0-9_-]+$/.test(s.runId)) return null;
-  if (!Array.isArray(s.runQueue) || !Array.isArray(s.runQuestions)
+  // v15 的旧档可能另带 runQueue / stageOk / stageBad，不再读取这些冗余字段。
+  if (!Array.isArray(s.runQuestions)
     || !s.runQuestions.every((q) => isRecord(q) && typeof q.qid === 'string'
       && typeof q.topic === 'string' && typeof q.q === 'string' && Array.isArray(q.options)
       && q.options.every((x) => typeof x === 'string') && Number.isInteger(q.answer)
       && typeof q.explain === 'string')) return null;
-  if (s.runQueue.length !== s.runQuestions.length
-    || s.runQueue.some((qid, i) => qid !== s.runQuestions[i]?.qid)) return null;
-  if (s.practice && (!s.runQuestions.length || !Number.isSafeInteger(s.runCursor)
-    || s.runCursor < 0 || s.runCursor > s.runQueue.length
-    || s.runQuestions.some(q => !s.topics.includes(q.topic)))) return null;
+  if (!Number.isSafeInteger(s.runCursor) || s.runCursor < 0 || s.runCursor > s.runQuestions.length) return null;
+  if (s.practice && (!s.runQuestions.length || s.runQuestions.some(q => !s.topics.includes(q.topic)))) return null;
   if (s.qAnswered !== undefined &&
     (!isRecord(s.qAnswered) || !Object.values(s.qAnswered).every((value) => value === true))) return null;
+  if (s.runAnswers !== undefined && (!Array.isArray(s.runAnswers) || !s.runAnswers.every(isRunAnswer))) return null;
   if (!isRecord(s.qSolved) || !Object.values(s.qSolved).every((value) => value === true)) return null;
   // 不认识的 id 直接判坏档，静默忽略会让那张牌读档后再可用
   for (const key of ['onceStage', 'onceRun'] as const) {
@@ -265,7 +284,7 @@ function readSnapshot(): Snapshot | null {
     if (!v.every((id) => typeof id === 'string' && !!POWER_BY_ID[id])) return null;
   }
   if (!isNum(s.upGrade) || s.upGrade < 0 || s.upGrade > 10) return null;
-  for (const key of ['floors', 'runOk', 'runBad', 'stageOk', 'stageBad', 'answerDraws'] as const) {
+  for (const key of ['floors', 'runOk', 'runBad', 'answerDraws'] as const) {
     const v = s[key];
     if (!isNum(v) || v < 0) return null;
   }

@@ -43,21 +43,22 @@ interface PileStyle {
   hover?: boolean;
   marker: IconName;
   count: number;
-  countColor?: string;
+  landing?: number;
   engraved?: boolean;
 }
 
 export function battlePile(x: number, y: number, w: number, h: number, label: string, style: PileStyle) {
-  const { hover: lit, marker, count, countColor, engraved } = style;
+  const { hover: lit, marker, count, landing = 0, engraved } = style;
   const cy = y + h / 2;
   panel(x, y, w, h, {
     fill: lit ? BATTLE_UI.hover : engraved ? BATTLE_UI.surface : BATTLE_UI.raised,
     stroke: engraved ? withAlpha(C.gold, lit ? 0.65 : 0.26) : lit ? withAlpha(C.ink, 0.36) : BATTLE_UI.edge,
   });
   if (engraved) cutRule(x + 8, y + h - 5, w - 16, C.gold, lit ? 0.55 : 0.26);
+  if (landing > 0) cutRule(x + 12, y + h - 5, w - 24, C.gold, 0.68 * landing);
   icon(marker, x + (engraved ? 16 : 20), cy, BATTLE_UI.icon, C.dim);
   text(label, x + (engraved ? 30 : 38), cy, { size: BATTLE_UI.label, color: C.ink2, weight: engraved ? 600 : 400 });
-  battleFigure(count, x + w - 12, cy, { align: 'right', color: countColor ?? C.ink, size: 18 });
+  battleFigure(count, x + w - 12, cy, { align: 'right', size: 18 });
 }
 
 /** 朱砂只保留给当前主动作，次操作用轻描边，锁定时不再画成按钮。 */

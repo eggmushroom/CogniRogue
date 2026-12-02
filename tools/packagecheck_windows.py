@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import socket
 import subprocess
 import tempfile
@@ -148,11 +149,11 @@ def main():
             request(f"/api/docs/{doc_id}/topics", {"plan": plan["planId"]})
             out = request("/api/generate", {"docId": doc_id, "plan": plan["planId"], "topics": [0], "per": 1})
             assert job(out["jobs"][0]["id"])["progress"]["written"] == 1
-            assert STEM.encode() in request(f"/api/banks/{doc_id}")
-            pool = request("/api/run-pool", {"bankId": doc_id, "topics": [topic_id], "quota": 1})
-            question = pool["questions"][0]
-            assert question["q"] == STEM
-            qid = question["qid"]
+            bank = request(f"/api/banks/{doc_id}").decode("utf-8")
+            assert STEM in bank
+            ids = re.findall(r"^\^ ([A-Za-z0-9_-]+)$", bank, re.M)
+            assert len(ids) == 1, bank
+            qid = ids[0]
             source = request(f"/api/banks/{doc_id}/topics/{topic_id}/questions/{qid}/source")
             assert source["source"]["documentName"] == "测试文档.pdf", source
             assert request("/api/answers", {"v": 2, "bankId": doc_id, "events": [

@@ -10,27 +10,22 @@ export const STAGES: StageDef[] = [
   {
     i: 1, key: 'catalogue', name: '目录厅', sub: '明亮、整齐，纸还是新的',
     color: '#4fd6cf', hue: 0,
-    mix: { fight: 38, event: 20, rest: 26, elite: 16 },
   },
   {
     i: 2, key: 'stacks', name: '虫蛀的借阅区', sub: '潮气、木屑，书脊里有东西在动',
     color: '#7fc26a', hue: 130,
-    mix: { fight: 34, event: 22, rest: 28, elite: 16 },
   },
   {
     i: 3, key: 'periodicals', name: '报刊与副本', sub: '冷白的灯，铅字的味道，同一页在无限复制',
     color: '#6f9ee8', hue: 205,
-    mix: { fight: 36, event: 16, rest: 28, elite: 20 },
   },
   {
     i: 4, key: 'bindery', name: '修复室', sub: '胶、线、皮革，还有一台从不熄火的熔炉',
     color: '#e08048', hue: 25,
-    mix: { fight: 34, event: 14, rest: 28, elite: 24 },
   },
   {
     i: 5, key: 'forbidden', name: '禁书区', sub: '灯照不到的地方，书页自己在翻',
     color: '#a78bfa', hue: 320,
-    mix: { fight: 32, event: 12, rest: 28, elite: 28 },
   },
 ];
 
@@ -606,7 +601,7 @@ export const BAL = {
   /** 战后奖励给已解锁成长卡预留一个候选位的概率（1–100）。 */
   growthRewardChance: 25,
   /** 跨局 XP：每道题整局只计一次，节点推进给探索分，最终通关给一次额外奖励。 */
-  growthXp: { attempted: 1, correct: 2, floor: 2, victory: 60 },
+  growthXp: { attemptsPerXp: 8, correctPerXp: 4, floor: 1, victory: 30, reviewVictory: 6 },
   /** 每场战斗开局白送的格挡。 */
   startBlock: 4,
   /**

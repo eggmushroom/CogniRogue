@@ -3,11 +3,11 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { BAL, FOES, LINK_POWER, MODES, POWERS, STAGES, STAGE_ROWS, effSummaryOf } from '../src/core/model';
-import type { MapNode, PowerId, Question } from '../src/core/model';
+import type { MapNode, NodeType, PowerId, Question } from '../src/core/model';
 import {
   EVENTS, G, answer, askCard, canAsk, canPayHp, cancelPanel, ackCardGet, chooseEventOption, clearRun, defOf,
   endTurn, forgetCard, intentText, requestSettle, submitCombo, toggleCard,
-  runSaveInfo, saveRun, skipReward, takeCard, startBattle, startTurn, upgradeCard, openReward, openPowerDrop,
+  runSaveFailed, runSaveInfo, saveRun, skipReward, takeCard, startBattle, startTurn, upgradeCard, openReward, openPowerDrop,
   loadQuestionBank, PACK, startRun, ackPower, mergePacks, genStage, floorOf,
   allQuestions, stageMemOf, resetStageMemory, recordAnswer, studySnapshot, STUDY_SNAPSHOT_V,
   rightCount, runPool, runQuestionProgress, isRetired, buildRunPool, nextQuestions, sourceBank,
@@ -18,11 +18,13 @@ import {
   lastFeedback, onFx, effFace, planStrike, setScheduler, panelOf, buildSettlement,
   parseQuestionBank, questionId, shuffleOptions, SNAP_V, SAVE_KEY, drawEvent, MAP_COLS,
   isBasicId, baseIdOf, mechAmt, mechNote, endRun, takeAnswerUpload, finishAnswerUpload,
-  answerHistory, archiveAnswerRun, cardPickSlots, copyPickedCard, eventOptionBlocker, restWanted,
+  answerHistory, cardPickSlots, copyPickedCard, eventOptionBlocker, restWanted,
   buyShopOffer, enterNode, grantGold, leaveShop, openShop, shopOfferBlocker, spendGold,
   backToTitle, startReview, startStudy, startEndlessTest, requestEndTest, confirmEndTest,
-  currentStudyChapter, curFloor, FLOOR_MAX,
+  syncStudyQuestions,
+  currentStudyChapter, studyIsComplete, studyTopicLabel, curFloor, FLOOR_MAX,
   basicDeck, testCardPool, validTestDeck, checkPending,
+  COMBO_STAMP_MS, COMBO_SWEEP_MS, comboSweepGap,
 } from '../src/core';
 import { cardRuleOf } from '../src/core/cards/synergy';
 import { growthXp } from '../src/core/infra/progress';
@@ -84,90 +86,81 @@ ok(new Set(FOES.map((f) => f.key)).size === FOES.length, `敌人 key 不重复�
 }
 
 // ── 2. 地图 ──
-const m = genStage(3);
-ok(m.length === STAGE_ROWS, `一幕 ${m.length} 层`);
-ok(m[0][0].type === 'fight', '第一层是战斗');
-ok(m[STAGE_ROWS - 2].every((n) => n.type === 'rest'), 'Boss 前一层是复习点');
-ok(m[STAGE_ROWS - 1][0].type === 'boss', '最后一层是 Boss');
 ok(floorOf(3, 0) === 41 && floorOf(5, 19) === 100, '层号连续：第 3 幕第 1 层 = 41，第 5 幕末 = 100');
 
-// 精英保底：一幕里一只精英都没有，等于这一局没有增益来源。
-// 早先是"随机挑一个节点改成精英"，挑到复习点时静默失败 —— 这里把随机钉死成
-// "永远抽不到精英"，再看保底是否补上一只、而且补在能改的那几行里。
 {
+  const types: NodeType[] = ['fight', 'elite', 'event', 'rest', 'shop', 'boss'];
+  const cases = [...STAGES.map(s => [s.i, STAGE_ROWS]), ...[4, 5, 6, 7].map(n => [1, n])];
   const realRandom = Math.random;
-  // 0.5 落在 fight + event 之内（两幕配比最高 0.60），rollType 永远走不到精英那一支。
-  Math.random = () => 0.5;
+  const samples = 100;
+  let seed = 42;
+  Math.random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
   try {
-    const map = genStage(1);
-    const elites = map.flat().filter((nd) => nd.type === 'elite');
-    ok(elites.length === 1, `精英保底：随机一只都不给时仍然补 1 只（${elites.length}）`);
-    ok(elites.every((nd) => nd.r >= 6 && nd.r <= STAGE_ROWS - 6),
-      `精英补在第 6–${STAGE_ROWS - 6} 行（实际 ${elites.map((nd) => nd.r).join(',') || '无'}）`);
+    for (const [stage, size] of cases) {
+      const full = size === STAGE_ROWS;
+      const { start, fight, elite, growthPrice } = BAL.economy;
+      const avg = Object.fromEntries(types.map(t => [t, 0])) as Record<NodeType, number>;
+      const shapes = new Set<string>();
+      let topology = true, layout = true, pace = true, choices = true, affordable = true;
+      let maxStreak = 0, maxEventStreak = 0;
+      for (let i = 0; i < samples; i++) {
+        const g = genStage(stage, size);
+        const shops = g.flat().filter(nd => nd.type === 'shop');
+        const elites = g.flat().filter(nd => nd.type === 'elite');
+        const collapse = (type: NodeType) => g.filter(row => row.every(nd => nd.type === type)).length;
+        layout &&= g.length === size && g[0].length === 1 && g[0][0].type === 'fight'
+          && g.at(-2)!.every(nd => nd.type === 'rest') && g.at(-1)!.length === 1 && g.at(-1)![0].type === 'boss';
+        pace &&= full
+          ? collapse('rest') === 3 && collapse('event') === 4 && shops.length === 2 && elites.length === (stage >= 3 ? 3 : 2)
+            && shops[0].r >= 5 && shops[0].r <= 6 && shops[1].r >= 13 && shops[1].r <= 15
+            && elites.every(nd => nd.r >= 7 && nd.r <= 17)
+          : collapse('rest') === 1 && shops.length === (size >= 6 ? 1 : 0) && elites.length === 0;
+        shapes.add(g.map(row => row.map(nd => nd.col).join('')).join('/'));
+
+        // DAG：同等随机选择每条出边求平均值，同时检查最坏路线。
+        let previous: { odds: number; gold: number; streak: number; eventStreak: number }[] = [];
+        g.forEach((row, r) => {
+          const parents = g[r - 1] ?? [];
+          topology &&= row.length >= 1 && row.length <= MAP_COLS && row.every((nd, j) =>
+            nd.col >= 0 && nd.col < MAP_COLS && (j === 0 || nd.col > row[j - 1].col)
+            && (r === size - 1 || (nd.next.length > 0 && new Set(nd.next).size === nd.next.length
+              && nd.next.every(k => !!g[r + 1][k]))));
+          previous = row.map((nd, j) => {
+            const incoming = parents.filter(p => p.next.includes(j));
+            topology &&= r === 0 || incoming.length > 0
+              && parents.some(p => Math.abs(p.col - nd.col) <= 1);
+            const odds = r === 0 ? 1 : incoming.reduce((acc, p) => acc + previous[p.i].odds / p.next.length, 0);
+            const gold = r === 0 ? start : Math.min(...incoming.map(p => previous[p.i].gold));
+            const streak = ['fight', 'elite', 'boss'].includes(nd.type)
+              ? 1 + Math.max(0, ...incoming.map(p => previous[p.i].streak)) : 0;
+            const eventStreak = nd.type === 'event'
+              ? 1 + Math.max(0, ...incoming.map(p => previous[p.i].eventStreak)) : 0;
+            if (nd.type === 'shop' || nd.type === 'elite') {
+              const alternate = nd.type === 'shop' && full ? 'event' : 'fight';
+              choices &&= incoming.length > 0 && incoming.every(p => p.next.some(k => row[k].type === alternate));
+            }
+            if (nd.type === 'shop') affordable &&= gold >= growthPrice;
+            maxStreak = Math.max(maxStreak, streak);
+            maxEventStreak = Math.max(maxEventStreak, eventStreak);
+            avg[nd.type] += odds / samples;
+            return { odds, gold: gold + (nd.type === 'fight' ? fight : nd.type === 'elite' ? elite : 0), streak, eventStreak };
+          });
+        });
+      }
+      const label = full ? `第 ${stage} 幕` : `复习 ${size} 层`;
+      ok(topology && layout && shapes.size > 1, `${label}：${samples} 张地图均连通，入口和末两层固定，列形不同`);
+      ok(pace && choices && affordable && maxStreak <= 4 && maxEventStreak <= 2,
+        `${label}：精英与商店可绕开，靠战斗能挣够卡牌钱；最多连战 ${maxStreak} 场、连续事件 ${maxEventStreak} 个`);
+      if (full) {
+        ok(avg.fight >= 7 && avg.fight <= 8.2 && avg.fight + avg.elite + avg.boss <= 10
+          && avg.elite >= 0.5 && avg.elite <= 2
+          && avg.shop >= 0.5 && avg.shop <= 1.5 && avg.rest >= 3 && avg.rest <= 4,
+        `${label}单线均值（普通／精英／事件／复习／商店／首领）：${types.map(t => avg[t].toFixed(2)).join('／')}`);
+      }
+    }
   } finally {
     Math.random = realRandom;
   }
-}
-
-// 形状：五个槽位装 1–4 个节点。3 列装不下岔路 —— 一行 2–3 个节点、
-// 只允许跨一列时，走法必然退化成三条平行竖线。这一版把它拆成 5 列，
-// 这些断言就是"别再退化回去"的尺子。
-{
-  const widths = m.map((row) => row.length);
-  ok(widths.every((n) => n >= 1 && n <= MAP_COLS), `每行 1–${MAP_COLS} 个节点（${widths.join(',')}）`);
-  ok(m.every((row) => row.every((nd) => nd.col >= 0 && nd.col < MAP_COLS)), '列号落在槽位内');
-  ok(m.every((row) => new Set(row.map((nd) => nd.col)).size === row.length), '同一行不会有两个节点挤在同一列');
-  ok(m.every((row) => row.every((nd, i) => i === 0 || nd.col > row[i - 1].col)), '同一行按列从左到右排');
-  ok(m.every((row, r) => r === 0 || row.every((a) => m[r - 1].some((b) => Math.abs(a.col - b.col) <= 1))),
-    '每个节点都挨着上一行的某个节点（边最多跨一列，不会有横贯的长斜线）');
-
-  // 一次生成一张图时，这条约束曾经偶发失败（Boss 固定在中列，复习点那行偶尔
-  // 离它两列）。连生成 200 张，把"偶尔"变成"每次"。
-  let hop = 0, shopMissing = 0;
-  for (let i = 0; i < 200; i++) {
-    const g = genStage(1 + (i % 5));
-    if (!g.every((row, r) => r === 0 || row.every((a) => g[r - 1].some((b) => Math.abs(a.col - b.col) <= 1)))) {
-      hop += 1;
-    }
-    const shops = g.flat().filter((nd) => nd.type === 'shop');
-    if (shops.length !== 2 || shops[0].r < 5 || shops[0].r > 8 || shops[1].r < 12 || shops[1].r > 16
-      || !shops.every((s) => g[s.r - 1].some((p) => p.next.includes(s.i) && p.next.some((i) => i !== s.i)))
-      || !g.every((row, r) => r === g.length - 1 || row.every((nd) =>
-        nd.next.length > 0 && nd.next.every((i) => !!g[r + 1][i]))
-        && g[r + 1].every((nd) => row.some((p) => p.next.includes(nd.i))))) {
-      shopMissing += 1;
-    }
-  }
-  ok(hop === 0, `连生成 200 张图（五幕轮转），没有一张出现跨两列的边（${hop} 张失败）`);
-  ok(shopMissing === 0, `200 张图：每幕早晚各有一处可绕开的商店，且所有节点仍可达（${shopMissing} 张失败）`);
-
-  // 分叉与合流：只有竖线时这两个数都是 0。阈值取很松，只证明"结构在"，
-  // 不锁死具体数量 —— 那是随机生成，不是常量表。
-  const fork = m.flat().filter((nd) => (nd.next?.length ?? 0) >= 2).length;
-  const indeg = new Map<string, number>();
-  for (let r = 0; r < m.length - 1; r++) {
-    for (const nd of m[r]) for (const j of nd.next) {
-      const k = `${r + 1}:${j}`;
-      indeg.set(k, (indeg.get(k) ?? 0) + 1);
-    }
-  }
-  const join = [...indeg.values()].filter((n) => n >= 2).length;
-  ok(fork >= 5, `地图有岔路可选（${fork} 处分叉）`);
-  ok(join >= 2, `地图有路汇到一起（${join} 处合流）`);
-
-  // 连通性：每个节点都走得出去，下一行的每个节点也都进得来
-  let leak = 0;
-  for (let r = 0; r < m.length - 1; r++) {
-    if (m[r].some((nd) => !nd.next.length)) leak += 1;
-    m[r + 1].forEach((_, j) => {
-      if (!m[r].some((nd) => nd.next.includes(j))) leak += 1;
-    });
-  }
-  ok(leak === 0, `没有走不出去的节点，也没有进不来的节点（漏 ${leak}）`);
-
-  // 随机性：同一幕连生成两次，形状不该一样
-  const sig = (g: MapNode[][]) => g.map((row) => row.map((nd) => `${nd.col}${nd.type[0]}`).join('|')).join('/');
-  ok(sig(genStage(1)) !== sig(genStage(1)), '同一幕连续生成两张图，列位置与类型都不一样');
 }
 
 // 事件池：一局十几个事件节点，四个模板轮着来会变成补给站。
@@ -1001,6 +994,14 @@ function missGain(eff: string) {
 
   G.deck.push('base:strike');
   ok(statOf('base:strike').atk === 4, '新增的同名卡是白板（精炼不按牌名传染）');
+
+  G.deck = ['c107', 'c107+'];
+  G.powers = ['press'];
+  ok(cardPickSlots('up').join() === '0'
+    && planStrike('c107', { noBoost: true }).hits.join() === '6,6,6'
+    && planStrike('c107+', { noBoost: true }).hits.join() === '8,8,8'
+    && defOf('c107+').effects.prepare?.extraHits === 2,
+    '回锋连缀可精炼；压书石加成下，已经精炼的 8×3 副本不会再次入选');
 }
 
 // ── 10d. 敌人成长：幕内每 5 层上一个台阶
@@ -1413,14 +1414,14 @@ function missGain(eff: string) {
   askCard(0);
   if (panelKind() !== 'question') throw new Error('本章统计测试：没弹题');
   answer((panelOf('question')!).view.answer);
-  ok(G.stageOk === 1, `本章答对计数 +1（${G.stageOk}）`);
+  ok(G.runOk === 1, `本局答对计数 +1（${G.runOk}）`);
 
   G.hand[0] = 'c06';
   askCard(0);
   if (panelKind() !== 'question') throw new Error('本章统计测试：第二次没弹题');
   const v2 = (panelOf('question')!).view;
   answer((v2.answer + 1) % v2.options.length);
-  ok(G.stageBad === 1, `本章答错计数 +1（${G.stageBad}）`);
+  ok(G.runBad === 1, `本局答错计数 +1（${G.runBad}）`);
 }
 
 // ── 10g. 一场一次
@@ -2244,9 +2245,13 @@ function missGain(eff: string) {
 // 版本或形状对不上就当没有存档。
 {
   const store = new Map<string, string>();
+  let rejectSave = false;
   (globalThis as unknown as { localStorage: Storage }).localStorage = {
     getItem: (k: string) => store.get(k) ?? null,
-    setItem: (k: string, v: string) => { store.set(k, String(v)); },
+    setItem: (k: string, v: string) => {
+      if (rejectSave && k === SAVE_KEY) throw new DOMException('Storage full', 'QuotaExceededError');
+      store.set(k, String(v));
+    },
     removeItem: (k: string) => { store.delete(k); },
     clear: () => store.clear(),
     key: () => null,
@@ -2257,11 +2262,11 @@ function missGain(eff: string) {
     v: SNAP_V, stage: 1, mode: null, hp: 50, maxHp: 70,
     deck: ['base:strike'], powers: [],
     map: genStage(1), pos: null, seen: {}, eventsSeen: [], topicWrong: {},
-    floors: 0, runOk: 0, runBad: 0, stageOk: 0, stageBad: 0, answerDraws: 0,
+    floors: 0, runOk: 0, runBad: 0, answerDraws: 0,
     qPicked: {}, onceStage: [], onceRun: [], upGrade: 0,
     // 一局的主题与临时题库也要在断点里；缺了它们读档后题目会对不上
     topics: [Object.keys(sourceBank().byTopic)[0] ?? '未分类'],
-    runQueue: [], runQuestions: [], runBankId: 'words', runId: 'run-stagecheck', runCursor: 0, qSolved: {},
+    runQuestions: [], runBankId: 'words', runId: 'run-stagecheck', runCursor: 0, qSolved: {},
   };
   const put = (snap: unknown) => {
     clearRun();
@@ -2365,13 +2370,35 @@ function missGain(eff: string) {
   recordAnswer({ stageTopic: savedQuestion.topic, qid: savedQuestion.qid, right: false, choice: 2 });
   ok(answerHistory().at(-1)?.bankId === 'test-doc', '续档作答归到原题库，而非当前题库');
   G.qAnswered[savedQuestion.qid] = true;
+  G.runAnswers = [
+    { type: 'answer', qid: savedQuestion.qid, right: false, choice: 2 },
+    { type: 'answer', qid: savedQuestion.qid, right: true, choice: savedQuestion.answer + 1 },
+  ];
+  const beforeResume = JSON.stringify(G.runAnswers);
   saveRun();
+  const compact = JSON.parse(store.get(SAVE_KEY)!);
+  ok(!('runQueue' in compact) && !('stageOk' in compact), '新档只保存一份题目顺序，不写重复统计');
   G.qAnswered = {};
+  G.runAnswers = [];
   resumeRun();
   ok(runQuestionProgress().answered === 1, '本局已作答集合能保存和恢复');
+  ok(JSON.stringify(G.runAnswers) === beforeResume, '续档保留逐次作答的原始选项和提交顺序');
+  const lastSaved = store.get(SAVE_KEY);
+  rejectSave = true;
+  G.hp -= 5;
+  ok(!saveRun() && runSaveFailed() && store.get(SAVE_KEY) === lastSaved, '配额不足时显示未保存，并保留上一节点断点');
+  rejectSave = false;
+  ok(saveRun() && !runSaveFailed() && runSaveInfo()?.hp === G.hp, '下一节点成功写入后清除未保存提示');
+  const previousRun = store.get(SAVE_KEY);
+  rejectSave = true;
+  ok(startReview([savedQuestion.topic]) && runSaveFailed() && store.get(SAVE_KEY) === previousRun,
+    '新局首次写入失败不覆盖旧局，且明确提示');
+  endRun(false);
+  ok(store.get(SAVE_KEY) === previousRun, '未保存的新局结算不删除旧局断点');
+  rejectSave = false;
   put({ ...questionState, qPicked: { [savedQuestion.qid]: 2 } });
   resumeRun();
-  ok(runQuestionProgress().answered === 1, '旧版节点间断点能从发题记录恢复覆盖进度');
+  ok(runQuestionProgress().answered === 1 && !G.runAnswers.length, '无明细的旧断点仍可恢复覆盖进度');
   put({ ...questionState, qAnswered: { [savedQuestion.qid]: false } });
   ok(runSaveInfo() === null, '拒绝作答集合形状错误的存档');
   put({ ...base, runBankId: '' });
@@ -2388,11 +2415,11 @@ function missGain(eff: string) {
   ok(Object.keys(G.cardPlays).length === 0 && G.nextBoost === null && G.hand.length === 0,
     '续档把战斗瞬时字段清空（cardPlays / nextBoost / hand）');
 
-  put({ ...base, qPicked: { q_demo: 2 }, stageOk: 3, stageBad: 1 });
+  put({ ...base, qPicked: { q_demo: 2 }, runOk: 3, runBad: 1 });
   resumeRun();
   ok(G.qPicked.q_demo === 2, `题目曝光计数随断点存回来（${G.qPicked.q_demo}）`);
-  ok(G.stageOk === 3 && G.stageBad === 1,
-    `本章答题计数随断点存回来（${G.stageOk} / ${G.stageBad}）`);
+  ok(G.runOk === 3 && G.runBad === 1,
+    `本局答题计数随断点存回来（${G.runOk} / ${G.runBad}）`);
 
   const oldId = 'legacy-card-id';
   put({ ...base, deck: [oldId] });
@@ -2503,8 +2530,7 @@ function missGain(eff: string) {
   ok(allQuestions().every((q) => q.qid.startsWith('q_')), '每道题都有稳定题号');
 
   // 一局只建一次临时题库：按主题连续排，五幕共用，不随换幕重切。
-  const topicOf = new Map(allQuestions().map((q) => [q.qid, q.topic]));
-  const order = G.runQueue.map((id) => topicOf.get(id));
+  const order = G.runQuestions.map(q => q.topic);
   const cut = order.findIndex((t) => t !== '基础动词');
   ok(cut > 0 && order.slice(cut).every((t) => t === '生活名词'),
     `临时题库按主题连续：${cut} 道「基础动词」+ ${order.length - cut} 道「生活名词」`);
@@ -2520,7 +2546,7 @@ function missGain(eff: string) {
   const p1 = panelOf('question')!;
   ok(p1.k === 'question' && G.topics.includes(p1.topic),
     `卡「${other.name}」抽的是本局主题的题（题「${p1.topic}」）`);
-  ok(!!p1.qid && G.runQueue.includes(p1.qid), '题号来自本局临时题库');
+  ok(!!p1.qid && G.runQuestions.some(q => q.qid === p1.qid), '题号来自本局临时题库');
   answer(p1.view.answer);
   ok(stageMemOf(p1.topic).ok > 0, '答题记进题目自己的主题（不按幕、不按卡）');
 
@@ -2743,6 +2769,56 @@ C) 3
       '只打对牌且保留原顺序；错牌仍触发橡皮、敌方格挡和胶水壶，不重复弃置');
   } finally {
     off();
+    setScheduler((_, fn) => fn());
+  }
+}
+
+{
+  const e = battle(1, 'shard');
+  e.mech = undefined;
+  e.moves = [{ k: 'def', v: 0 }];
+  G.powers = [];
+  G.hand = Array(5).fill('base:strike');
+  const count = G.hand.length;
+  const turn = G.turn;
+  const move = e.mv;
+  const hp = G.hp;
+  const scheduled: { at: number; fn: () => void }[] = [];
+  let clock = 0;
+  setScheduler((ms, fn) => { scheduled.push({ at: clock + ms, fn }); });
+  const tick = () => {
+    scheduled.sort((a, b) => a.at - b.at);
+    const { at, fn } = scheduled.shift()!;
+    clock = at;
+    fn();
+  };
+  try {
+    if (!G.hand.every((_, i) => toggleCard(i)) || !submitCombo()) throw new Error('全错连招无法提交');
+    for (let i = 0; i < count; i += 1) {
+      const { view } = panelOf('question')!;
+      answer((view.answer + 1) % view.options.length);
+    }
+    const line = G.combo!;
+    while (line.phase === 'stamp' && scheduled.length) tick();
+    ok(line.phase === 'filter' && clock === count * COMBO_STAMP_MS && G.busy && G.stamina === 5,
+      '全错连招仍完整盖章，先播放错牌离场再扣体力');
+    endTurn();
+    ok(G.turn === turn && e.mv === move && G.busy, '错牌离场时的结束回合点击不生效');
+
+    const filterStarted = clock;
+    while (line.phase === 'filter' && scheduled.length) tick();
+    const flight = COMBO_SWEEP_MS + comboSweepGap(count) * (count - 1);
+    ok(line.phase === 'discard' && clock - filterStarted >= flight && clock - filterStarted <= flight + 80,
+      '错牌飞完后进入按槽位收牌，不为每张普通失误排队等待');
+    while (scheduled.length) tick();
+    ok(!G.combo && !G.busy && clock - filterStarted <= flight + 150
+      && G.stamina === 0 && G.runBad === count && G.cardsThisTurn === 0 && G.hp === hp && e.hp === 999
+      && G.hand.length === 0 && G.spentCards.length === count && G.turn === turn && e.mv === move,
+      '全错且空手也在离场后及时解锁，并留在当前回合等待手动结束');
+    endTurn();
+    while (scheduled.length) tick();
+    ok(G.turn === turn + 1 && e.mv === move + 1, '点结束回合后才触发敌方行动');
+  } finally {
     setScheduler((_, fn) => fn());
   }
 }
@@ -3206,35 +3282,33 @@ C) 3
   const live = (ts: readonly string[]) =>
     allQuestions().filter((q) => ts.includes(q.topic) && !isRetired(q)).length;
   buildRunPool(topics);
-  const queue = G.runQueue;
-  const byId = new Map(allQuestions().map((q) => [q.qid, q]));
+  const queue = G.runQuestions;
   ok(queue.length > 0, `临时题库建出 ${queue.length} 道`);
-  ok(runPool().length === queue.length, '队列里的每个题号都能在题库里取回来');
   ok(queue.length <= topics.length * BAL.runTopicQuota,
     `每个主题最多 ${BAL.runTopicQuota} 道（${topics.length} 个主题 → 上限 ${topics.length * BAL.runTopicQuota}）`);
 
   // 连续性：队列是一段一段的，不会把两个主题的题打散混在一起
-  const order = queue.map((id) => byId.get(id)?.topic);
+  const order = queue.map(q => q.topic);
   const cut = order.findIndex((t) => t !== topics[0]);
   ok(cut > 0 && order.slice(cut).every((t) => t === topics[1]),
     `按主题连续：前 ${cut} 道是「${topics[0]}」，之后全是「${topics[1]}」`);
 
   // 抽题只往前走，不回头
   const got = nextQuestions(3);
-  ok(got.length === 3 && got[0]?.qid === queue[0] && G.runCursor === 3,
+  ok(got.length === 3 && got[0]?.qid === queue[0].qid && G.runCursor === 3,
     `取 3 道，游标走到 ${G.runCursor}`);
   nextQuestions(queue.length);
   ok(G.runCursor === queue.length, '队列走完，游标停在末尾');
   ok(nextQuestions(5).length === 0, '走完之后不再给新题（回头交给 takeQuestion 复用兜底）');
 
   // 退役在**建池时**生效；局内不再筛，否则池子会提前见底
-  const first = byId.get(queue[0] as string)!;
+  const first = queue[0];
   for (let i = 0; i < BAL.retireAt; i++) recordAnswer({ stageTopic: first.topic, qid: first.qid, right: true, choice: first.answer + 1 });
   ok(rightCount(first.topic, first.qid) === BAL.retireAt,
     `答对 ${BAL.retireAt} 次，计数就是 ok = ${rightCount(first.topic, first.qid)}`);
   ok(isRetired(first), '这道题被判退役');
   buildRunPool(topics);
-  ok(!G.runQueue.includes(first.qid), '退役的题不再进下一局的池子');
+  ok(!G.runQuestions.some(q => q.qid === first.qid), '退役的题不再进下一局的池子');
 
   // 整章答满：退回该主题全部的题，而不是建出空池 —— 空池会让知识卡变成点不开的死牌
   for (const q of allQuestions()) {
@@ -3242,11 +3316,11 @@ C) 3
   }
   ok(live(topics) === 0, '两个主题的活题都是 0（这就是"该补题了"的信号）');
   buildRunPool(topics);
-  ok(G.runQueue.length > 0, `整章答满时仍建出 ${G.runQueue.length} 道，不留空池`);
+  ok(G.runQuestions.length > 0, `整章答满时仍建出 ${G.runQuestions.length} 道，不留空池`);
 
   resetStageMemory();
   buildRunPool(topics);
-  ok(live(topics) > 0 && G.runQueue.length > 0,
+  ok(live(topics) > 0 && G.runQuestions.length > 0,
     `重置记忆后活题 ${live(topics)} 道（退役是记忆驱动的，不是把题删了）`);
 }
 
@@ -3257,12 +3331,12 @@ C) 3
   resetStageMemory();
   const topics = Object.keys(sourceBank().byTopic).slice(0, 2);
   buildRunPool(topics);
-  ok(G.runQueue.length > 8, `临时题库 ${G.runQueue.length} 道，够做这组断言`);
+  ok(G.runQuestions.length > 8, `临时题库 ${G.runQuestions.length} 道，够做这组断言`);
 
   G.qPicked = {};
   G.qSolved = {};
-  const solved = G.runQueue.slice(0, 3);
-  const capped = G.runQueue.slice(3, 6);
+  const solved = G.runQuestions.slice(0, 3).map(q => q.qid);
+  const capped = G.runQuestions.slice(3, 6).map(q => q.qid);
   solved.forEach((id) => { G.qSolved[id] = true; });
   capped.forEach((id) => { G.qPicked[id] = MAX_PICK_PER_RUN; });
   G.runCursor = 0;
@@ -3285,7 +3359,7 @@ C) 3
   ok(takeQuestion()?.qid !== head.qid, '答对之后，同一道题不再发给玩家');
 }
 
-// ── 答题记录即时持久化、可归档并可独立同步 ──
+// ── 答题记录即时持久化并独立同步 ──
 {
   const [same] = allQuestions();
   const duplicateOptions = { ...same, options: ['same', 'same'], answer: 1 };
@@ -3315,20 +3389,33 @@ C) 3
   const up = takeAnswerUpload();
   ok(!!up && up.events.some((event) => event.id === recent[0].id), '同步批次直接从未确认记录派生');
   ok(answerHistory().slice(before).every((row) => !row.archived), '结束游戏不会自动归档记录');
-  archiveAnswerRun(G.runId);
-  ok(answerHistory().slice(before).every((row) => row.archived), '手动归档整局答题记录');
   ok(!!up?.events[0].qid.length, '同步事件保留题号');
-  finishAnswerUpload(up!, true);
-  const retry = takeAnswerUpload();
-  const archive = retry?.events.find((event) => event.type === 'archive');
-  ok(archive?.runId === G.runId && retry?.events[0].id === up?.events[0].id, '旧上传确认不会清掉随后排队的归档');
-  finishAnswerUpload(retry!, false);
+  finishAnswerUpload(up!, false);
   const afterFailure = takeAnswerUpload(Date.now() + 6000);
-  ok(!!archive && afterFailure?.events.some((event) => event.id === archive.id) === true, '同步失败后保留同一条归档指令');
+  ok(afterFailure?.events[0].id === up?.events[0].id, '同步失败后保留同一批答题事件');
   finishAnswerUpload(afterFailure!, true);
 }
 
 // ── 五幕学习 / 自选主题复习 ──
+{
+  resetStageMemory();
+  const a = Object.keys(sourceBank().byTopic)[0];
+  ok(startReview([a]), '打开单章复习结算回归场景');
+  const [q] = G.runQuestions;
+  recordAnswer({ stageTopic: q.topic, qid: q.qid, right: true, choice: q.answer + 1 });
+  G.runOk = 1;
+  endRun(false);
+  const first = panelOf('report')!.data;
+  ok(first.runOk === 1 && first.mastery === 0 && first.rows[0].mast === 0,
+    '首答正确率 100% 不等于掌握度 100%');
+  ok(startReview([a]), '再次进入同一章复习');
+  recordAnswer({ stageTopic: q.topic, qid: q.qid, right: false, choice: q.answer === 0 ? 2 : 1 });
+  recordAnswer({ stageTopic: q.topic, qid: q.qid, right: true, choice: q.answer + 1 });
+  endRun(false);
+  const mastered = panelOf('report')!.data;
+  ok(mastered.mastery === 1 / G.runQuestions.length && mastered.rows[0].mast === mastered.mastery,
+    '复习总结统一用实际掌握题数；三次作答且两对一错才计入');
+}
 {
   resetStageMemory();
   const chapter = (name: string, count: number) => `## ${name}\n\n` + Array.from({ length: count }, (_, i) =>
@@ -3337,17 +3424,26 @@ C) 3
   const mark = (q: Question, ...answers: boolean[]) => answers.forEach(right => recordAnswer({
     stageTopic: q.topic, qid: q.qid, right, choice: right ? q.answer + 1 : 2,
   }));
+  const drawAndMark = (right: boolean): Question => {
+    const q = takeQuestion();
+    if (!q) throw new Error('学习抽题测试意外无题');
+    mark(q, right);
+    if (right) G.runOk += 1;
+    else G.runBad += 1;
+    return q;
+  };
   const finishBoss = () => {
     G.screen = 'battle';
     G.node = G.map.at(-1)![0];
     G.pending = 'win';
     requestSettle();
     if (panelOf('powerdrop')) ackPower();
+    if (panelOf('cardget')) ackCardGet(); // 随机掉落藏书票时还要确认附赠卡牌。
     return panelOf('report')?.data;
   };
 
   ok(bank(Array.from({ length: 5 }, (_, i) => chapter(`第${i + 1}章`, 80)).join('\n')) && startStudy()
-    && G.runQueue.length === 400 && G.map.length === STAGE_ROWS, '400 题全量进入固定五幕学习');
+    && G.runQuestions.length === 400 && G.map.length === STAGE_ROWS, '400 题全量进入固定五幕学习');
   G.deck.push('c02');
   const route: number[] = [curFloor()];
   for (let i = 1; i < STAGES.length; i++) {
@@ -3358,10 +3454,21 @@ C) 3
   }
   ok(route.join() === '1,21,41,61,81', '学习楼层跨幕连续');
   backToTitle();
-  ok(resumeRun() && G.practice?.study === true && curFloor() === 81 && G.runQueue.length === 400,
+  ok(resumeRun() && G.practice?.study === true && curFloor() === 81 && G.runQuestions.length === 400,
     '五幕学习断点保留楼层和整库快照');
   const final = finishBoss();
   ok(!!final?.win && final.floor === FLOOR_MAX && final.study?.remaining === 400, '第 100 层才结算胜利，未掌握题仍保留');
+
+  ok(startStudy(), '从零开始验证 400 题首轮覆盖');
+  startBattle(G.map[0][0]);
+  const firstPass = Array.from({ length: 400 }, () => drawAndMark(true));
+  ok(new Set(firstPass.map(q => q.qid)).size === 400
+    && firstPass.every((q, i) => q.topic === G.topics[Math.floor(i / 80)])
+    && !currentStudyChapter() && !studyIsComplete() && studyTopicLabel() === '全库复练',
+    '100% 正确率下，前 400 题严格按章且不重题，首轮完成不等于掌握');
+  startBattle(G.map[0][0]);
+  const firstReview = takeQuestion();
+  ok(firstPass.some(q => q.qid === firstReview?.qid), '全库首轮答完，第 401 题才进入复练');
 
   ok(bank(chapter('10. 末章', 1) + '\n' + chapter('2. 前章', 3)) && startStudy(), '小题库同样进入完整塔');
   const [mastered, tied, fresh] = sourceBank().byTopic['2. 前章'];
@@ -3373,12 +3480,13 @@ C) 3
   drawBattleQuestions();
   ok(takeQuestion()?.qid === fresh.qid && currentStudyChapter()?.index === 1, '先按章节编号、再优先抽本章没答过的题');
   mark(fresh, true);
-  ok(takeQuestion()?.qid === tied.qid, '抽过新题才轮换旧题，掌握题立即退出');
+  ok(!currentStudyChapter() && !studyIsComplete() && takeQuestion()?.qid === tied.qid,
+    '没有新题时切到全库复练，优先较早的错题，掌握题不复用');
   mark(tied, true);
-  ok(isRetired(tied) && currentStudyChapter()?.index === 1, '3 对 2 错掌握，但本章其他题还需复练');
-  ok(takeQuestion()?.qid === fresh.qid, '本章只剩一题时可以重复未掌握的题，不偷跑下一章');
+  ok(isRetired(tied) && studyTopicLabel() === '全库复练', '3 对 2 错掌握，但其他题还需复练');
+  ok(takeQuestion()?.qid === last.qid, '复练可跨章轮换未掌握的不同题');
+  ok(takeQuestion() === null, '本回合所有未掌握题均已问过时不重复抽题');
   mark(fresh, true, true);
-  ok(currentStudyChapter()?.title === '10. 末章' && takeQuestion()?.qid === last.qid, '本章掌握后在同一局立刻进下一章');
 
   enterNode('0:0');
   G.enemy!.hp = G.enemy!.maxHp = 999;
@@ -3390,7 +3498,8 @@ C) 3
     '最后一道未掌握题仍要求作答');
   const line = G.combo!;
   answer(panelOf('question')!.view.answer);
-  ok(isRetired(last) && !currentStudyChapter() && takeQuestion() === null && !panelOf('question'), '全部掌握后不再抽到任何一道题');
+  ok(isRetired(last) && studyIsComplete() && G.stageTopic === '题库已掌握'
+    && takeQuestion() === null && !panelOf('question'), '全部掌握后不再抽到任何一道题');
   ok(G.enemy!.hp === hp - statOf('base:strike').atk * 2 && G.runOk === 1 && G.stamina === stamina
     && line.cards[1].result === 'direct' && !line.cards[1].response && !!line.cards[1].applied
     && answerHistory().length === before + 1, '同组剩余牌直接生效，不伪造答题或耗体力');
@@ -3404,6 +3513,134 @@ C) 3
     '复习仍可单选主题、优先错题且使用短关');
   ok(finishBoss()?.practice === true, '复习短关首领直接结算');
   ok(startReview(['10. 末章', '2. 前章']) && G.topics.length === 2, '复习仍可选择多个主题');
+
+  ok(bank(chapter('1. 短章', 1) + '\n' + chapter('2. 新章', 12)) && startStudy(), '建立错题与新题混排场景');
+  startBattle(G.map[0][0]);
+  const mistake = drawAndMark(false);
+  ok(currentStudyChapter()?.index === 2 && !isRetired(mistake), '第一章答错也算首轮已覆盖，下一道新题进入第二章');
+  G.turn += 1;
+  startTurn();
+  const firstBattle = Array.from({ length: 4 }, () => drawAndMark(true));
+  ok(firstBattle.every(q => q.topic !== mistake.topic), '第 5 个位置也不会复练本场答错的题');
+  startBattle(G.map[0][0]);
+  const nextBattle = Array.from({ length: 5 }, () => drawAndMark(true));
+  const seenNew = [mistake, ...firstBattle, ...nextBattle.slice(0, 4)];
+  ok(new Set(seenNew.map(q => q.qid)).size === 9 && nextBattle[4].qid === mistake.qid
+    && currentStudyChapter()?.index === 2, '下一场第 5 个位置复练旧错题，其余位置推进新章');
+  const remainder = Array.from({ length: 4 }, () => drawAndMark(true));
+  ok(new Set([...seenNew, ...remainder].map(q => q.qid)).size === 13 && !currentStudyChapter() && !studyIsComplete(),
+    '错题答对后也不会抢占未覆盖的新题，首轮覆盖后才跨章复练');
+
+  const topicA = 't_' + 'a'.repeat(24), topicB = 't_' + 'b'.repeat(24);
+  const withTopicId = (name: string, count: number, id: string) => chapter(name, count).replace('\n', ` <!-- topic: ${id} -->\n`);
+  resetStageMemory();
+  ok(bank(withTopicId('1. 收尾章', 1, topicA) + '\n' + withTopicId('2. 后续章', 2, topicB)) && startStudy(),
+    '建立三道题的文档章节收尾回归场景');
+  G.runBankId = 'doc-auto-refresh';
+  const [tail, preview1, preview2] = G.runQuestions;
+  enterNode('0:0');
+  G.enemy!.hp = G.enemy!.maxHp = 999;
+  G.hand = Array.from({ length: 5 }, () => 'base:strike');
+  const startHp = G.enemy!.hp;
+  const startHistory = answerHistory().length;
+  const turn = G.turn;
+  ok(askCard(0) && panelOf('question')?.qid === tail.qid, '先问当前章节剩余的一道题');
+  ok(!answerHistory().length, '只是抽到最后一道题，不标记主题完成');
+  answer(1 - panelOf('question')!.view.answer);
+  ok(currentStudyChapter()?.index === 2 && G.stageTopic === '2. 后续章'
+    && [0, 1, 2, 3].every(toggleCard) && submitCombo() && panelOf('question')?.qid === preview1.qid,
+    '本章首轮完成后推进到下一章，不在同回合拆组重问错题');
+  answer(panelOf('question')!.view.answer);
+  const firstTwo = answerHistory();
+  ok(panelOf('question')?.qid === preview2.qid && G.enemy!.hp === startHp, '补题仍按整组先答后出牌');
+  ok(firstTwo[0]?.type === 'answer' && !firstTwo[0].right && firstTwo[0].completedTopicSize === 1
+    && firstTwo[1]?.type === 'answer' && firstTwo[1].completedTopicSize === undefined,
+    '答错最后一道也完成该主题，下一主题未答完则不发触发信号');
+  answer(panelOf('question')!.view.answer);
+  ok(!G.combo && !panelOf('question') && G.studyTurnBlocked && G.turn === turn
+    && G.hand.length === 2 && G.spentCards.length === 3 && G.stamina === BAL.staminaPerTurn - 1
+    && G.enemy!.hp === startHp - statOf('base:strike').atk * 2 && answerHistory().length === startHistory + 3,
+    '整库没有其他题时，未配题的牌留在手上，不额外扣体力、触发牌效或结束回合');
+  ok(!askCard(0) && !currentStudyChapter() && G.stageTopic === '全库复练' && !studyIsComplete() && !isRetired(tail),
+    '首轮结束不是全部掌握，题池耗尽也不能靠继续拆组免费出牌');
+  endTurn();
+  ok(G.turn === turn + 1 && !G.studyTurnBlocked && askCard(0) && panelOf('question')?.qid === tail.qid,
+    '手动结束回合后，未掌握的错题可以再练');
+  answer(panelOf('question')!.view.answer);
+  const upload = takeAnswerUpload();
+  ok(upload?.bankId === 'doc-auto-refresh' && upload.events.length === 4
+    && upload.events.filter(e => e.completedTopicSize !== undefined).map(e => `${e.topic}:${e.completedTopicSize}`).join()
+       === `${topicA}:1,${topicB}:2`, '仅按主题完成边沿随作答同步，错题重答不重复通知');
+  if (upload) finishAnswerUpload(upload, true);
+
+  for (const mode of ['review', 'test']) {
+    resetStageMemory();
+    if (mode === 'review') { startReview([topicA]); enterNode('0:0'); }
+    else startEndlessTest([topicA]);
+    G.hand[0] = 'base:guard';
+    playCorrectAt(0);
+    ok(answerHistory().every(e => e.type !== 'answer' || e.completedTopicSize === undefined),
+      `${mode} 模式答完文档主题不触发自动补题`);
+  }
+  backToTitle();
+  clearRun();
+}
+
+// ── 学习局在线补题：只追加，不抢题、不打断已提交的连招 ──
+{
+  resetStageMemory();
+  const a = 't_' + 'c'.repeat(24), b = 't_' + 'd'.repeat(24), c = 't_' + 'e'.repeat(24);
+  const question = (id: string, stem: string) => `### ${stem}\n^ ${id}\nA) 正解\nB) 误解\n= A\n`;
+  const topic = (id: string, title: string) => `## ${title} <!-- topic: ${id} -->\n`;
+  const bankA = '# 补题回归\n' + topic(a, '1. 第一章');
+  const oldA = question('q_old_a', '第一章旧题');
+  const newA = question('q_new_a', '第一章补题');
+  const bankB = topic(b, '2. 第二章') + question('q_b1', '第二章第一题') + question('q_b2', '第二章第二题');
+  const otherTopic = topic(c, '3. 未在本局选择的主题') + question('q_c1', '第三章新题');
+  const wrong = () => answer(1 - panelOf('question')!.view.answer);
+
+  ok(loadQuestionBank(bankA + oldA + bankB).ok && startStudy() && enterNode('0:0'), '建立连招补题场景');
+  G.hand = Array.from({ length: 4 }, () => 'base:guard');
+  const oldPool = G.runQuestions;
+  const originalBankId = G.runBankId;
+  ok(toggleCard(0) && toggleCard(1) && submitCombo(), '提交连招后打开原题');
+  const open = panelOf('question');
+  ok(loadQuestionBank(bankA + question('q_old_a', '修改过的旧题') + newA + bankB + otherTopic).ok
+    && syncStudyQuestions() === 0 && panelOf('question') === open && G.runQuestions === oldPool,
+    '后台题库更新不换当前题，也不进本组待答题池');
+  wrong();
+  ok(panelOf('question')?.qid === oldPool[1].qid && syncStudyQuestions() === 0, '连招余下的题继续使用旧队列');
+  wrong();
+  G.runBankId = 'different-bank';
+  ok(syncStudyQuestions() === 0 && G.runQuestions === oldPool, '不同题库的新增题不混入本局');
+  G.runBankId = originalBankId;
+  ok(syncStudyQuestions() === 1 && G.runQuestions[0] === oldPool[0]
+    && G.runQuestions.map(q => q.qid).join() === [...oldPool.map(q => q.qid), 'q_new_a'].join()
+    && syncStudyQuestions() === 0, '只追加所属主题的新题，保留旧题快照、顺序与唯一题号');
+  const turn = G.turn;
+  ok(askCard(0) && panelOf('question')?.qid === oldPool[2].qid, '本局后续章节的未答题不被补题抢占');
+  wrong();
+  ok(askCard(0) && panelOf('question')?.qid === 'q_new_a' && G.turn === turn, '补题在同一局进入实际抽题');
+  wrong();
+
+  resetStageMemory();
+  ok(loadQuestionBank(bankA + oldA).ok && startStudy() && enterNode('0:0') && askCard(0), '建立题池用尽的补题场景');
+  wrong();
+  ok(G.studyTurnBlocked && loadQuestionBank(bankA + oldA + newA).ok && syncStudyQuestions() === 1
+    && !G.studyTurnBlocked && askCard(0) && panelOf('question')?.qid === 'q_new_a',
+    '题池刚用尽时，补题成功立即恢复本回合出牌，无需结束回合');
+  const runId = G.runId;
+  backToTitle();
+  ok(resumeRun() && G.runId === runId && syncStudyQuestions() === 1, '恢复补题前的存档会补同步同一局');
+  backToTitle();
+  ok(loadQuestionBank(bankA + oldA).ok && resumeRun() && G.runQuestions.some(q => q.qid === 'q_new_a') && syncStudyQuestions() === 0,
+    '已入本局题池的新题随存档恢复，题库回退也不删除');
+  for (const mode of ['review', 'test']) {
+    loadQuestionBank(bankA + oldA);
+    ok((mode === 'review' ? startReview([a]) : startEndlessTest([a]))
+      && loadQuestionBank(bankA + oldA + newA).ok && syncStudyQuestions() === 0 && G.runQuestions.length === 1,
+      `${mode} 的题池不随后台补题改变`);
+  }
   backToTitle();
   clearRun();
 }
@@ -3466,6 +3703,10 @@ C) 3
   ok(progress.answered === 23 && progress.unanswered === 0 && G.endless?.firstCorrect === 22
     && G.qSolved[missed] && answerHistory().length === history + 23,
     '错题重答可以生效，但不会抬高首答成绩或重复写入学习记忆');
+  const attempts = G.runAnswers.filter(row => row.qid === missed);
+  ok(G.runAnswers.length === 25 && attempts.length === 2 && !attempts[0].right && attempts[1].right
+    && attempts[1].choice === G.runQuestions.find(q => q.qid === missed)!.answer + 1,
+    '本局详情保留无尽重答及洗牌前的选项，且跨场不丢明细');
   G.hand[0] = 'base:heavy';
   ok(askCard(0), '主动结束前可以有尚未提交的题');
   requestEndTest();
@@ -3473,9 +3714,9 @@ C) 3
   confirmEndTest();
   const result = panelOf('report')?.data;
   ok(result?.test?.reason === 'quit' && result.test.kills === 1 && result.test.answered === 23
-    && result.test.firstCorrect === 22 && result.test.total === 23 && !G.pending && !G.combo && !G.enemy,
+    && result.test.firstCorrect === 22 && result.test.total === 23 && G.runAnswers.length === 25 && !G.pending && !G.combo && !G.enemy,
     '主动结束进入结算，未提交的题不计分，并清理战斗状态');
-  ok(growthXp() - firstXp === 23 * BAL.growthXp.attempted + 22 * BAL.growthXp.correct
+  ok(growthXp() - firstXp === Math.floor(23 / BAL.growthXp.attemptsPerXp) + Math.floor(22 / BAL.growthXp.correctPerXp)
     && result?.growth.exploration === 0, '无尽只发放首答经验，主动结束会结算最后一场');
   ok(runSaveInfo() === save && resumeRun() && !!G.practice && !G.endless, '测试不覆盖或清除已有复习断点');
 

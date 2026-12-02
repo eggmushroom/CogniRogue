@@ -1,8 +1,8 @@
 import type { ReportRow } from '../model/types';
 import { MODE_BY_ID } from '../model/data';
 import { G, resetBattleFields } from '../infra/state';
-import { isRetired, runQuestionProgress, studyTopicLabel } from '../library/stage';
-import { stageDigest } from '../library/stagemem';
+import { currentStudyChapter, isRetired, runQuestionProgress } from '../library/stage';
+import { readStageMemory, runMemoryBank } from '../library/stagemem';
 import { curFloor } from '../map/gen';
 import { clearRun } from './save';
 import { settleRunGrowth } from './growth';
@@ -17,27 +17,27 @@ export function endRun(win: boolean, { preview = false, testReason = 'dead' }: {
   if (G.screen === 'report') return;
   const growth = settleRunGrowth(win, preview);
   // 先把经验和本局的领取凭据一起落盘，再清除断点。
-  if (!preview && !G.endless) clearRun();
+  if (!preview && !G.endless) clearRun(G.runId);
+  const bankId = runMemoryBank();
   const test = G.endless && {
     ...G.endless, reason: testReason, answered: runQuestionProgress().answered, total: G.runQuestions.length,
   };
-  const study = G.practice?.study ? { total: G.runQuestions.length, remaining: 0 } : undefined;
-  const chapterMastery = new Map<string, { total: number; mastered: number }>();
-  if (study) for (const q of G.runQuestions) {
-    const count = chapterMastery.get(q.topic) ?? { total: 0, mastered: 0 };
+  const chapters = new Map<string, { title: string; total: number; mastered: number }>();
+  let mastered = 0;
+  if (!test) for (const q of G.runQuestions) {
+    const count = chapters.get(q.topic) ?? { title: q.topicTitle ?? q.topic, total: 0, mastered: 0 };
     count.total += 1;
-    if (isRetired(q)) count.mastered += 1;
-    else study.remaining += 1;
-    chapterMastery.set(q.topic, count);
+    if (isRetired(q, bankId)) { count.mastered += 1; mastered += 1; }
+    chapters.set(q.topic, count);
   }
+  const total = G.runQuestions.length;
+  const study = G.practice?.study ? { total, remaining: total - mastered } : undefined;
   const rows: ReportRow[] = (test ? [] : G.topics).map((topic) => {
-    const d = stageDigest(topic);
-    const title = G.runQuestions.find(q => q.topic === topic)?.topicTitle ?? topic;
-    const count = chapterMastery.get(topic);
-    return { t: title, ok: d.ok, bad: d.bad, mast: count ? count.mastered / count.total : d.mastery };
+    const memory = readStageMemory(topic, bankId);
+    const count = chapters.get(topic);
+    return { t: count?.title ?? topic, ok: memory?.ok ?? 0, bad: memory?.bad ?? 0,
+      mast: count ? count.mastered / count.total : 0 };
   });
-  const total = study ? (study.total - study.remaining) / study.total
-    : rows.length ? rows.reduce((n, r) => n + r.mast, 0) / rows.length : 0;
   // 押注没了，结算页也就不再有"你押的档准不准"：现在只剩一个问题：
   // 这一局的伤害里，多少是你记住的，多少是你当时蒙对的那一下。
   const asks = G.runOk + G.runBad;
@@ -54,8 +54,10 @@ export function endRun(win: boolean, { preview = false, testReason = 'dead' }: {
   const weak = rows.reduce<ReportRow | null>((w, r) => (r.bad > (w?.bad ?? 0) ? r : w), null);
   let verdict: string;
   if (study) {
+    const chapter = currentStudyChapter();
     verdict = study.remaining
-      ? `全库已掌握 ${study.total - study.remaining} / ${study.total} 题。下一局从「${studyTopicLabel()}」继续，已掌握的题不再抽取。`
+      ? `全库已掌握 ${study.total - study.remaining} / ${study.total} 题。`
+        + (chapter ? `下一局从「${chapter.title}」继续首轮学习。` : '已覆盖全库，下一局继续复练未掌握题。')
       : '本局题库已经全部掌握，可以用测试模式检验记忆。';
   } else if (!asks) {
     verdict = '这一局一道题都没答。选牌并提交连招后，每张牌对应一道题。';
@@ -75,18 +77,16 @@ export function endRun(win: boolean, { preview = false, testReason = 'dead' }: {
   G.panel = {
     k: 'report',
     data: {
-      win,
+      win, bankId,
       ...(test ? { test } : {}),
       ...(G.practice && !study ? { practice: true } as const : {}),
       ...(study ? { study } : {}),
       mode: G.mode ? (MODE_BY_ID[G.mode]?.name ?? G.mode) : '无',
       stage: G.stage,
       stageTopic: G.stageTopic,
-      stageOk: G.stageOk,
-      stageBad: G.stageBad,
       floor: test ? test.kills : curFloor(),
       runOk: G.runOk, runBad: G.runBad, deckSize: G.deck.length,
-      mastery: total, rows,
+      mastery: total ? mastered / total : 0, rows,
       verdict, powers: G.powers, growth,
     },
   };

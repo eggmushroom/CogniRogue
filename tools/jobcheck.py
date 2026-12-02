@@ -17,6 +17,7 @@ from server import app as service
 from server.trace_report import summarize
 
 STEM = "In the source, what manages a Rust value?"
+REFRESH_STEM = "When its owner goes out of scope, what happens to the Rust value?"
 
 
 class Gateway(BaseHTTPRequestHandler):
@@ -56,9 +57,12 @@ class Gateway(BaseHTTPRequestHandler):
             reason = "tool_calls"
         else:
             assert any("Ownership" in row["content"] for row in messages if row["role"] == "tool")
+            stem, options, explain = (REFRESH_STEM, ["It is dropped", "It becomes immortal"],
+                                      "A Rust value is dropped when its owner goes out of scope.") if self.mode == 'refresh' else (
+                                      STEM, ["Ownership", "Randomness"], "Ownership manages each Rust value.")
             delta = {"content": json.dumps({"questions": [{
-                "knowledge": "Ownership", "stem": STEM, "options": ["Ownership", "Randomness"],
-                "answer": 0, "explain": "Ownership manages each Rust value.", "sectionIds": [key],
+                "knowledge": "Ownership", "stem": stem, "options": options,
+                "answer": 0, "explain": explain, "sectionIds": [key],
             }]})}
             reason = "stop"
         frame = json.dumps({"choices": [{"delta": delta, "finish_reason": reason}]})
@@ -127,7 +131,44 @@ def main():
                 assert trace["review"]["outcomes"] == {"pass": 1}, trace
                 failed_trace = summarize(service.job_trace.path_for(service.JOBS, second["traceId"]))
                 assert failed_trace["review"]["failureCodes"] == {"balance": 1}, failed_trace
-                print("Offline worker integration passed (generation balance -> review balance -> persisted question and linked trace).")
+                topic_id = planned['plan']['topics'][0]['id']
+                original = bank.read_text(encoding='utf-8')
+                qid = re.search(r'^\^ (\S+)$', original, re.M)[1]
+                completion = service.AnswersInput(v=2, bankId=doc_id, events=[service.AnswerEventInput(
+                    id='topic-finished', type='answer', runId='run-study', topic=topic_id,
+                    qid=qid, right=False, choice=2, completedTopicSize=1,
+                )])
+                Gateway.mode = 'refresh'
+                with patch.dict(os.environ, {'GEN_API_KEY': ''}), patch.object(service, 'study_refill_wakeup', threading.Event()):
+                    assert service.save_answers(completion)['written'] == 1
+                    assert not any(job.get('trigger') == 'topic-complete' for job in service.list_jobs())
+                    stop = threading.Event()
+                    recovery = threading.Thread(target=service.run_study_refill_recovery, args=(stop,), daemon=True)
+                    recovery.start()
+                    try:
+                        service.save_config(service.ConfigInput(baseUrl=url, model=env['GEN_MODEL'], key=env['GEN_API_KEY']))
+                        deadline = time.monotonic() + 15
+                        automatic = []
+                        while time.monotonic() < deadline:
+                            automatic = [job for job in service.list_jobs() if job.get('trigger') == 'topic-complete']
+                            if automatic:
+                                break
+                            time.sleep(0.025)
+                        auto, = automatic
+                        auto = wait(auto['id'])
+                    finally:
+                        stop.set()
+                        service.study_refill_wakeup.set()
+                        recovery.join(timeout=5)
+                assert auto['topic'] == 0
+                assert auto['state'] == 'done' and auto['progress']['written'] == 1, auto
+                updated = bank.read_text(encoding='utf-8')
+                assert STEM in updated and REFRESH_STEM in updated
+                progress = json.loads((root / 'memory' / doc_id / f'{topic_id}.progress.json').read_text(encoding='utf-8'))
+                assert progress['stats'][qid]['bad'] == 1, progress
+                assert service.save_answers(completion)['written'] == 0
+                assert len([job for job in service.list_jobs() if job.get('trigger') == 'topic-complete']) == 1
+                print("Offline worker integration passed (failed generation/review, retry, recover acknowledged topic after model configuration).")
         finally:
             gateway.shutdown()
 

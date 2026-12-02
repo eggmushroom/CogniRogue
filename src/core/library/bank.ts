@@ -61,7 +61,7 @@ export function mergePacks(texts: string[], name = '合集题库'): string {
   return `# ${name}\n\n${body}`;
 }
 
-type BankRead = { ok: true; msg: string; bank: QuestionBank } | { ok: false; msg: string };
+type BankRead = { ok: true; msg: string; bank: QuestionBank } | { ok: false; msg: string; missing?: boolean };
 
 /**
  * 读取外部题库：**只校验格式，不校验主题**。
@@ -133,8 +133,9 @@ interface ShippedBank {
 
 let shipped: ShippedBank | null = null;
 
-/** 服务端导入或生成的题库。 */
-let remoteRows: Array<{ id: string; name: string; total: number; topics: number }> = [];
+/** 最新有效快照按题库编号缓存，不依赖首页选中的题库。 */
+const remoteSnapshots = new Map<string, { version: number; result: BankRead; shape: ReturnType<typeof shapeOf> }>();
+let bankReadVersion = 0;
 let documents: RemoteDocument[] = [];
 export const listDocuments = (): readonly RemoteDocument[] => documents;
 export async function refreshDocuments(): Promise<void> {
@@ -155,8 +156,15 @@ const shapeOf = (b: QuestionBank) => ({
 
 export function activeBankId(): string {
   const id = selectedBankId;
-  if (shipped?.id === id || remoteRows.some((bank) => bank.id === id)) return id;
+  if (shipped?.id === id || remoteSnapshots.get(id)?.result.ok) return id;
   return shipped?.id || 'words';
+}
+
+export function bankSnapshot(id: string): QuestionBank | undefined {
+  if (id === activeBankId()) return BANK;
+  if (shipped?.id === id) return shipped.bank;
+  const saved = remoteSnapshots.get(id)?.result;
+  return saved?.ok ? saved.bank : undefined;
 }
 
 export interface BankRow {
@@ -177,8 +185,9 @@ export function listBanks(): BankRow[] {
     id: shipped.id, name: shipped.name, total: shipped.total, topics: shipped.topics,
     on: shipped.id === on, builtin: true,
   }] : [];
-  for (const b of remoteRows) {
-    rows.push({ id: b.id, name: b.name, total: b.total, topics: b.topics, on: b.id === on, builtin: false, remote: true });
+  for (const [id, { result, shape }] of remoteSnapshots) {
+    if (!result.ok) continue;
+    rows.push({ id, name: result.bank.name, ...shape, on: id === on, builtin: false, remote: true });
   }
   return rows;
 }
@@ -194,13 +203,43 @@ export function initBank(id: string, md: string): void {
 export async function readBank(id: string): Promise<BankRead> {
   if (shipped?.id === id) return { ok: true, bank: shipped.bank, msg: shipped.msg };
   const text = await remoteBankText(id);
-  if (!text) return { ok: false, msg: '服务没有回答，这份题库取不到 —— 服务是不是停了？内置题库不受影响。' };
+  if (text === null) return { ok: false, missing: true, msg: '这份题库不存在或已删除。' };
+  if (text === undefined) return { ok: false, msg: '服务没有回答，这份题库取不到 —— 服务是不是停了？内置题库不受影响。' };
   return parseBank(text);
+}
+
+function forgetRemoteBank(id: string, version: number) {
+  const result = { ok: false, missing: true, msg: '这份题库不存在或已删除。' } as const;
+  remoteSnapshots.set(id, { version, result, shape: { total: 0, topics: 0 } });
+  if (selectedBankId === id && shipped) setActiveBank(shipped.id, shipped.bank);
+  return result;
+}
+
+async function readBankSnapshot(id: string): Promise<BankRead> {
+  if (shipped?.id === id) return readBank(id);
+  const version = ++bankReadVersion;
+  const result = await readBank(id);
+  const cached = remoteSnapshots.get(id);
+  // 一个较早开始的请求不能覆盖后来成功读到的题库。
+  if (cached && cached.version > version) return cached.result;
+  if (result.ok) {
+    remoteSnapshots.set(id, { version, result, shape: shapeOf(result.bank) });
+    if (selectedBankId === id) BANK = result.bank;
+  } else if (result.missing) {
+    return forgetRemoteBank(id, version);
+  }
+  return result;
+}
+
+/** 单独刷新指定题库：不切换题库；暂时读失败时，保留先前有效快照。 */
+export async function refreshBank(id: string): Promise<'ready' | 'missing' | 'retry'> {
+  const result = await readBankSnapshot(id);
+  return result.ok ? 'ready' : result.missing ? 'missing' : 'retry';
 }
 
 /** 用户退出页面后，迟到的原文不能覆盖后来选中的题库。 */
 export async function useBank(id: string, stillSelected = () => true): Promise<BankRead> {
-  const result = await readBank(id);
+  const result = await readBankSnapshot(id);
   if (!stillSelected()) return { ok: false, msg: '' };
   if (result.ok) setActiveBank(id, result.bank);
   return result;
@@ -211,11 +250,6 @@ export async function useBank(id: string, stillSelected = () => true): Promise<B
  */
 export async function refreshServiceInfo(): Promise<boolean> {
   serviceInfoNow = await serviceInfo();
-  if (!serviceInfoNow) {
-    remoteRows = [];
-    documents = [];
-    if (shipped) setActiveBank(shipped.id, shipped.bank);
-  }
   return !!serviceInfoNow;
 }
 
@@ -228,37 +262,21 @@ export async function refreshServiceInfo(): Promise<boolean> {
  */
 export async function refreshRemoteBanks(): Promise<number> {
   if (!(await refreshServiceInfo())) return 0;
-  await refreshDocuments();
-
-  const rows: typeof remoteRows = [];
-  for (const b of await remoteBanks()) {
-    if (shipped?.id === b.id) continue;
-    const text = await remoteBankText(b.id);
-    if (!text) continue;
-    try {
-      const qb = parseAnyQuestionBank(text);
-      const shape = shapeOf(qb);
-      // 0 道题的题库不列：生成任务失败时也会留下一个空文件，列出来只会让人点进去看空
-      if (!shape.total) continue;
-      rows.push({ id: b.id, name: qb.name || b.name, ...shape });
-    } catch {
-      continue;
-    }
+  const version = ++bankReadVersion;
+  const [rows] = await Promise.all([remoteBanks(), refreshDocuments()]);
+  if (!rows) return 0;
+  const ids = new Set(rows.map(row => row.id).filter(id => id !== shipped?.id));
+  for (const [id, snapshot] of remoteSnapshots) {
+    if (!ids.has(id) && snapshot.version <= version) forgetRemoteBank(id, version);
   }
-  remoteRows = rows;
-
-  const want = activeBankId();
-  if (want && rows.some((r) => r.id === want)) {
-    await useBank(want, () => activeBankId() === want);
-  }
-  return rows.length;
+  for (const id of ids) await refreshBank(id);
+  return [...ids].filter(id => remoteSnapshots.get(id)?.result.ok).length;
 }
 
 export async function removeServiceBank(id: string): Promise<{ ok: boolean; msg: string }> {
-  const row = remoteRows.find((bank) => bank.id === id);
-  if (!row) return { ok: false, msg: '没有这份题库。' };
+  const bank = remoteSnapshots.get(id)?.result;
+  if (!bank?.ok) return { ok: false, msg: '没有这份题库。' };
   if (!(await deleteRemoteBank(id))) return { ok: false, msg: '题库没有删除，请检查本机服务。' };
-  remoteRows = remoteRows.filter((bank) => bank.id !== id);
-  if (selectedBankId === id && shipped) setActiveBank(shipped.id, shipped.bank);
-  return { ok: true, msg: `删除了「${row.name}」。` };
+  forgetRemoteBank(id, ++bankReadVersion);
+  return { ok: true, msg: `删除了「${bank.bank.name}」。` };
 }

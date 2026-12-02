@@ -11,6 +11,13 @@ export interface StageMemEntry {
   bad: number;
   q: Record<string, QStat>;
 }
+export type TopicMemory = Record<string, StageMemEntry>;
+export type BankMemory = Record<string, TopicMemory>;
+export interface LegacyStudyMemory {
+  topics: TopicMemory;
+  replayed: boolean;
+  reconciled: boolean;
+}
 
 export interface AnswerRecordBase {
   id: string;
@@ -22,14 +29,15 @@ export interface AnswerRecordBase {
 }
 
 export type AnswerRecord = AnswerRecordBase & (
-  | { type: 'answer'; right: boolean; choice: number }
+  | { type: 'answer'; right: boolean; choice: number; completedTopicSize?: number }
   | { type: 'reset' }
   | { type: 'archive' }
 );
 
-interface StudyState {
+export interface StudyState {
   pending: AnswerRecord[];
-  memory: Record<string, StageMemEntry>;
+  memory: BankMemory;
+  legacy?: LegacyStudyMemory;
 }
 
 export interface StudyRecovery extends StudyState {
@@ -38,16 +46,20 @@ export interface StudyRecovery extends StudyState {
 }
 
 interface PendingRow { seq: number; event: AnswerRecord }
-type MemoryRow = { topic: string; ok: number; bad: number } | { topic: string; qid: string; stat: QStat };
+type MemoryRow = { bankId?: string; topic: string } &
+  ({ ok: number; bad: number } | { qid: string; stat: QStat });
+type StoredMemory = MemoryRow | true | { legacy: LegacyStudyMemory };
 const DB = 'cognirogue-study';
 const PENDING = 'pending';
 const MEMORY = 'memory';
 const MIGRATED = 'ready';
+const LEGACY = 'unscoped-archive';
 
 interface StudyChange {
   put?: readonly AnswerRecord[];
   remove?: readonly string[];
-  progress?: { topic: string; qid: string; entry: StageMemEntry };
+  progress?: { bankId: string; topic: string; qid: string; entry: StageMemEntry };
+  replaceMemory?: Pick<StudyState, 'memory' | 'legacy'>;
   clear?: boolean;
 }
 
@@ -58,9 +70,10 @@ export interface StudyStore {
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB, 1);
+    const request = indexedDB.open(DB, 2);
     let blocked = false;
-    request.onupgradeneeded = () => {
+    request.onupgradeneeded = (event) => {
+      if (event.oldVersion > 0) return;
       request.result.createObjectStore(PENDING);
       request.result.createObjectStore(MEMORY);
     };
@@ -84,21 +97,38 @@ function transactionDone(tx: IDBTransaction): Promise<void> {
   });
 }
 
-function writeProgress(memory: IDBObjectStore, topic: string, qid: string, stat: QStat | undefined) {
-  const key = [topic, qid];
-  if (stat) memory.put({ topic, qid, stat } satisfies MemoryRow, key);
+function writeProgress(memory: IDBObjectStore, bankId: string, topic: string, qid: string, stat: QStat | undefined) {
+  const key = [bankId, topic, qid];
+  if (stat) memory.put({ bankId, topic, qid, stat } satisfies MemoryRow, key);
   else memory.delete(key);
 }
 
-function restoreMemory(rows: readonly (MemoryRow | true)[]) {
-  const restored: StudyState['memory'] = Object.create(null);
+function restoreMemory(rows: readonly StoredMemory[]): Pick<StudyState, 'memory' | 'legacy'> {
+  const memory: BankMemory = Object.create(null);
+  const unscoped: TopicMemory = Object.create(null);
+  let legacy: LegacyStudyMemory | undefined;
   for (const row of rows) {
     if (row === true) continue;
-    const entry = restored[row.topic] ??= { ok: 0, bad: 0, q: Object.create(null) };
+    if ('legacy' in row) { legacy = row.legacy; continue; }
+    const topics = row.bankId ? (memory[row.bankId] ??= Object.create(null)) : unscoped;
+    const entry = topics[row.topic] ??= { ok: 0, bad: 0, q: Object.create(null) };
     if ('qid' in row) entry.q[row.qid] = row.stat;
     else { entry.ok = row.ok; entry.bad = row.bad; }
   }
-  return restored;
+  return { memory, legacy: legacy ?? (Object.keys(unscoped).length
+    ? { topics: unscoped, replayed: false, reconciled: false } : undefined) };
+}
+
+function replaceMemory(store: IDBObjectStore, data: Pick<StudyState, 'memory' | 'legacy'>) {
+  store.clear();
+  store.put(true, MIGRATED);
+  if (data.legacy) store.put({ legacy: data.legacy } satisfies StoredMemory, LEGACY);
+  for (const [bankId, topics] of Object.entries(data.memory)) {
+    for (const [topic, { q, ok, bad }] of Object.entries(topics)) {
+      store.put({ bankId, topic, ok, bad } satisfies MemoryRow, [bankId, topic]);
+      for (const [qid, stat] of Object.entries(q)) writeProgress(store, bankId, topic, qid, stat);
+    }
+  }
 }
 
 /** 迁移标记与数据同事务提交；失败时旧存档未被改动，可重新迁移。 */
@@ -123,7 +153,7 @@ export async function openStudyStore(loadLegacy: () => StudyState, recovery: Stu
     const tx = write();
     const pending = tx.objectStore(PENDING), memory = tx.objectStore(MEMORY);
     const pendingRead: IDBRequest<PendingRow[]> = pending.getAll();
-    const memoryRead: IDBRequest<(MemoryRow | true)[]> = memory.getAll();
+    const memoryRead: IDBRequest<StoredMemory[]> = memory.getAll();
     pendingRead.onsuccess = memoryRead.onsuccess = () => {
       if (pendingRead.readyState !== 'done' || memoryRead.readyState !== 'done') return;
       try {
@@ -132,17 +162,12 @@ export async function openStudyStore(loadLegacy: () => StudyState, recovery: Stu
           usedRecovery = recovery !== null;
           saved = recovery ?? loadLegacy();
           pending.clear();
-          memory.clear();
           for (const event of saved.pending) pending.put({ seq: sequence(event.id), event }, event.id);
-          for (const [topic, { q, ok, bad }] of Object.entries(saved.memory)) {
-            memory.put({ topic, ok, bad } satisfies MemoryRow, [topic]);
-            for (const [qid, stat] of Object.entries(q)) writeProgress(memory, topic, qid, stat);
-          }
-          memory.put(true, MIGRATED);
+          replaceMemory(memory, saved);
         } else {
           const sorted = pendingRead.result.sort((a, b) => a.seq - b.seq);
           for (const { event, seq } of sorted) { order.set(event.id, seq); lastSeq = seq; }
-          saved = { pending: sorted.map((r) => r.event), memory: restoreMemory(rows) };
+          saved = { pending: sorted.map((r) => r.event), ...restoreMemory(rows) };
         }
       } catch {
         tx.abort();
@@ -156,7 +181,7 @@ export async function openStudyStore(loadLegacy: () => StudyState, recovery: Stu
 
   const store: StudyStore = {
     close,
-    async update({ put, remove, progress, clear }) {
+    async update({ put, remove, progress, clear, replaceMemory: replacement }) {
       const tx = write();
       const done = transactionDone(tx);
       const pending = tx.objectStore(PENDING), memory = tx.objectStore(MEMORY);
@@ -169,10 +194,11 @@ export async function openStudyStore(loadLegacy: () => StudyState, recovery: Stu
         }
         for (const event of put ?? []) pending.put({ seq: sequence(event.id), event }, event.id);
         for (const id of remove ?? []) { pending.delete(id); order.delete(id); }
+        if (replacement) replaceMemory(memory, replacement);
         if (progress) {
-          const { topic, qid, entry: { ok, bad, q } } = progress;
-          memory.put({ topic, ok, bad } satisfies MemoryRow, [topic]);
-          writeProgress(memory, topic, qid, q[qid]);
+          const { bankId, topic, qid, entry: { ok, bad, q } } = progress;
+          memory.put({ bankId, topic, ok, bad } satisfies MemoryRow, [bankId, topic]);
+          writeProgress(memory, bankId, topic, qid, q[qid]);
         }
       } catch {
         tx.abort();

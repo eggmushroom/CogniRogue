@@ -1,58 +1,99 @@
-import type { StageDigest } from '../model/types';
 import { readStore, removeStore, storeAvailable, writeStore } from '../infra/storage';
 import { openStudyStore } from '../infra/study-store';
-import type { AnswerRecord, AnswerRecordBase, StageMemEntry, StudyRecovery, StudyStore } from '../infra/study-store';
+import type { AnswerRecord, AnswerRecordBase, BankMemory, LegacyStudyMemory, StageMemEntry, StudyRecovery, StudyState, StudyStore, TopicMemory } from '../infra/study-store';
 import { G } from '../infra/state';
 import { activeBankId } from './bank';
+import { remoteProgressEvents, type ProgressEvent } from './remote';
 
 const ANSWERS_KEY = 'cognirogue.answers.pending.v2';
 const MEMORY_KEY = 'cognirogue.stage-memory.v2';
 const RECOVERY_KEY = 'cognirogue.study-recovery.v3';
 
+export const ANSWER_RUN_LIMIT = 50;
+
 type NewAnswerRecord = Omit<AnswerRecordBase, 'id' | 'archived'> & (
-  | { type: 'answer'; right: boolean; choice: number }
+  | { type: 'answer'; right: boolean; choice: number; completedTopicSize?: number }
   | { type: 'reset' }
-  | { type: 'archive' }
 );
 
 let history: AnswerRecord[] = [];
-export let STAGE_MEM: Record<string, StageMemEntry> = Object.create(null);
+let memoryByBank: BankMemory = Object.create(null);
+let legacyMemory: LegacyStudyMemory | undefined;
 let disk: StudyStore | undefined;
 let loading: Promise<void> | undefined;
 let loadedFromDb = false;
+let standaloneHistory = false;
 
 /** 开局前读完迁移/恢复，之后规则和界面一律同步读内存。 */
-export function initStudyMemory(): Promise<void> {
+export function initStudyMemory(standalone = false): Promise<void> {
   return loading ??= (async () => {
+    standaloneHistory = standalone;
     const recovery = loadRecovery();
-    const legacy = () => ({ pending: loadAnswerHistory(), memory: loadStageMemory() });
+    const legacy = () => unscopedState(loadAnswerHistory(), loadStageMemory());
     const opened = await openStudyStore(legacy, recovery).catch(() => null);
-    const { pending, memory } = opened?.saved ?? recovery ?? legacy();
+    const { pending, memory, legacy: unscoped } = opened?.saved ?? recovery ?? legacy();
     history = pending;
-    STAGE_MEM = memory;
+    memoryByBank = Object.assign(Object.create(null), memory);
+    legacyMemory = unscoped;
     disk = opened?.store;
     loadedFromDb = !!opened || !!recovery?.fromDb;
     if (opened?.usedRecovery) removeStore(RECOVERY_KEY);
+    if (standalone) {
+      const remove = pruneStandaloneHistory();
+      if (remove.length) await persist({ remove });
+    }
+    if (!unscoped || unscoped.reconciled) return;
+    const ledger = standalone ? null : await remoteProgressEvents();
+    if (standalone) {
+      // The file:// edition has only the built-in bank and cannot use the API.
+      memoryByBank.words ??= unscoped.topics;
+      legacyMemory = undefined;
+    } else if (ledger) {
+      memoryByBank = Object.create(null);
+      const seen = new Set<string>();
+      for (const event of ledger) {
+        applyRecord(event);
+        seen.add(JSON.stringify([event.bankId, event.id]));
+      }
+      for (const event of history) {
+        if (!seen.has(JSON.stringify([event.bankId, event.id]))) applyRecord(event);
+      }
+      unscoped.reconciled = true;
+    } else if (!unscoped.replayed) {
+      for (const event of history) applyRecord(event);
+      unscoped.replayed = true;
+    } else {
+      return;
+    }
+    await persist({ replaceMemory: { memory: memoryByBank, legacy: legacyMemory } });
   })();
+}
+
+function unscopedState(pending: AnswerRecord[], topics: TopicMemory): StudyState {
+  return { pending, memory: Object.create(null), legacy: Object.keys(topics).length || pending.length
+    ? { topics, replayed: false, reconciled: false } : undefined };
 }
 
 function loadRecovery(): StudyRecovery | null {
   try {
-    const saved: StudyRecovery | null = JSON.parse(readStore(RECOVERY_KEY) ?? 'null');
-    return saved && Array.isArray(saved.pending) && saved.memory ? saved : null;
+    const saved = JSON.parse(readStore(RECOVERY_KEY) ?? 'null');
+    if (!saved || !Array.isArray(saved.pending) || !saved.memory) return null;
+    return saved.version === 4 ? saved : { ...unscopedState(saved.pending, saved.memory), fromDb: saved.fromDb };
   } catch { return null; }
 }
 
 function saveRecovery() {
   if (!storeAvailable()) return;
-  const snapshot: StudyRecovery = { pending: history, memory: STAGE_MEM, fromDb: loadedFromDb };
+  const snapshot: StudyRecovery & { version: 4 } = {
+    version: 4, pending: history, memory: memoryByBank, legacy: legacyMemory, fromDb: loadedFromDb,
+  };
   if (!writeStore(RECOVERY_KEY, JSON.stringify(snapshot))) console.warn('答题存储不可用，本次变更只保留在内存中');
 }
 
 function persist(change: Parameters<StudyStore['update']>[0]) {
   const store = disk;
   if (!store) { saveRecovery(); return; }
-  void store.update(change).catch(() => {
+  return store.update(change).catch(() => {
     if (disk !== store) return;
     store.close();
     disk = undefined;
@@ -61,29 +102,46 @@ function persist(change: Parameters<StudyStore['update']>[0]) {
   });
 }
 
-function applyRecord(record: AnswerRecord) {
+function applyRecord(record: AnswerRecord | ProgressEvent) {
   if (record.type === 'archive') return;
-  const e = stageMemOf(record.topic);
+  const e = stageMemOf(record.topic, record.bankId);
   if (record.type === 'reset') {
     delete e.q[record.qid];
     return;
   }
-  const field = record.right ? 'ok' : 'bad';
+  if (record.right == null) return;
+  const right = Boolean(record.right);
+  const field = right ? 'ok' : 'bad';
   e[field] += 1;
-  const stat = (e.q[record.qid] ??= { ok: 0, bad: 0, attempts: [] });
+  if (!Object.hasOwn(e.q, record.qid)) {
+    Object.defineProperty(e.q, record.qid, { value: { ok: 0, bad: 0, attempts: [] }, writable: true, enumerable: true, configurable: true });
+  }
+  const stat = e.q[record.qid];
   stat[field] += 1;
-  stat.attempts.push(record.choice);
-  stat.lastRight = record.right;
+  if (record.choice != null) stat.attempts.push(record.choice);
+  stat.lastRight = right;
 }
 
-export function stageMemOf(topic: string): StageMemEntry {
-  if (!STAGE_MEM[topic]) STAGE_MEM[topic] = { ok: 0, bad: 0, q: Object.create(null) };
-  return STAGE_MEM[topic];
+export const runMemoryBank = (): string => G.runBankId || activeBankId();
+
+export function readStageMemory(topic: string, bankId = runMemoryBank()): StageMemEntry | undefined {
+  const bank = memoryByBank[bankId];
+  return bank && Object.hasOwn(bank, topic) ? bank[topic] : undefined;
+}
+
+export function stageMemOf(topic: string, bankId = runMemoryBank()): StageMemEntry {
+  const existing = readStageMemory(topic, bankId);
+  if (existing) return existing;
+  const bank = memoryByBank[bankId] ??= Object.create(null);
+  const entry = { ok: 0, bad: 0, q: Object.create(null) };
+  Object.defineProperty(bank, topic, { value: entry, writable: true, enumerable: true, configurable: true });
+  return entry;
 }
 
 export function resetStageMemory() {
   history = [];
-  STAGE_MEM = Object.create(null);
+  memoryByBank = Object.create(null);
+  legacyMemory = undefined;
   persist({ clear: true });
 }
 
@@ -105,40 +163,48 @@ function loadStageMemory(): Record<string, StageMemEntry> {
   }
 }
 
+function pruneStandaloneHistory(): string[] {
+  const kept = new Set<string>();
+  const expired = new Set<string>();
+  for (let i = history.length - 1; i >= 0; i--) {
+    const { bankId, runId } = history[i];
+    if (!runId) continue;
+    const key = `${bankId}:${runId}`;
+    if (kept.has(key)) continue;
+    (kept.size < ANSWER_RUN_LIMIT ? kept : expired).add(key);
+  }
+  if (!expired.size) return [];
+  const remove: string[] = [];
+  history = history.filter(({ id, bankId, runId }) => {
+    if (!runId || !expired.has(`${bankId}:${runId}`)) return true;
+    remove.push(id);
+    return false;
+  });
+  return remove;
+}
+
 function appendRecord(record: NewAnswerRecord) {
   const id = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
-  const entry: AnswerRecord = { ...record, id, archived: record.type === 'archive' };
+  const entry: AnswerRecord = { ...record, id, archived: false };
+  const previous = history.at(-1);
   history.push(entry);
   applyRecord(entry);
-  persist({ put: [entry], progress: { topic: record.topic, qid: record.qid, entry: stageMemOf(record.topic) } });
+  // In source mode these rows are an upload queue, not the history store.
+  const remove = standaloneHistory && record.runId
+    && (record.runId !== previous?.runId || record.bankId !== previous.bankId)
+    ? pruneStandaloneHistory() : undefined;
+  persist({ put: [entry], remove, progress: {
+    bankId: record.bankId, topic: record.topic, qid: record.qid, entry: stageMemOf(record.topic, record.bankId),
+  } });
 }
 
 export function answerHistory(): Exclude<AnswerRecord, { type: 'archive' }>[] {
   return history.filter((record) => record.type !== 'archive');
 }
 
-/** Pending archive tombstones share the existing offline answer queue and retry policy. */
+/** 仍同步旧版本留下的归档事件，但新版本不再产生它们。 */
 export function pendingAnswerEvents(): AnswerRecord[] {
   return history;
-}
-
-export function archiveAnswerRun(runId: string, bankId?: string) {
-  const bank = bankId ?? history.find((record) => record.runId === runId)?.bankId ?? activeBankId();
-  const changed: AnswerRecord[] = [];
-  for (const record of history) {
-    if (record.runId === runId && record.bankId === bank && record.type !== 'archive' && !record.archived) {
-      record.archived = true;
-      changed.push(record);
-    }
-  }
-  if (!history.some((record) => record.type === 'archive' && record.runId === runId && record.bankId === bank)) {
-    const id = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
-    const event: AnswerRecord = { id, bankId: bank,
-      runId, type: 'archive', topic: '', qid: '', archived: true };
-    history.push(event);
-    changed.push(event);
-  }
-  if (changed.length) persist({ put: changed });
 }
 
 export function markAnswersUploaded(events: Array<{ id: string; archived: boolean }>) {
@@ -154,33 +220,29 @@ export function markAnswersUploaded(events: Array<{ id: string; archived: boolea
   persist({ remove });
 }
 
-/** 每次作答都更新掌握统计，并记录归档与同步状态。 */
-export function recordAnswer(a: { stageTopic: string; qid: string; right: boolean; choice: number }) {
+/** 每次作答都更新掌握统计，并排队同步。 */
+export function recordAnswer(a: { stageTopic: string; qid: string; right: boolean; choice: number; completedTopicSize?: number }) {
   appendRecord({ bankId: G.runBankId || activeBankId(), runId: G.runId || undefined,
-    type: 'answer', topic: a.stageTopic, qid: a.qid, right: a.right, choice: a.choice });
+    type: 'answer', topic: a.stageTopic, qid: a.qid, right: a.right, choice: a.choice,
+    ...(a.completedTopicSize === undefined ? {} : { completedTopicSize: a.completedTopicSize }) });
 }
 
-/**
- * 一道题累计**答对**过几次（只数对，不数错）。
- *
- * 读同一份掌握记录，不额外维护计数。不存在的题返回 0，不创建空条目。
- */
-export function rightCount(topic: string, qid: string): number {
-  return STAGE_MEM[topic]?.q[qid]?.ok ?? 0;
+/** 只读掌握记录，不为没答过的题创建空条目。 */
+export function questionProgress(topic: string, qid: string, bankId = runMemoryBank()) {
+  const questions = readStageMemory(topic, bankId)?.q;
+  return questions && Object.hasOwn(questions, qid) ? questions[qid] : undefined;
+}
+
+/** 累计答对次数。 */
+export function rightCount(topic: string, qid: string, bankId = runMemoryBank()): number {
+  return questionProgress(topic, qid, bankId)?.ok ?? 0;
 }
 
 /**
  * 一道题累计答错过几次。与答对次数一起用于掌握判定，走只读路径。
  */
-export function wrongCount(topic: string, qid: string): number {
-  return STAGE_MEM[topic]?.q[qid]?.bad ?? 0;
-}
-
-/** 最新一次作答的结果；旧记忆没有结果时，用历史上是否答对过兜底。 */
-export function lastAnswerRight(topic: string, qid: string): boolean | undefined {
-  const stat = STAGE_MEM[topic]?.q[qid];
-  if (!stat || stat.ok + stat.bad === 0) return undefined;
-  return stat.lastRight ?? (stat.ok > 0);
+export function wrongCount(topic: string, qid: string, bankId = runMemoryBank()): number {
+  return questionProgress(topic, qid, bankId)?.bad ?? 0;
 }
 
 /**
@@ -192,13 +254,6 @@ export function lastAnswerRight(topic: string, qid: string): boolean | undefined
  */
 export function clearQuestionMemory(bankId: string, topic: string, qid: string): void {
   appendRecord({ bankId, type: 'reset', topic, qid });
-}
-
-/** 一章的摘要：只报正确率，结算页读它。 */
-export function stageDigest(topic: string): StageDigest {
-  const e = stageMemOf(topic);
-  const total = e.ok + e.bad;
-  return { ok: e.ok, bad: e.bad, mastery: total ? e.ok / total : 0 };
 }
 
 /**
@@ -216,6 +271,6 @@ export interface StudySnapshot {
 
 export const STUDY_SNAPSHOT_V = 2;
 
-export function studySnapshot(): StudySnapshot {
-  return { v: STUDY_SNAPSHOT_V, topics: STAGE_MEM };
+export function studySnapshot(bankId = runMemoryBank()): StudySnapshot {
+  return { v: STUDY_SNAPSHOT_V, topics: memoryByBank[bankId] ?? {} };
 }

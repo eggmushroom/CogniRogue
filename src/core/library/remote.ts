@@ -1,12 +1,13 @@
 /**
- * 本机题库服务的客户端。**前端只查询显示**：题库清单、原文、答题记账、
- * 文档生成与本局题池都由 FastAPI 服务提供（`server/app.py`，`npm run serve`）。
+ * 本机题库服务的客户端：查询题库和原文、同步作答、生成新题。
+ * 本局抽题由游戏独立完成，不依赖服务。
  *
  * 服务不在是**正常状态**，不是错误：`dist/index.html` 双击打开、没起服务，
  * 玩家仍可用随程序的英语题库。所以这里的每个函数失败都返回空值，不抛。
  */
 import { AGENTIC_OVERLAP_CHARS, AGENTIC_WINDOW } from '../model/plan';
-import type { Question, QuestionSource, QuestionSourceSection } from '../model/types';
+import type { QuestionSource, QuestionSourceSection } from '../model/types';
+import type { StudyRefillCandidate } from './prefetch';
 
 /**
  * 服务地址由 `main.ts` 按页面来源设置：
@@ -67,11 +68,11 @@ export interface RemoteBank {
   bytes: number;
 }
 
-async function get(path: string, ms: number): Promise<Response | null> {
+async function get(path: string, ms: number, allowMissing = false): Promise<Response | null> {
   if (!await serviceCompatible()) return null;
   try {
     const r = await fetch(serviceBase() + path, { signal: AbortSignal.timeout(ms) });
-    return r.ok ? r : null;
+    return r.ok || (allowMissing && r.status === 404) ? r : null;
   } catch {
     // 没服务、端口不对、超时、被浏览器拦了：都当"没有服务"，回落到内置题库
     return null;
@@ -93,22 +94,25 @@ async function post(path: string, body: unknown, ms: number): Promise<Response |
   }
 }
 
-export async function remoteBanks(ms = 2000): Promise<RemoteBank[]> {
+export async function remoteBanks(ms = 2000): Promise<RemoteBank[] | null> {
   const r = await get('/api/banks', ms);
-  if (!r) return [];
+  if (!r) return null;
   try {
     const list = (await r.json()) as unknown;
-    if (!Array.isArray(list)) return [];
+    if (!Array.isArray(list)) return null;
     return list.filter((b): b is RemoteBank =>
       !!b && typeof b.id === 'string' && typeof b.name === 'string');
   } catch {
-    return [];
+    return null;
   }
 }
 
-export async function remoteBankText(id: string, ms = 15000): Promise<string | null> {
-  const r = await get('/api/banks/' + encodeURIComponent(id), ms);
-  return r ? await r.text() : null;
+/** null = definitively absent; undefined = temporarily unreadable. */
+export async function remoteBankText(id: string, ms = 15000): Promise<string | null | undefined> {
+  const r = await get('/api/banks/' + encodeURIComponent(id), ms, true);
+  if (r?.status === 404) return null;
+  try { return r ? await r.text() : undefined; }
+  catch { return undefined; }
 }
 
 function questionSourcePath(bankId: string, topic: string, qid: string) {
@@ -161,8 +165,27 @@ export interface RemoteAnswerRecord {
 
 export interface RemoteAnswerRun { bankId: string; runId: string; latest: number; at: string; total: number; correct: number }
 
+export interface ProgressEvent {
+  id: string;
+  bankId: string;
+  topic: string;
+  qid: string;
+  type: 'answer' | 'reset';
+  right: boolean | number | null;
+  choice: number | null;
+}
+
+/** One-time migration from the ordered, bank-scoped local ledger. */
+export async function remoteProgressEvents(): Promise<ProgressEvent[] | null> {
+  const r = await get('/api/answers/progress-events', 4000);
+  try {
+    const rows = await r?.json() as unknown;
+    return Array.isArray(rows) ? rows as ProgressEvent[] : null;
+  } catch { return null; }
+}
+
 export async function remoteAnswerRuns(archived: boolean): Promise<RemoteAnswerRun[] | null> {
-  const r = await get(`/api/answers/runs?archived=${archived}&limit=100`, 5000);
+  const r = await get(`/api/answers/runs?archived=${archived}`, 5000);
   if (!r) return null;
   try {
     const rows = await r.json() as unknown;
@@ -172,24 +195,29 @@ export async function remoteAnswerRuns(archived: boolean): Promise<RemoteAnswerR
   }
 }
 
-export async function remoteAnswerRun(bankId: string, runId: string): Promise<RemoteAnswerRecord[]> {
-  const r = await get(`/api/answers/runs/${encodeURIComponent(bankId)}/${encodeURIComponent(runId)}?limit=100`, 5000);
-  if (!r) return [];
-  try { const rows = await r.json() as unknown; return Array.isArray(rows) ? rows as RemoteAnswerRecord[] : []; }
-  catch { return []; }
+export async function remoteAnswerRun(bankId: string, runId: string): Promise<RemoteAnswerRecord[] | null> {
+  const path = `/api/answers/runs/${encodeURIComponent(bankId)}/${encodeURIComponent(runId)}`;
+  const limit = 100;
+  const rows: RemoteAnswerRecord[] = [];
+  let before = '';
+  try {
+    for (;;) {
+      const r = await get(`${path}?limit=${limit}${before ? `&before=${before}` : ''}`, 5000);
+      if (!r) return null;
+      const page = await r.json() as RemoteAnswerRecord[];
+      if (!Array.isArray(page)) return null;
+      rows.push(...page);
+      if (page.length < limit) return rows;
+      // 详情接口按序号倒序分页，id 是原始序号的字符串，不能转成浮点数。
+      const cursor = page.at(-1)?.id;
+      if (!cursor || !/^\d+$/.test(cursor) || cursor === before) return null;
+      before = cursor;
+    }
+  } catch { return null; }
 }
 
-export interface RunPoolResult {
-  ok: boolean;
-  questions?: Question[];
-  error?: string;
-}
-
-export async function requestRunPool(input: {
-  bankId: string; topics: string[]; retired: string[]; quota: number;
-}): Promise<RunPoolResult> {
-  return postJson<RunPoolResult>('/api/run-pool', input, 25_000,
-    '本局题目没有取到，请检查本机题库服务后重试。');
+export function requestStudyRefill(bankId: string, topics: readonly StudyRefillCandidate[]) {
+  return postJson<{ ok: boolean; jobs?: JobState[]; deferred?: boolean; reason?: 'model' }>('/api/study/refill', { bankId, topics }, 8000, '预补题服务没有响应');
 }
 
 export async function importRemoteBank(text: string): Promise<{ ok: boolean; id?: string; name?: string; error?: string }> {
@@ -255,7 +283,11 @@ export interface RemoteDocument {
 
 export async function remoteDocuments(): Promise<RemoteDocument[]> {
   const r = await get('/api/docs', 3000);
-  return r ? await r.json() as RemoteDocument[] : [];
+  if (!r) return [];
+  try {
+    const rows = await r.json() as unknown;
+    return Array.isArray(rows) ? rows as RemoteDocument[] : [];
+  } catch { return []; }
 }
 
 export async function remoteDocument(id: string): Promise<(RemoteDocument & { plan?: PlanRemote; job?: JobState }) | null> {
@@ -418,11 +450,13 @@ export interface JobState {
   bankId?: string | null;
   planId?: string | null;
   topic?: number | null;
+  topicId?: string | null;
   name?: string | null;
   ms: number;
   tail: string;
   traceId?: string;
   retryOfJobId?: string;
+  trigger?: 'topic-complete' | 'topic-low-water';
   failure?: JobFailure;
   progress?: { phase: string; completed: number; total: number; label?: string; written?: number };
   activity?: JobActivity[];

@@ -8,6 +8,7 @@ interface AnswerEvent {
   runId?: string;
   right?: boolean;
   choice?: number;
+  completedTopicSize?: number;
   archived: boolean;
 }
 
@@ -27,7 +28,8 @@ export function takeAnswerUpload(now = Date.now()): AnswerUpload | null {
   if (!bankId) return null;
   const events = rows.filter((row) => row.bankId === bankId).map((row) =>
     row.type === 'answer'
-      ? { id: row.id, type: row.type, topic: row.topic, qid: row.qid, runId: row.runId, right: row.right, choice: row.choice, archived: row.archived }
+      ? { id: row.id, type: row.type, topic: row.topic, qid: row.qid, runId: row.runId, right: row.right, choice: row.choice,
+          archived: row.archived, completedTopicSize: row.completedTopicSize }
       : { id: row.id, type: row.type, topic: row.topic, qid: row.qid, runId: row.runId, archived: row.archived });
   sending = { v: 2, bankId, events };
   return sending;

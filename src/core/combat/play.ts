@@ -44,9 +44,9 @@ export function beginBattle(e: Foe) {
   startTurn();
 }
 
-/** 可出牌（基础/知识）同样需要作答；杂念始终不能进队列。 */
+/** 基础牌和知识牌共用题池；杂念始终不能进队列。 */
 export const canAsk = (id: CardId | null | undefined): boolean =>
-  Boolean(id && cardKind(defOf(id)) !== 'junk' && runPool().length);
+  Boolean(id && !G.studyTurnBlocked && cardKind(defOf(id)) !== 'junk' && runPool().length);
 
 function canPlan() {
   return G.screen === 'battle' && !!G.enemy && G.panel.k === 'none'
@@ -91,8 +91,16 @@ export function nextComboQuestion() {
   const idx = line.slots[line.at];
   const q = takeQuestion();
   if (!q) {
-    // 已学完整份题库也要能走完塔，不复用掌握题，不虚构答题结果。
-    if (G.practice?.study) for (let at = line.at; at < line.cards.length; at++) line.cards[at].result = 'direct';
+    if (G.practice?.study) {
+      if (G.studyTurnBlocked) {
+        // 题量不足不是答错：没配到题的牌回到手牌，不耗体力、不进弃牌堆。
+        line.slots.length = line.at;
+        line.cards.length = line.at;
+      } else {
+        // 全库均已掌握：继续走塔，但不再出题或虚构答案。
+        for (let at = line.at; at < line.cards.length; at++) line.cards[at].result = 'direct';
+      }
+    }
     return replayCombo(line);
   }
   let view = shuffleOptions(q);

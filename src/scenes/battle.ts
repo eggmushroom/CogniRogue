@@ -4,6 +4,7 @@ import { action, bar, cutRule, drawCard, icon, panel, text } from '../gfx/ui';
 import type { IconName } from '../gfx/ui';
 import { BATTLE_UI, battleCommand, battleFigure, battlePile, battleRail } from '../gfx/battle-ui';
 import { playBattleSound } from '../gfx/battle-audio';
+import { drawArtIcon } from '../gfx/art/icons';
 import { drawPowerIcon } from '../gfx/art/powers';
 import { onClick, hover, pointer, setInputLock } from '../input';
 import { groundGlow, shieldDome } from '../gfx/aura';
@@ -20,12 +21,14 @@ import { BOOST_CAP } from '../core/combat/link';
 import { boostText } from '../core/cards/synergy';
 import { cardKind, defOf, isUpgraded } from '../core/cards';
 import { curFloor } from '../core/map';
-import { currentStudyChapter, runQuestionProgress } from '../core/library';
-import { canEndTest, requestEndTest } from '../core/journey';
+import { runQuestionProgress, studyIsComplete } from '../core/library';
+import { canEndTest, canReturnHome, requestEndTest, requestReturnHome } from '../core/journey';
 import {
   canAsk, COMBO_STAMP_MS, COMBO_SWEEP_MS, comboSweepGap, endTurn, intentText, keepsComboCard, submitCombo, toggleCard,
 } from '../core/combat';
 import type { CardDef, Combo, Foe, Mech } from '../core/model';
+import { resetAnswerReviewScroll } from './overlay/answer-review';
+import { retryStudyRefill, studyRefillNotice } from './study-refill';
 
 /** 双方立绘与各自下方状态区的水平锚点。 */
 const BATTLE_AXIS = VW / 2;
@@ -50,7 +53,8 @@ const STATUS = { y: 642, w: 208, trackH: 22 };
 const TOPBAR = { x: 0, y: 0, w: VW, h: 56, inset: 32 };
 const DRAW_PILE = { x: 32, y: VH - 86, w: 144, h: 60 };
 const DISCARD_PILE = { ...DRAW_PILE, x: VW - DRAW_PILE.x - DRAW_PILE.w };
-const DECK = { x: VW - TOPBAR.inset - 118, y: 8, w: 118, h: 38 };
+const HOME = { x: VW - TOPBAR.inset - 118, y: 8, w: 118, h: 38 };
+const DECK = { ...HOME, x: HOME.x - HOME.w - 10 };
 const STAMINA = { x: DRAW_PILE.x + DRAW_PILE.w / 2, y: VH - 132, r: 27 };
 const END_TURN = { x: VW - 224, y: VH - 146, w: 192, h: 50 };
 const SUBMIT = { ...END_TURN, y: END_TURN.y - END_TURN.h - 10 };
@@ -126,8 +130,24 @@ export function drawBattle(t: number, dt: number, defeat = 0) {
 /** 操作栏、宝物和提示固定在画幅上，不跟随战场震动。 */
 export function drawBattleForeground(dt: number) {
   drawRelics();
+  advanceDiscards(dt);
   drawBattleDock();
-  drawDiscards(dt);
+  for (const f of discardFx) drawDiscardCard(f);
+  drawRefillHint();
+}
+
+function drawRefillHint() {
+  if (!G.practice?.study || !G.studyTurnBlocked || !G.hand.length || G.stamina <= 0 || !battleControlsReady()) return;
+  const notice = studyRefillNotice(G.runId, G.runBankId, G.topics);
+  if (!notice) return;
+  const w = 224, h = 28, x = QUEUE.x - w / 2, y = QUEUE.y + 22;
+  const lit = hover(x, y, w, h);
+  if (lit || notice.retryId) panel(x, y, w, h, { fill: BATTLE_UI.surface, stroke: BATTLE_UI.edge, radius: BATTLE_UI.radius });
+  const color = notice.failed ? C.red : lit ? C.ink : C.ink2;
+  text(notice.label, QUEUE.x, y + h / 2, { size: BATTLE_UI.label, color, align: 'center', maxW: w - 12 });
+  if (lit) battleTooltip = { cx: QUEUE.x, y: y + h + 6, title: notice.label, detail: notice.detail, color };
+  const id = notice.retryId;
+  if (id) onClick(x, y, w, h, () => void retryStudyRefill(id), 'retry-study-refill');
 }
 
 function battleProgress() {
@@ -149,12 +169,27 @@ export function drawBattleTopbar(interactive: boolean) {
     action(x + inset + 170, y + 8, 118, 38, '结束测试', requestEndTest,
       'ghost', { size: 14, disabled: !interactive || !canEndTest() });
   }
-
   icon('floor', BATTLE_AXIS - 40, cy, 16, C.goldDim);
   text(G.endless ? '场次' : '楼层', BATTLE_AXIS - 24, cy, { size: BATTLE_UI.label, color: C.ink2 });
   battleFigure(floor, BATTLE_AXIS + 24, cy, { color: C.gold, size: 21 });
 
   const divider = DECK.x - 181;
+  const reviewX = divider - 164, reviewW = 156;
+  const canReview = interactive && battleControlsReady() && (answered > 0 || G.runAnswers.length > 0);
+  if (canReview) {
+    const lit = hover(reviewX, DECK.y, reviewW, DECK.h);
+    panel(reviewX, DECK.y, reviewW, DECK.h, {
+      fill: lit ? BATTLE_UI.hover : BATTLE_UI.surface, stroke: lit ? C.goldDim : BATTLE_UI.edge,
+    });
+    drawArtIcon('records', divider - 148, cy, BATTLE_UI.icon, lit ? C.gold : C.goldDim);
+    onClick(reviewX, DECK.y, reviewW, DECK.h, () => {
+      if (!battleControlsReady()) return;
+      // 提交顺序比时间戳可靠；稳定分组后保留各组内的新到旧顺序。
+      const entries = G.runAnswers.slice().reverse().sort((a, b) => Number(a.right) - Number(b.right));
+      G.panel = { k: 'answer-review', entries, index: 0 };
+      resetAnswerReviewScroll();
+    }, '本局已答');
+  }
   text('本局已答', divider - 132, cy, { size: BATTLE_UI.label, color: C.ink2 });
   battleFigure(answered, divider - 20, cy, { align: 'right', size: 21 });
   g.fillStyle = BATTLE_UI.divider;
@@ -165,6 +200,8 @@ export function drawBattleTopbar(interactive: boolean) {
   drawPileControl(DECK, '牌组', 'deck', '查看本局牌组。', { marker: 'cards', count: G.deck.length, engraved: true },
     interactive && battleControlsReady(),
     () => { G.panel = { k: 'deck' }; });
+  action(HOME.x, HOME.y, HOME.w, HOME.h, '回到首页', requestReturnHome,
+    'ghost', { size: 14, disabled: !interactive || !canReturnHome() });
   g.restore();
 }
 
@@ -477,11 +514,11 @@ function drawBattleDock() {
     () => { G.panel = { k: 'pile', kind: 'draw' }; });
   drawPileControl(DISCARD_PILE, '弃牌堆', 'discard-pile', '点击查看弃置的牌。抽牌堆见底时会重新洗入。', {
     marker: 'discard', count: Math.max(0, G.discard.length + G.spentCards.length - incoming),
-    countColor: discardPulse > 0.4 ? C.gold : undefined,
+    landing: discardPulse,
   }, ready, () => { G.panel = { k: 'pile', kind: 'discard' }; });
 
   const queued = G.selected.length > 0;
-  const direct = queued && G.practice?.study && !currentStudyChapter();
+  const direct = queued && G.practice?.study && studyIsComplete();
   const command = ({ x, y, w, h }: BattleRect, label: string, key: string, primary: boolean, action: () => void) => {
     const lit = ready && hover(x, y, w, h);
     battleCommand(x, y, w, h, label, primary, ready, lit);
@@ -529,10 +566,18 @@ interface DrawFx {
 const pileCenter = ({ x, y, w, h }: BattleRect) => ({ x: x + w / 2, y: y + h / 2 });
 const DRAW_FROM = pileCenter(DRAW_PILE);
 export const DISCARD_TO = pileCenter(DISCARD_PILE);
-const DRAW_DUR = 0.27;
-const DRAW_GAP = 0.045;
+const DRAW_START: CardPose = { ...DRAW_FROM, rot: -0.26, scale: 0.30 };
+const DRAW_DUR = 0.30;
 const DISCARD_DUR = COMBO_SWEEP_MS / 1000;
-const DISCARD_GAP = 0.035;
+const smooth = (p: number) => p * p * (3 - 2 * p);
+const lerp = (from: number, to: number, p: number) => from + (to - from) * p;
+
+function cardArc(from: Point, to: Point, p: number, lift: number) {
+  return { x: lerp(from.x, to.x, p), y: lerp(from.y, to.y, p) - lift * 4 * p * (1 - p) };
+}
+
+/** 从牌背滑出，在弧线中段翻成正面，进入扇面前已经摊平。 */
+const drawFace = (p: number) => -Math.cos(Math.PI * clamp01((p - 0.14) / 0.51));
 
 /** 出牌在逻辑层是瞬时的；不补这段飞行，牌就是凭空消失。 */
 interface DiscardFx extends CardPose {
@@ -806,21 +851,23 @@ function syncHandFx(hand: string[], turn: number, line: Combo | null) {
   else {
     let laneOut = 0;
     const clearingHand = turnChanged || hand.length === 0;
-    for (let pi = 0; pi < prevHand.length; pi++) {
-      if (kept.has(pi) || !handFx[pi]) continue;
-      flyDiscard(handFx[pi], prevHand[pi], !withCard && clearingHand && laneOut === 0, -laneOut * DISCARD_GAP, true);
+    const leaving = prevHand.map((_, i) => i).filter(i => !kept.has(i) && handFx[i]?.age > 0);
+    const gap = comboSweepGap(leaving.length) / 1000;
+    for (const pi of leaving) {
+      flyDiscard(handFx[pi], prevHand[pi], !withCard && clearingHand && laneOut === 0, -laneOut * gap, true);
       laneOut += 1;
     }
   }
 
   let lane = 0;
+  const drawGap = Math.min(0.044, 0.16 / Math.max(1, hand.length - kept.size - 1));
   for (let j = 0; j < hand.length; j++) {
     if (nextFx[j]) continue;
     nextFx[j] = {
-      age: -lane * DRAW_GAP,
+      age: -lane * drawGap,
       cue: !withCard && lane === 0,
-      px: DRAW_FROM.x, py: DRAW_FROM.y,
-      shown: { ...DRAW_FROM, rot: -0.42, scale: 0.6 },
+      px: DRAW_START.x, py: DRAW_START.y,
+      shown: DRAW_START,
     };
     lane += 1;
   }
@@ -830,7 +877,7 @@ function syncHandFx(hand: string[], turn: number, line: Combo | null) {
 }
 
 interface HandCard { idx: number; id: string; fx: DrawFx; out: EffOut }
-interface FanCard extends HandCard { last: CardPose; flying: boolean; alpha: number }
+interface FanCard extends HandCard { last: CardPose; flying: boolean; face: number }
 interface QueuedCard extends HandCard { order: number; comboOrder: number; moving: boolean; applied: boolean }
 
 function advanceHandCards(dt: number, orders: ReadonlyMap<number, number>, hiddenSlots: ReadonlySet<number>,
@@ -840,6 +887,7 @@ function advanceHandCards(dt: number, orders: ReadonlyMap<number, number>, hidde
   const hidden = G.panel.k === 'question' && questionCard() ? G.panel.idx : -1;
   // 就算敌人这回合没出手，也先让弃牌碰到牌堆，再让抽牌飞出并发声。
   const holdDraw = FX.enemyBusy() || discardFx.some((f) => f.cue);
+  const still = reduceMotion();
   const staged: QueuedCard[] = [];
   const fan: FanCard[] = [];
   const values = new Map<string, EffOut>();
@@ -851,8 +899,9 @@ function advanceHandCards(dt: number, orders: ReadonlyMap<number, number>, hidde
     const fx = handFx[s.i];
     if (!fx) continue;
     // 排队中的牌也要推进 age；先 continue 再推进，牌会永远停在队列里，一手牌不落位。
-    if (!holdDraw) fx.age += dt;
-    if (fx.age < 0) continue; // 还在队列里，这张牌此刻不存在
+    const entering = fx.age < DRAW_DUR;
+    if (!holdDraw && entering) fx.age = still ? DRAW_DUR : Math.min(DRAW_DUR, fx.age + dt);
+    if (fx.age <= 0) continue; // 还在队列里，这张牌此刻不存在
     if (fx.cue && !holdDraw) {
       fx.cue = false;
       playBattleSound('draw');
@@ -869,40 +918,35 @@ function advanceHandCards(dt: number, orders: ReadonlyMap<number, number>, hidde
     }
     fx.out = out;
 
-    const { pose, flying, alpha } = advanceDrawPose(fx, s, dt);
+    const { pose, flying, face } = advanceDrawPose(fx, s, dt, entering, still);
     const offHand = !!fx.queueMove || order >= 0;
     const target = order >= 0 ? queuePose(order, orders.size, gap) : null;
     const last = fx.shown;
     fx.shown = moveViaQueue(fx, target, pose, dt);
     if (s.i === hidden) continue;
     if (offHand) staged.push({ idx: s.i, order, comboOrder, id, fx, moving: isQueueMoving(fx), out, applied: !!applied });
-    else fan.push({ idx: s.i, id, fx, last, flying, out, alpha });
+    else fan.push({ idx: s.i, id, fx, last, flying, out, face });
   }
   return { fan, staged };
 }
 
-function advanceDrawPose(fx: DrawFx, s: Slot, dt: number) {
+function advanceDrawPose(fx: DrawFx, s: Slot, dt: number, entering: boolean, still: boolean) {
   const flying = fx.age < DRAW_DUR;
   let px: number;
   let py: number;
   let rot = s.rot;
   let scale = 1;
-  let alpha = 1;
+  let face = 1;
 
-  if (flying) {
-    const p = clamp01(Math.max(0, fx.age) / DRAW_DUR);
-    const e = easeOut(p);
-    // 抛物线才有抽牌的重量；弧高错开，连抽不会叠成一条线。
-    const cx = (DRAW_FROM.x + s.x) / 2;
-    const cy = Math.min(DRAW_FROM.y, s.y) - (92 + (s.i % 3) * 24);
-    const iu = 1 - e;
-    px = iu * iu * DRAW_FROM.x + 2 * iu * e * cx + e * e * s.x;
-    py = iu * iu * DRAW_FROM.y + 2 * iu * e * cy + e * e * s.y;
-    rot = -0.42 + (s.rot + 0.42) * e;
-    scale = 0.6 + 0.4 * e + 0.05 * Math.sin(p * Math.PI);
-    alpha = 0.3 + 0.7 * Math.min(1, p * 2.6);
+  if (entering) {
+    const p = clamp01(fx.age / DRAW_DUR);
+    const e = smooth(p);
+    ({ x: px, y: py } = cardArc(DRAW_START, s, e, 52 + (s.i % 3) * 9));
+    rot = lerp(DRAW_START.rot, s.rot, e) - 0.16 * 4 * e * (1 - e);
+    scale = lerp(DRAW_START.scale, 1, smooth(clamp01(p / 0.9)));
+    face = drawFace(p);
   } else {
-    const k = reduceMotion() ? 1 : 1 - Math.exp(-dt * 18);
+    const k = still ? 1 : 1 - Math.exp(-dt * 18);
     px = fx.px + (s.x - fx.px) * k;
     py = fx.py + (s.y - fx.py) * k;
     // 收敛到实际落点，避免静止后窄牌边的热区仍在亚像素漂移。
@@ -912,7 +956,7 @@ function advanceDrawPose(fx: DrawFx, s: Slot, dt: number) {
   // 存归位位置而不是含悬停抬升的位置，否则一直悬停会把基准点越推越高。
   fx.px = px;
   fx.py = py;
-  return { pose: { x: px, y: py, scale, rot }, flying, alpha };
+  return { pose: { x: px, y: py, scale, rot }, flying, face };
 }
 
 function drawFanCards(fan: FanCard[], canPick: boolean) {
@@ -921,14 +965,14 @@ function drawFanCards(fan: FanCard[], canPick: boolean) {
   const lifted = topFirst.find(({ fx, flying }) => !flying && hoverCard(fx.shown))
     ?? topFirst.find(({ fx, last, flying }) => !flying && last.y < fx.shown.y - 30 && hoverCard(last));
   for (const s of fan) {
-    if (s !== lifted) drawBattleCard(s.fx.shown, s.id, s.out, false, s.alpha);
+    if (s !== lifted) drawBattleCard(s.fx.shown, s.id, s.out, false, false, s.face);
     if (canPick && !s.flying) bindHandCard(s.fx.shown, s.id, s.idx, s.fx, false);
   }
   if (lifted) {
     const home = lifted.fx.shown;
     const pose = { ...home, y: Math.min(home.y - HAND.lift, VH - HAND.h / 2 - 20), rot: home.rot * 0.4 };
     lifted.fx.shown = pose;
-    drawBattleCard(pose, lifted.id, lifted.out, true, lifted.alpha);
+    drawBattleCard(pose, lifted.id, lifted.out, true);
     bindHandCard(pose, lifted.id, lifted.idx, lifted.fx, false);
   }
 }
@@ -992,7 +1036,7 @@ function drawQueuedCards(staged: QueuedCard[], canPick: boolean, replay: Combo |
       pose = { ...home, x: home.x + shake, rot: home.rot + shake * 0.005 };
     }
     const exposed = focused ? HAND.w * QUEUE.scale : s.order >= 0 && s.order < count - 1 ? gap : undefined;
-    drawBattleCard(pose, s.id, s.out, focused || s === pointed || current, 1, s.applied);
+    drawBattleCard(pose, s.id, s.out, focused || s === pointed || current, s.applied);
     if (result) {
       const { x, y, w, h } = boundsOf(pose);
       drawCardStamp(x, y, w, h, result, p, exposed ?? w);
@@ -1025,20 +1069,34 @@ function drawHand(dt: number) {
   const { slots: queue, hidden } = queueState(line);
   const gap = queueGap(queue.length);
   const { fan, staged } = advanceHandCards(dt, queueOrders(queue), hidden, gap, replay);
-  const canPick = G.panel.k === 'none' && !G.busy && !line && !G.pending && G.stamina > 0;
-  if (canPick && !queue.length && G.hand.some(canAsk)) drawQueueSlot();
+  const canPlan = G.panel.k === 'none' && !G.busy && !line && !G.pending && G.stamina > 0;
+  const canPick = canPlan && !G.studyTurnBlocked;
+  if (canPlan && G.studyTurnBlocked && G.hand.length) {
+    text('本回合没有其他题，下回合继续', QUEUE.x, QUEUE.y, {
+      align: 'center', size: BATTLE_UI.label, color: C.dim,
+    });
+  } else if (canPick && !queue.length && G.hand.some(canAsk)) drawQueueSlot();
   drawFanCards(fan, canPick);
   drawQueuedCards(staged, canPick, replay, queue.length, gap);
 }
 
 const isQueueMoving = (fx: DrawFx) => !reduceMotion() && !!fx.queueMove && fx.queueMove.age < QUEUE_TRAVEL;
 
-function drawBattleCard(pose: CardPose, id: string, out: EffOut, highlighted: boolean, alpha: number, applied?: boolean) {
+function drawBattleCard(pose: CardPose, id: string, out: EffOut, highlighted: boolean, applied = false, face = 1) {
   g.save();
-  g.globalAlpha *= alpha;
   g.translate(pose.x, pose.y);
   g.rotate(pose.rot);
-  drawHandFace(pose.scale, defOf(id), out, isUpgraded(id), highlighted, applied);
+  if (face !== 1) g.scale(Math.max(0.055, Math.abs(face)), 1);
+  if (face < 0) {
+    g.scale(pose.scale, pose.scale);
+    panel(-HAND.w / 2, -HAND.h / 2, HAND.w, HAND.h, { fill: PRESS.card, stroke: C.goldDim });
+    panel(-HAND.w / 2 + 10, -HAND.h / 2 + 10, HAND.w - 20, HAND.h - 20, {
+      fill: PRESS.groove, stroke: withAlpha(C.gold, 0.26),
+    });
+    icon('cards', 0, 0, 45, C.goldDim);
+  } else {
+    drawHandFace(pose.scale, defOf(id), out, isUpgraded(id), highlighted, applied);
+  }
   g.restore();
 }
 
@@ -1092,9 +1150,9 @@ function drawStamp(x: number, y: number, result: 'right' | 'wrong', p: number, s
   g.restore();
 }
 
-/** 离手的牌加速下坠、缩小淡出，落到右下角弃牌堆；杂念也走这一条。 */
-function drawDiscards(dt: number) {
-  discardPulse = Math.max(0, discardPulse - dt * 2.4);
+/** 计数、落堆音和堆边反馈在同一帧更新，不在牌还在路上时提前加计数。 */
+function advanceDiscards(dt: number) {
+  discardPulse = Math.max(0, discardPulse - dt * 5);
 
   for (let i = discardFx.length - 1; i >= 0; i--) {
     const f = discardFx[i];
@@ -1105,34 +1163,30 @@ function drawDiscards(dt: number) {
       discardPulse = 1;
     }
   }
-  // 按原叠放顺序画；负 age 的牌仍在原位，不会闪一下或盖住相邻牌。
-  for (const f of discardFx) drawDiscardCard(f);
 }
 
-function discardPosition(f: DiscardFx, e: number) {
-  const cx = (f.x + DISCARD_TO.x) / 2;
-  const cy = Math.min(f.y, DISCARD_TO.y) + 46;
-  const iu = 1 - e;
+function discardPose(f: DiscardFx) {
+  const p = clamp01(f.age / DISCARD_DUR);
+  const travel = p * p * (2.6 - 1.6 * p);
+  // 手牌先轻抬再送走，高位的连招牌则沿较浅的弧线落下。
+  const lift = lerp(44, 18, clamp01(Math.abs(f.y - DISCARD_TO.y) / 320));
+  const tuck = smooth(clamp01((p - 0.24) / 0.76));
   return {
-    x: iu * iu * f.x + 2 * iu * e * cx + e * e * DISCARD_TO.x,
-    y: iu * iu * f.y + 2 * iu * e * cy + e * e * DISCARD_TO.y,
+    ...cardArc(f, DISCARD_TO, travel, lift),
+    rot: lerp(f.rot, 0.08, tuck) + 0.30 * 4 * travel * (1 - travel),
+    scale: lerp(f.scale, 0.25, tuck),
+    alpha: 1 - smooth(clamp01((p - 0.78) / 0.22)),
   };
 }
 
-const discardProgress = (f: DiscardFx) => clamp01(f.age / DISCARD_DUR);
-
 function drawDiscardCard(f: DiscardFx) {
-  const p = discardProgress(f);
-  const e = p * p;
-  const { x, y } = discardPosition(f, e);
-  const scale = f.scale + (0.38 - f.scale) * e;
-  const alpha = 1 - Math.max(0, (p - 0.74) / 0.26) * 0.9;
+  const { x, y, rot, scale, alpha } = discardPose(f);
   const w = HAND.w * scale;
   const h = HAND.h * scale;
   g.save();
   g.globalAlpha *= alpha;
   g.translate(x, y);
-  g.rotate(f.rot - 0.5 * e);
+  g.rotate(rot);
   const exposed = (f.stampExposure ?? HAND.w * f.scale) * scale / f.scale;
   drawHandFace(scale, f.card, f.out, f.up, false, f.applied);
   if (f.result) {
@@ -1141,12 +1195,14 @@ function drawDiscardCard(f: DiscardFx) {
   g.restore();
 }
 
-/** 调试/冒烟用：在飞的牌数量和弃牌动画的实际轨迹。 */
+/** 调试/冒烟用：在飞的牌数量以及实际绘制姿态。 */
 export function fxCount() {
   return {
     hand: handFx.length,
     discard: discardFx.length,
-    discardCards: discardFx.map((f) => discardPosition(f, discardProgress(f) ** 2)),
+    discardCards: discardFx.map(discardPose),
+    drawCards: handFx.flatMap((f, idx) => f.age > 0 && f.age < DRAW_DUR
+      ? [{ ...f.shown, idx, back: drawFace(f.age / DRAW_DUR) < 0 }] : []),
   };
 }
 
@@ -1203,11 +1259,11 @@ function resetHandFx() {
   queueCue = undefined;
   questionOrigin = null;
   discardFx.length = 0;
+  discardPulse = 0;
 }
 
 export function resetBattleView() {
   lastEnemy = null;
   resetHandFx();
-  discardPulse = 0;
   FX.clearFx();
 }
