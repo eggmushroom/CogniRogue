@@ -272,7 +272,7 @@ function readSnapshot(): Snapshot | null {
       && q.options.every((x) => typeof x === 'string') && Number.isInteger(q.answer)
       && typeof q.explain === 'string')) return null;
   if (!Number.isSafeInteger(s.runCursor) || s.runCursor < 0 || s.runCursor > s.runQuestions.length) return null;
-  if (s.practice && (!s.runQuestions.length || s.runQuestions.some(q => !s.topics.includes(q.topic)))) return null;
+  if (s.practice && s.runQuestions.some(q => !s.topics.includes(q.topic))) return null;
   if (s.qAnswered !== undefined &&
     (!isRecord(s.qAnswered) || !Object.values(s.qAnswered).every((value) => value === true))) return null;
   if (s.runAnswers !== undefined && (!Array.isArray(s.runAnswers) || !s.runAnswers.every(isRunAnswer))) return null;

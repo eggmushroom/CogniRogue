@@ -2,7 +2,9 @@ import { readStore, removeStore, storeAvailable, writeStore } from '../infra/sto
 import { openStudyStore } from '../infra/study-store';
 import type { AnswerRecord, AnswerRecordBase, BankMemory, LegacyStudyMemory, StageMemEntry, StudyRecovery, StudyState, StudyStore, TopicMemory } from '../infra/study-store';
 import { G } from '../infra/state';
-import { activeBankId } from './bank';
+import { activeBankId, bankSnapshot } from './bank';
+import { hasMastered } from './draw';
+import { BAL } from '../model/data';
 import { remoteProgressEvents, type ProgressEvent } from './remote';
 
 const ANSWERS_KEY = 'cognirogue.answers.pending.v2';
@@ -12,9 +14,12 @@ const RECOVERY_KEY = 'cognirogue.study-recovery.v3';
 export const ANSWER_RUN_LIMIT = 50;
 
 type NewAnswerRecord = Omit<AnswerRecordBase, 'id' | 'archived'> & (
-  | { type: 'answer'; right: boolean; choice: number; completedTopicSize?: number }
+  | { type: 'answer'; right: boolean; choice: number; completedTopicSize?: number; review?: boolean; answeredAt?: number; cycleAt?: number }
   | { type: 'reset' }
 );
+
+const REVIEW_DAYS = [1, 3, 7] as const;
+const DAY_MS = 86_400_000;
 
 let history: AnswerRecord[] = [];
 let memoryByBank: BankMemory = Object.create(null);
@@ -106,7 +111,9 @@ function applyRecord(record: AnswerRecord | ProgressEvent) {
   if (record.type === 'archive') return;
   const e = stageMemOf(record.topic, record.bankId);
   if (record.type === 'reset') {
-    delete e.q[record.qid];
+    Object.defineProperty(e.q, record.qid, {
+      value: { ok: 0, bad: 0, attempts: [], resetId: record.id }, writable: true, enumerable: true, configurable: true,
+    });
     return;
   }
   if (record.right == null) return;
@@ -117,9 +124,27 @@ function applyRecord(record: AnswerRecord | ProgressEvent) {
     Object.defineProperty(e.q, record.qid, { value: { ok: 0, bad: 0, attempts: [] }, writable: true, enumerable: true, configurable: true });
   }
   const stat = e.q[record.qid];
+  const wasMastered = hasMastered(stat);
   stat[field] += 1;
+  if (record.review) {
+    if (right) stat.reviewOk = (stat.reviewOk ?? 0) + 1;
+    else stat.reviewBad = (stat.reviewBad ?? 0) + 1;
+  }
   if (record.choice != null) stat.attempts.push(record.choice);
   stat.lastRight = right;
+  if (record.cycleAt != null) {
+    if (stat.regularCycle?.at !== record.cycleAt) stat.regularCycle = { at: record.cycleAt, margin: 0 };
+    if (!record.review) stat.regularCycle.margin += right ? 1 : -1;
+    return;
+  }
+  const at = record.answeredAt;
+  if (at != null && hasMastered(stat)) {
+    if (!wasMastered) stat.reviewStep = 0;
+    else if (record.review && at >= (stat.reviewDueAt ?? 0)) {
+      stat.reviewStep = right ? Math.min((stat.reviewStep ?? 0) + 1, REVIEW_DAYS.length - 1) : 0;
+    } else return;
+    stat.reviewDueAt = at + REVIEW_DAYS[stat.reviewStep]! * DAY_MS;
+  }
 }
 
 export const runMemoryBank = (): string => G.runBankId || activeBankId();
@@ -222,15 +247,32 @@ export function markAnswersUploaded(events: Array<{ id: string; archived: boolea
 
 /** 每次作答都更新掌握统计，并排队同步。 */
 export function recordAnswer(a: { stageTopic: string; qid: string; right: boolean; choice: number; completedTopicSize?: number }) {
-  appendRecord({ bankId: G.runBankId || activeBankId(), runId: G.runId || undefined,
+  const bankId = runMemoryBank();
+  const answeredAt = Date.now();
+  const progress = questionProgress(a.stageTopic, a.qid, bankId, answeredAt);
+  const review = hasMastered(progress);
+  appendRecord({ bankId, runId: G.runId || undefined,
     type: 'answer', topic: a.stageTopic, qid: a.qid, right: a.right, choice: a.choice,
+    answeredAt, ...(review ? { review } : {}), ...(progress?.cycleAt == null ? {} : { cycleAt: progress.cycleAt }),
     ...(a.completedTopicSize === undefined ? {} : { completedTopicSize: a.completedTopicSize }) });
 }
 
 /** 只读掌握记录，不为没答过的题创建空条目。 */
-export function questionProgress(topic: string, qid: string, bankId = runMemoryBank()) {
+export function questionProgress(topic: string, qid: string, bankId = runMemoryBank(), now = Date.now()):
+  (StageMemEntry['q'][string] & { regularMargin?: number; cycleAt?: number }) | undefined {
   const questions = readStageMemory(topic, bankId)?.q;
-  return questions && Object.hasOwn(questions, qid) ? questions[qid] : undefined;
+  const stat = questions && Object.hasOwn(questions, qid) ? questions[qid] : undefined;
+  if (!stat || !stat.ok && !stat.bad) return undefined;
+  const topics = bankSnapshot(bankId)?.agentQuestions;
+  if (!topics || !Object.hasOwn(topics, topic)) return stat;
+  const uses = topics[topic];
+  const use = Object.hasOwn(uses, qid) ? uses[qid] : undefined;
+  if (!use || (stat.resetId !== undefined && stat.resetId !== use.resetId)) {
+    return { ...stat, reviewDueAt: Infinity };
+  }
+  if (now < use.dueAt) return { ...stat, regularMargin: BAL.retireAt, reviewDueAt: Infinity };
+  return { ...stat, regularMargin: stat.regularCycle?.at === use.dueAt ? stat.regularCycle.margin : 0,
+    cycleAt: use.dueAt, reviewDueAt: Infinity };
 }
 
 /** 累计答对次数。 */

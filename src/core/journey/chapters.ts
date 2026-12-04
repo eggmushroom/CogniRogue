@@ -8,7 +8,7 @@ function chapterNumbers(title: string): number[] | null {
 }
 
 export function orderedStudyTopics(bank: QuestionBank): string[] {
-  const chapters = Object.keys(bank.byTopic).filter(topic => bank.byTopic[topic]?.length)
+  const chapters = Object.keys(bank.byTopic).filter(topic => bank.byTopic[topic]?.some(q => !q.disabled))
     .map(topic => ({ topic, title: bankTopicTitle(bank, topic) }));
   const numbered = chapters.map(ch => ({ ...ch, numbers: chapterNumbers(ch.title) }));
   // 生成题库可能按任务完成顺序追加。全都有明确编号时用章节号，否则尊重文件顺序。

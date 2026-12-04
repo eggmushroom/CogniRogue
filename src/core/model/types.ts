@@ -19,6 +19,7 @@ export interface Question {
    * 显式声明，解析期校验；出题视图只读这个标记，不猜选项文案。
    */
   noShuffle?: boolean;
+  disabled?: boolean;
 }
 
 /** 每次出题打乱选项后的视图；题面、判定、反馈必须读同一份。 */
@@ -34,11 +35,19 @@ export interface QView {
  * `issues` 非空时 `loadQuestionBank` 整体拒绝：写题人得知道自己哪一行错了。
  * 主题不存在时该章回退到全部题目，所以题库只限制格式，不限制主题。
  */
+export interface AgentQuestionUse {
+  dueAt: number;
+  step: number;
+  cycleAt?: number;
+  resetId?: string;
+}
+
 export interface QuestionBank {
   name: string;
   byTopic: Record<string, Question[]>;
   /** 格式问题（带行号与题目标识）。空数组 = 格式合格。 */
   issues: string[];
+  agentQuestions?: Record<string, Record<string, AgentQuestionUse>>;
 }
 
 /**

@@ -260,8 +260,8 @@ export const POWERS: PowerDef[] = [
   {
     id: 'slipcase', name: '书套', color: '#b58fb8',
     scope: 'fight',
-    card: '每场战斗第一次答错的那道题，不记进错题簿',
-    desc: '「遗忘」按错题簿挑主题；这一题不算。',
+    card: '每场首次答错时，「遗忘」忽略这次错答',
+    desc: '答题结果仍会写入学习记录。',
   },
   {
     id: 'scratch', name: '草稿纸', color: '#c8b08f',
@@ -324,7 +324,7 @@ export const POWERS: PowerDef[] = [
   {
     id: 'tab', name: '索引贴', color: '#c8a0b8',
     scope: 'always',
-    card: '回合结束时保留 2 点格挡',
+    card: '敌人行动后，最多保留 2 点剩余格挡',
     desc: '格挡只在这一处跨回合。',
   },
   {
@@ -351,9 +351,8 @@ export const POWERS: PowerDef[] = [
   {
     id: 'polish', name: '抛光布', color: '#c8c09a',
     scope: 'instant',
-    // card 原来写「精炼一张牌的加成 +2」，desc 写「之后每次精炼都多 +2」——
-    // 一句像一次性的，一句像常驻的。代码是 `G.upGrade`，常驻。
-    card: '之后每次精炼的加成 +2',
+    card: '精炼提高的伤害和格挡各再 +2',
+    desc: '立即惠及已精炼的牌，也适用于后来精炼的牌。',
   },
 
   /* ── 每场一次：答对 / 答错之外的时机 ── */
@@ -385,6 +384,7 @@ export const POWERS: PowerDef[] = [
     id: 'brush', name: '毛笔', color: '#b89070',
     scope: 'fight',
     card: '每场战斗第一次答对，这张牌额外结算一次',
+    desc: '锋芒和蓄势也会重复，自伤只扣一次。',
   },
 
   /* ── 每幕一次 ── */
@@ -429,7 +429,7 @@ export const POWERS: PowerDef[] = [
   {
     id: 'resin', name: '树脂', color: '#b8a070',
     scope: 'instant',
-    card: '所有基础牌立即精炼',
+    card: '立即精炼当前牌组的所有牌',
   },
 
   /* ── 局内节奏：结束回合、洗牌、效果放大 ── */

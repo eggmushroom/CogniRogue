@@ -3,12 +3,14 @@
 import json
 import re
 import sqlite3
+import time
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
 
 ANSWER_RUN_LIMIT = 50
+RETIRE_MARGIN = 3  # Same rule as BAL.retireAt and hasMastered in the game.
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -50,10 +52,11 @@ def append(db, bank_id, event, at):
     if event['type'] == 'archive':
         return 0
     cursor = db.execute("""
-        INSERT INTO answers (bankId, clientId, runId, topic, qid, type, choice, right, at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (bankId, clientId) DO NOTHING
+        INSERT INTO answers (bankId, clientId, runId, topic, qid, type, choice, right, at, review, answeredAt, cycleAt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (bankId, clientId) DO NOTHING
     """, (bank_id, event.get('clientId', event['id']), run_id, event['topic'], event['qid'],
-          event['type'], event.get('choice'), event.get('right'), at))
+          event['type'], event.get('choice'), event.get('right'), at, int(bool(event.get('review'))), event.get('answeredAt'),
+          event.get('cycleAt')))
     if cursor.rowcount and run_id:
         db.execute("""
             INSERT INTO runs (bankId, runId, latest, at, total, correct) VALUES (?, ?, ?, ?, ?, ?)
@@ -98,11 +101,16 @@ def connect(root: Path):
     root.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(root / 'ledger.sqlite3', timeout=10)) as db:
         db.row_factory = sqlite3.Row
-        if db.execute('PRAGMA user_version').fetchone()[0] < 5:
+        if db.execute('PRAGMA user_version').fetchone()[0] < 8:
             db.executescript(SCHEMA)
             with db:
                 db.execute('BEGIN IMMEDIATE')
                 version = db.execute('PRAGMA user_version').fetchone()[0]
+                if version < 7:
+                    db.execute('ALTER TABLE answers ADD COLUMN review INTEGER NOT NULL DEFAULT 0')
+                    db.execute('ALTER TABLE answers ADD COLUMN answeredAt INTEGER')
+                if version < 8:
+                    db.execute('ALTER TABLE answers ADD COLUMN cycleAt INTEGER')
                 if version == 0:
                     migrate(db, root)
                 if version < 3:
@@ -110,7 +118,12 @@ def connect(root: Path):
                 if version < 5:
                     db.execute('CREATE INDEX IF NOT EXISTS recent_runs ON runs (latest DESC) WHERE latest > 0')
                     prune_run_history(db)
-                    db.execute('PRAGMA user_version = 5')
+                if version < 6:
+                    db.execute('ALTER TABLE topic_refreshes ADD COLUMN retired INTEGER')
+                if version < 7:
+                    # The old pass threshold produced different retirement counts.
+                    db.execute('UPDATE topic_refreshes SET retired = NULL')
+                db.execute('PRAGMA user_version = 8')
         yield db
 
 
@@ -139,20 +152,25 @@ def details(root, bank_id, run_id, before, limit):
         """, (bank_id, run_id, before, limit))]
 
 
-def feedback(root, bank_id, topic_id, after):
+def feedback(root, bank_id, topic_id, after, *, include_retired=False, uses=None, now=None):
     with connect(root) as db:
+        db.execute('BEGIN')
         rows = [dict(row) for row in db.execute("""
             SELECT seq, qid, type, choice, right FROM answers
             WHERE bankId = ? AND topic = ? AND seq > ? ORDER BY seq
         """, (bank_id, topic_id, after))]
-        return {'v': 3, 'topicId': topic_id, 'after': after, 'through': rows[-1]['seq'] if rows else after, 'records': rows}
+        snapshot = {'v': 3, 'topicId': topic_id, 'after': after, 'through': rows[-1]['seq'] if rows else after, 'records': rows}
+        if include_retired:
+            _, retired, passed, cooling = topic_cycles(db, bank_id, topic_id, uses, now)
+            snapshot.update(retiredQids=sorted(retired), passedCycles=passed, coolingQids=sorted(cooling))
+        return snapshot
 
 
 def progress_events(root):
     """Ordered, bank-scoped attempts and resets for the one-time browser migration."""
     with connect(root) as db:
         return [dict(row) for row in db.execute("""
-            SELECT clientId AS id, bankId, topic, qid, type, choice, right
+            SELECT clientId AS id, bankId, topic, qid, type, choice, right, review, answeredAt, cycleAt
             FROM answers WHERE type IN ('answer', 'reset') ORDER BY seq
         """)]
 
@@ -174,28 +192,68 @@ def finish_study_refills(root, bank_id, signals):
                        ((bank_id, topic, qid, total) for topic, qid, total in signals))
 
 
-def topic_refresh_coverage(root, bank_id, plan_id, topic_id, revision, qids, *, prefetch_limit=0):
+def topic_cycles(db, bank_id, topic_id, uses, now=None):
+    now = time.time_ns() // 1_000_000 if now is None else now
+    rows = db.execute("""
+            WITH resets AS (
+                SELECT qid, MAX(seq) AS seq FROM answers
+                WHERE bankId = ? AND topic = ? AND type = 'reset' GROUP BY qid
+            ), uses AS (
+                SELECT key AS qid, json_extract(value, '$.resetId') AS resetId,
+                    json_extract(value, '$.dueAt') AS dueAt FROM json_each(?)
+            )
+            SELECT a.qid, last_reset.clientId AS resetId,
+                SUM(CASE WHEN a.review = 0 AND a.cycleAt IS u.dueAt AND (u.dueAt IS NULL OR a.answeredAt >= u.dueAt)
+                         THEN CASE a.right WHEN 1 THEN 1 ELSE -1 END ELSE 0 END) AS margin
+            FROM answers a LEFT JOIN resets r ON r.qid = a.qid
+            LEFT JOIN answers last_reset ON last_reset.seq = r.seq
+            LEFT JOIN uses u ON u.qid = a.qid AND u.resetId IS last_reset.clientId
+            WHERE a.bankId = ? AND a.topic = ? AND a.type = 'answer' AND a.seq > COALESCE(r.seq, 0)
+            GROUP BY a.qid
+    """, (bank_id, topic_id, json.dumps(uses or {}), bank_id, topic_id))
+    covered, retired, pending, cooling = set(), {}, {}, set()
+    for row in rows:
+        qid, reset_id = row['qid'], row['resetId']
+        covered.add(qid)
+        use = (uses or {}).get(qid)
+        if use and use.get('resetId') != reset_id:
+            use = None
+        if use and now < use['dueAt']:
+            cooling.add(qid)
+            retired[qid] = (use.get('cycleAt'), reset_id)
+        elif row['margin'] >= RETIRE_MARGIN:
+            step, cycle_at = (use['step'], use['dueAt']) if use else (-1, None)
+            retired[qid] = (cycle_at, reset_id)
+            pending[qid] = {'step': step, **({'cycleAt': cycle_at} if cycle_at is not None else {}),
+                            **({'resetId': reset_id} if reset_id is not None else {})}
+    return covered, retired, pending, cooling
+
+
+def topic_retirements(root, bank_id, topic_id, qids, uses=None):
     with connect(root) as db:
-        if db.execute('SELECT 1 FROM topic_refreshes WHERE bankId = ? AND planId = ? AND topicId = ? AND revision = ?',
-                      (bank_id, plan_id, topic_id, revision)).fetchone():
-            return None
-        covered = {row['qid'] for row in db.execute("""
-            SELECT qid FROM answers WHERE bankId = ? AND topic = ? GROUP BY qid
-            HAVING MAX(CASE WHEN type = 'answer' THEN seq ELSE 0 END) > MAX(CASE WHEN type = 'reset' THEN seq ELSE 0 END)
-        """, (bank_id, topic_id))} & qids
-        missing = len(qids) - len(covered)
-        if not missing:
-            return len(covered)
-        if not 1 <= missing <= prefetch_limit:
-            return None
-        # A worker may add only a few questions. Do not immediately ask again
-        # for the next revision unless the player has covered more questions.
-        previous = db.execute("""SELECT MAX(covered) FROM topic_refreshes
-            WHERE bankId = ? AND planId = ? AND topicId = ?""", (bank_id, plan_id, topic_id)).fetchone()[0]
-        return len(covered) if previous is None or len(covered) > previous else None
+        covered, retired, _, _ = topic_cycles(db, bank_id, topic_id, uses)
+        return len(covered.intersection(qids)), {qid: cycle for qid, cycle in retired.items() if qid in qids}
 
 
-def remember_topic_refresh(root, bank_id, plan_id, topic_id, revision, covered):
+def topic_question_progress(root, bank_id, topic_id, qids, uses=None):
+    covered, retired = topic_retirements(root, bank_id, topic_id, qids, uses)
+    return covered, len(retired)
+
+
+def can_refresh_topic(root, bank_id, plan_id, topic_id, revision):
+    with connect(root) as db:
+        previous = db.execute("""SELECT 1 FROM topic_refreshes
+            WHERE bankId = ? AND planId = ? AND topicId = ? AND revision = ?""",
+                              (bank_id, plan_id, topic_id, revision)).fetchone()
+        return previous is None
+
+
+def remember_topic_refresh(root, bank_id, plan_id, topic_id, revision, covered, retired):
     with connect(root) as db, db:
-        db.execute('INSERT OR IGNORE INTO topic_refreshes (bankId, planId, topicId, revision, covered) VALUES (?, ?, ?, ?, ?)',
-                   (bank_id, plan_id, topic_id, revision, covered))
+        db.execute("""
+            INSERT INTO topic_refreshes (bankId, planId, topicId, revision, covered, retired)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(bankId, planId, topicId, revision) DO UPDATE SET
+                covered = excluded.covered, retired = excluded.retired
+            WHERE topic_refreshes.retired IS NULL OR topic_refreshes.retired < excluded.retired
+        """, (bank_id, plan_id, topic_id, revision, covered, retired))

@@ -19,7 +19,7 @@ import type { LinkState } from './link';
  * 已经算好的每段伤害上。
  */
 export interface StrikeOpts {
-  /** 额外结算次数；毛笔使用。 */
+  /** 基础牌效的结算次数；毛笔使用。 */
   repeat?: number;
   /** 牌组、奖励、精炼预览只用常驻增益，不读瞬时战场资源。 */
   noBoost?: boolean;
@@ -36,7 +36,8 @@ export function planCardStrike(
   const card = defOf(id);
   const ctx = opts.noBoost ? EMPTY_LINK : state;
   const live = liveAmounts(card, ctx);
-  const proto = resolveEff(card.eff, card.effects, live.damage, live.block, opts.repeat ?? 1);
+  const repeat = opts.repeat ?? 1;
+  const proto = resolveEff(card.eff, card.effects, live.damage, live.block, repeat);
   const base = applyCardBonus(proto, rules);
   const attacking = base.hits.length > 0;
   const boost = ctx.nextBoost;
@@ -47,9 +48,9 @@ export function planCardStrike(
       () => (base.hits[0] + ctx.edge + (boost?.add ?? 0)) * (boost?.mul ?? 1)) : [],
     blk: base.blk * guardMul,
   };
-  const grant = boostGranted(card, base.blk, rules);
+  const grant = boostGranted(card, base.blk, rules, repeat);
   const next = nextBoostOf(boost, attacking, base.blk > 0, grant);
-  return { out, next, grant, edge: card.effects.edge ?? 0 };
+  return { out, next, grant, edge: (card.effects.edge ?? 0) * repeat };
 }
 
 export function planStrike(id: CardId, opts: StrikeOpts = {}): EffOut {

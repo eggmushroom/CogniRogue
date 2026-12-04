@@ -202,14 +202,19 @@ export function applyInstant(id: PowerId): InstantOut {
       return { note: got ? `卸下了 ${got} 张基础牌（牌组 ${G.deck.length} 张）` : '牌组里没有可卸的基础牌' };
     }
     case 'resin': {
-      const n = upgradeBasics();
-      return { note: n ? `${n} 张基础牌全部精炼` : '牌组里的基础牌已经全是精炼版' };
+      let refined = 0;
+      G.deck = G.deck.map((id) => {
+        if (isUpgraded(id)) return id;
+        refined += 1;
+        return upgradedId(id);
+      });
+      return { note: refined ? `已精炼 ${refined} 张牌` : '牌组里的牌已全部精炼' };
     }
     case 'polish': {
       // 抛光布抬的是「每张牌已经声明要加的那几格」：声明了 atk 就 atk 多给，
       // 声明了 blk 就 blk 多给。`applyUp()` 读 `G.upGrade` 折进去。
       G.upGrade = BAL.polishUp;
-      return { note: `以后每次精炼，攻 / 挡再多 +${BAL.polishUp}` };
+      return { note: `已精炼和后来精炼的牌，精炼提高的伤害和格挡各再 +${BAL.polishUp}` };
     }
     default:
       return { note: '' };
@@ -242,17 +247,6 @@ function removeBasics(n: number): number {
     left -= 1;
   }
   return n - left;
-}
-
-/** 把牌组里所有基础牌变成精炼版。返回真的变了几张。 */
-function upgradeBasics(): number {
-  let n = 0;
-  G.deck = G.deck.map((id: CardId) => {
-    if (!isBasicId(baseIdOf(id)) || isUpgraded(id)) return id;
-    n += 1;
-    return upgradedId(id);
-  });
-  return n;
 }
 
 /** 致死的那一下把它接住，返回 true 表示这一下没死。

@@ -2,10 +2,9 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
-import { BAL } from '../../src/core/model/data';
-import type { Question } from '../../src/core/model/types';
+import type { AgentQuestionUse, Question } from '../../src/core/model/types';
 import type { GenQuestion } from './emit';
-import { headingsOf, sliceLines } from './chunk';
+import { hasSourceBody, headingsOf, sliceLines } from './chunk';
 import { pageRange, type Plan, type PlanTopic } from './plan';
 
 export interface SourceSection {
@@ -15,6 +14,7 @@ export interface SourceSection {
   parentId?: string;
   pageFrom?: number;
   pageTo?: number;
+  hasBody?: boolean;
 }
 
 export interface SectionDocument {
@@ -27,16 +27,25 @@ export function sourceSectionId(source: string, path: string[], occurrence = 1):
 }
 
 export interface KnowledgeMem {
+  target?: KnowledgeTarget;
   /** 用于核对及复用知识点 ID 的规范名称。 */
   label: string;
-  /** 上一次生成的题干：内容变了就该重出，没变就跳过。 */
+  /** 题目目录中保留最近一次审核通过的题干。 */
   stem: string;
   /** 生成过几次。 */
   gen: number;
   questions: Record<string, { stem: string; options: string[]; answer: number; sectionIds?: string[] }>;
 }
 
-interface QuestionStats { ok: number; bad: number; attempts: number[] }
+export interface KnowledgeTarget {
+  chapterId: string;
+  sectionId: string;
+  knowledgeId: string;
+  sourceId: string;
+  level: 'section' | 'knowledge';
+}
+
+interface QuestionStats { ok: number; bad: number; attempts: number[]; lastAnswerSeq?: number }
 
 interface TopicSourceIndex {
   topicId: string;
@@ -46,11 +55,26 @@ interface TopicSourceIndex {
   sections?: SourceSection[];
 }
 
-interface TopicQuestionCatalog { knowledge: Record<string, KnowledgeMem> }
+interface TopicQuestionCatalog {
+  knowledge: Record<string, KnowledgeMem>;
+  /** 该主题首次建库时实际入库的题量；旧题库首次补题时建立基线。 */
+  refillBase?: number;
+}
 
 interface TopicLearningProgress {
   cursor: number;
   stats: Record<string, QuestionStats>;
+  agentUses?: Record<string, AgentQuestionUse>;
+}
+
+interface StoredLearningProgress extends TopicLearningProgress {
+  stats: Record<string, QuestionStats & { recent?: Array<{ seq: number }> }>;
+}
+
+export interface PassedQuestionCycle {
+  cycleAt?: number;
+  step: number;
+  resetId?: string;
 }
 
 export interface TopicMem extends TopicSourceIndex, TopicQuestionCatalog, TopicLearningProgress {
@@ -69,6 +93,9 @@ export type StudySnapshot = {
   topicId: string;
   after: number;
   through: number;
+  retiredQids?: string[];
+  passedCycles?: Record<string, PassedQuestionCycle>;
+  coolingQids?: string[];
   records: Array<{ seq: number; type: 'answer' | 'reset'; qid: string; right?: boolean | 0 | 1; choice?: number | null }>;
 };
 
@@ -99,11 +126,11 @@ export function sourceIndexFile(dir: string, { topicId, topic, source, sections 
 
 /** 暂存新建或发生变化的组件，与题库一起提交。缺少的组件在此时从旧格式迁移。 */
 export function changedTopicMemFiles(dir: string, mem: TopicMem) {
-  const { topicId, knowledge, cursor, stats } = mem;
+  const { topicId, knowledge, refillBase, cursor, stats, agentUses } = mem;
   return [
     sourceIndexFile(dir, mem),
-    memoryFile(dir, topicId, 'questions', { knowledge }),
-    memoryFile(dir, topicId, 'progress', { cursor, stats }),
+    memoryFile(dir, topicId, 'questions', { knowledge, refillBase }),
+    memoryFile(dir, topicId, 'progress', { cursor, stats, agentUses }),
   ].filter(({ target, content }) => !existsSync(target) || readFileSync(target, 'utf8') !== content);
 }
 
@@ -114,17 +141,23 @@ export function newTopicMem(topic: string, source: string, topicId = `t_${create
 export function readTopicMem(dir: string, topic: string, source: string, topicId: string): TopicMem {
   const index = readMemoryFile<TopicSourceIndex>(memoryPath(dir, topicId, 'source'), topicId, MEM_V);
   const catalog = readMemoryFile<TopicQuestionCatalog>(memoryPath(dir, topicId, 'questions'), topicId, MEM_V);
-  const progress = readMemoryFile<TopicLearningProgress>(memoryPath(dir, topicId, 'progress'), topicId, MEM_V);
+  const progress = readMemoryFile<StoredLearningProgress>(memoryPath(dir, topicId, 'progress'), topicId, MEM_V);
   // 重新划分可以先于出题迁移索引，逐个组件回退到 v6。
-  const legacy = index && catalog && progress ? undefined : readMemoryFile<Omit<TopicMem, 'v'>>(
+  const legacy = index && catalog && progress ? undefined : readMemoryFile<TopicSourceIndex & TopicQuestionCatalog & StoredLearningProgress>(
     memoryPath(dir, topicId), topicId, LEGACY_MEM_V,
   );
+  const stats = Object.fromEntries(Object.entries((progress ?? legacy)?.stats ?? {}).map(
+    ([qid, { ok, bad, attempts, lastAnswerSeq, recent }]) =>
+      [qid, { ok, bad, attempts, lastAnswerSeq: lastAnswerSeq ?? recent?.at(-1)?.seq }],
+  ));
   return {
     ...newTopicMem(topic, source, topicId),
     sections: (index ?? legacy)?.sections,
     knowledge: (catalog ?? legacy)?.knowledge ?? {},
+    refillBase: (catalog ?? legacy)?.refillBase,
     cursor: (progress ?? legacy)?.cursor ?? 0,
-    stats: (progress ?? legacy)?.stats ?? {},
+    stats,
+    agentUses: progress?.agentUses,
   };
 }
 
@@ -172,9 +205,10 @@ export function indexTopicMemory(mem: TopicMem, source: string, topic: PlanTopic
   if (topic.subtopics?.length) {
     const files = topic.subtopics.map((subtopic) => {
       const id = sourceSectionId(mem.source, [mem.topicId, 'subtopic', String(subtopic.from), String(subtopic.to)]);
+      const content = sliceLines(source, subtopic.from, subtopic.to).trim();
       return {
-        section: { id, title: subtopic.title, summary: subtopic.summary, ...pageRange(source, subtopic.from, subtopic.to) },
-        file: { id, content: sliceLines(source, subtopic.from, subtopic.to).trim() + '\n' },
+        section: { id, title: subtopic.title, summary: subtopic.summary, hasBody: hasSourceBody(content), ...pageRange(source, subtopic.from, subtopic.to) },
+        file: { id, content: content + '\n' },
       };
     });
     mem.sections = files.map(({ section }) => section);
@@ -207,9 +241,11 @@ export function indexTopicMemory(mem: TopicMem, source: string, topic: PlanTopic
   const files = nodes.map((node, index) => {
     const to = nodes[index + 1]?.from ?? topic.to;
     const pages = pageRange(source, node.from, to);
+    const content = sliceLines(source, node.from, to).trim();
     return {
-      metadata: { id: node.id, title: node.title, ...(node.parentId ? { parentId: node.parentId } : {}), ...(pages ?? {}) },
-      file: { id: node.id, content: sliceLines(source, node.from, to).trim() + '\n' },
+      metadata: { id: node.id, title: node.title, ...(node.parentId ? { parentId: node.parentId } : {}),
+        hasBody: hasSourceBody(content), ...(pages ?? {}) },
+      file: { id: node.id, content: content + '\n' },
     };
   });
   mem.sections = files.map((entry) => entry.metadata);
@@ -220,6 +256,20 @@ export function readMemorySection(mem: TopicMem, directory: string, id: string):
   if (!/^sec_[a-f0-9]{16}$/.test(id) || !mem.sections?.some((section) => section.id === id)) return null;
   const file = join(directory, `${id}.md`);
   return existsSync(file) ? readFileSync(file, 'utf8') : null;
+}
+
+/** 旧索引缺少正文标记时，复用已迁移的值或从本地原文补齐。 */
+export function useSourceSections(mem: TopicMem, sections: SourceSection[] | undefined, directory: string): void {
+  if (!sections?.length) return;
+  const previous = new Map(mem.sections?.map((section) => [section.id, section.hasBody]));
+  mem.sections = sections;
+  mem.sections = sections.map((section) => {
+    if (section.hasBody !== undefined) return section;
+    const saved = previous.get(section.id);
+    if (saved !== undefined) return { ...section, hasBody: saved };
+    const text = readMemorySection(mem, directory, section.id);
+    return text === null ? section : { ...section, hasBody: hasSourceBody(text) };
+  });
 }
 
 /** 追加同一主题的流水。整批通过校验后才更新统计和游标。 */
@@ -269,6 +319,7 @@ export function mergeSnapshot(
       }
       stat[row.right ? 'ok' : 'bad']++;
       if (row.choice != null) stat.attempts.push(row.choice);
+      stat.lastAnswerSeq = row.seq;
     }
     if (cursor !== snapshot.through) throw new Error('Incomplete feedback');
     const entries = new Map(Object.entries(mem.stats));
@@ -289,78 +340,70 @@ export function mergeSnapshot(
 }
 
 /** 审核通过的新题追加到原知识点。重复提交同一题号时保留原记录。 */
-export function recordApprovedQuestions(mem: TopicMem, questions: readonly GenQuestion[]): void {
+const AGENT_COOLDOWN_DAYS = [1, 3, 7];
+
+export function recordApprovedQuestions(mem: TopicMem, questions: readonly GenQuestion[], now = Date.now()): string[] {
+  const used: string[] = [];
   for (const q of questions) {
     const knowledge = (mem.knowledge[q.knowledgeId] ??= {
-      label: q.knowledgeLabel ?? q.knowledgeId, stem: q.stem, gen: 0, questions: {},
+      label: q.knowledgeLabel ?? q.knowledgeId, stem: q.stem, gen: 0, questions: {}, ...(q.target ? { target: q.target } : {}),
     });
+    if (q.target) knowledge.target ??= q.target;
     if (Object.hasOwn(knowledge.questions, q.qid)) continue;
     knowledge.questions[q.qid] = { stem: q.stem, options: q.options.slice(), answer: q.answer, sectionIds: q.sectionIds?.slice() };
     knowledge.stem = q.stem;
     knowledge.gen++;
+    const origin = q.agentOrigin;
+    if (!origin) continue;
+    const savedUse = mem.agentUses?.[origin.qid];
+    const current = savedUse?.resetId === origin.resetId ? savedUse : undefined;
+    if (current?.dueAt !== origin.cycleAt) continue;
+    const step = Math.min(origin.step + 1, AGENT_COOLDOWN_DAYS.length - 1);
+    (mem.agentUses ??= Object.create(null))[origin.qid] = {
+      dueAt: now + AGENT_COOLDOWN_DAYS[step]! * 86_400_000, step, cycleAt: origin.cycleAt, resetId: origin.resetId,
+    };
+    used.push(origin.qid);
   }
+  return used;
 }
 
-export type LearningState = 'unanswered' | 'learning' | 'review' | 'mastered';
-
-/** 状态随逐题作答实时推导。题量和历史汇总无需重复落盘。 */
-export function knowledgeProgress(mem: TopicMem) {
-  return Object.entries(mem.knowledge).map(([id, knowledge]) => {
-    let ok = 0, bad = 0;
-    for (const qid of Object.keys(knowledge.questions)) {
-      ok += mem.stats[qid]?.ok ?? 0;
-      bad += mem.stats[qid]?.bad ?? 0;
-    }
-    const state: LearningState = ok + bad === 0 ? 'unanswered'
-      : bad > 0 && (ok < BAL.retireAt || bad >= ok) ? 'review'
-      : ok >= BAL.retireAt ? 'mastered' : 'learning';
-    return { id, knowledge, ok, bad, state };
-  });
+export interface InitialGenerationContext {
+  text: string;
+  targets: ReadonlyMap<string, PlannedTarget>;
 }
 
-const CONTEXT_LIMIT = 40;
-const RECENT_CHOICES = 8;
-const REVIEW_EXAMPLES = 2;
-
-export function memText(mem: TopicMem, per = CONTEXT_LIMIT): string {
-  const progress = knowledgeProgress(mem);
-  if (!progress.length) return `（主题「${mem.topic}」还没有出过题，这是第一轮。）`;
-
-  const priority = progress.filter(row => row.state === 'review')
-    .sort((a, b) => b.bad - a.bad || a.ok - b.ok || a.id.localeCompare(b.id));
-  const targets = priority.slice(0, per);
-  const out = [`主题「${mem.topic}」已有 ${progress.length} 个知识点。`];
-  if (targets.length) {
-    out.push('', `本轮优先复练 ${targets.length} 个知识点（共 ${priority.length} 个待复练）：`);
-    for (const { id, knowledge, ok, bad } of targets) {
-      const choices = Object.entries(knowledge.questions)
-        .filter(([qid]) => mem.stats[qid]?.bad > 0 && mem.stats[qid].attempts.length > 0)
-        .sort(([a], [b]) => mem.stats[b].bad - mem.stats[a].bad || a.localeCompare(b))
-        .slice(0, REVIEW_EXAMPLES)
-        .map(([qid, question]) => {
-          const seq = mem.stats[qid].attempts.slice(-RECENT_CHOICES);
-          const options = question.options.map((option, index) => `${index + 1}=${option.slice(0, 120)}`).join('；');
-          return `${qid}: [${seq.join(',')}]（${options}；正确选项 ${question.answer + 1}）`;
-        });
-      out.push(`- ${knowledge.label} [${id}]｜${knowledge.stem.slice(0, 120)}｜玩家 ${ok} 对 ${bad} 错`
-        + (choices.length ? `｜原题选项选择顺序（1-based，最近 ${RECENT_CHOICES} 次）${choices.join('；')}` : ''));
-    }
-  }
-  const otherGroups = [
-    ['其余待复练', priority.slice(targets.length)],
-    ['待作答', progress.filter(row => row.state === 'unanswered')],
-    ['学习中', progress.filter(row => row.state === 'learning')],
-    ['已掌握', progress.filter(row => row.state === 'mastered')],
-  ] as const;
-  for (const [label, group] of otherGroups) {
-    if (group.length) out.push(`${label}（${group.length}）：${group.slice(0, CONTEXT_LIMIT).map(row => row.knowledge.label).join('、')}`);
-  }
-  return out.join('\n');
+export interface PlannedTarget {
+  target: KnowledgeTarget;
+  label: string;
 }
 
-export function sourceIndexText(mem: TopicMem): string {
-  return (mem.sections ?? []).map((section) => {
+export function sourceTarget(chapterId: string, source: SourceSection, index: ReadonlyMap<string, SourceSection>): KnowledgeTarget {
+  let section = source;
+  const seen = new Set([source.id]);
+  let parent = section.parentId ? index.get(section.parentId) : undefined;
+  while (parent?.parentId && !seen.has(parent.id)) {
+    seen.add(parent.id);
+    section = parent;
+    parent = index.get(parent.parentId);
+  }
+  return { chapterId, sectionId: section.id, sourceId: source.id,
+    knowledgeId: source.id === section.id ? 'section' : source.id,
+    level: source.id === section.id ? 'section' : 'knowledge' };
+}
+
+export function initialGenerationContext(mem: TopicMem): InitialGenerationContext {
+  const index = new Map((mem.sections ?? []).map(section => [section.id, section]));
+  const targets = new Map<string, PlannedTarget>();
+  const rows = ['目标 ID | 标题 | sectionId'];
+  for (const section of index.values()) {
+    if (section.hasBody === false) continue;
+    const target = sourceTarget(mem.topicId, section, index);
+    const id = `${target.chapterId}:${target.sectionId}:${target.knowledgeId}`;
+    targets.set(id, { target, label: section.title });
     const pages = section.pageFrom ? `｜PDF 第 ${section.pageFrom}-${section.pageTo} 页` : '';
-    return `- ${section.id} | ${section.title}${section.parentId ? ` | parent ${section.parentId}` : ''}${pages}${section.summary ? `｜${section.summary}` : ''}`;
-  }).join('\n');
+    const parent = section.parentId ? index.get(section.parentId)?.title : undefined;
+    const title = parent && parent !== mem.topic ? `${parent} / ${section.title}` : section.title;
+    rows.push(`- ${id} | ${title} | ${section.id}${pages}`);
+  }
+  return { text: rows.join('\n'), targets };
 }

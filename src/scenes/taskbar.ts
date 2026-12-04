@@ -7,6 +7,7 @@ import { generationLabel, generationStep, jobFailureReason, jobsSnapshot, regist
 import { DrawerMotion, reduceMotion } from '../gfx/motion';
 import { drawScribe, drawScribeAtWork, type ScribeAction, type SpiritKind } from '../gfx/art/scribe';
 import { drawExitControl, type ExitAction } from './exit-control';
+import { openCandidateReview } from './questioneditor';
 
 const PANEL = { x: VW - 426, y: 78, w: 402, h: 754 };
 const ROW_H = 80;
@@ -297,6 +298,9 @@ function drawDrawer(t: number) {
   const selectedJob = jobs.find((job) => job.id === selected);
   if (selectedJob) {
     drawDetail(selectedJob, y + 100, t);
+    if (selectedJob.taskType === 'generate' && (selectedJob.state === 'done' || selectedJob.state === 'fail')) {
+      action(x + w - 117, y + h - 146, 94, 34, '候选题复核', () => void openCandidateReview(selectedJob.id), 'ghost', { size: 12 });
+    }
     if (selectedJob.state === 'fail' && selectedJob.taskType === 'generate' && selectedJob.topic != null) {
       const successor = jobs.find((job) => job.retryOfJobId === selectedJob.id);
       const pending = retrying.has(selectedJob.id);

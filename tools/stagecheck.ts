@@ -1097,7 +1097,7 @@ function missGain(eff: string) {
     ['code', `格挡 +${BAL.codeBlk}`],
     ['nightlight', `伤害 -${BAL.nightCut}`],
     ['board', `多抽 ${BAL.boardDraw} 张`],
-    ['tab', `保留 ${BAL.tabCarry} 点格挡`],
+    ['tab', `保留 ${BAL.tabCarry} 点剩余格挡`],
     ['stamp', `回复 ${BAL.stampHeal} 点生命`],
     ['tea', `额外 +${BAL.teaMaxHp}`],
     ['shelf', `上限 +${BAL.shelfCopies}`],
@@ -1728,10 +1728,13 @@ function missGain(eff: string) {
 
   // 索引贴：回合结束留下 2 点。读下一回合的开局格挡，不读 `G.carryBlock` ——
   // 那个数在 `startTurn` 里当场折进 `G.block` 就清零了，读它永远是 0。
-  const tabEnd = (powers: PowerId[]) => {
+  const tabEnd = (powers: PowerId[], damage = 0, times = 1, pierce = false) => {
     const foe = open(powers);
-    foe.moves = [{ k: 'def', v: 0 }];
+    foe.mech = pierce ? 'pierce' : undefined;
+    foe.dmg = damage;
+    foe.moves = [damage ? { k: 'atk', times } : { k: 'def', v: 0 }];
     foe.mv = 0;
+    G.turn = 2;
     G.block = 7;
     endTurn();
     return G.block;
@@ -1740,6 +1743,9 @@ function missGain(eff: string) {
   const tabYes = tabEnd(['tab']);
   ok(tabNo === 0 && tabYes === BAL.tabCarry,
     `索引贴：回合结束剩 7 点格挡，带到下一回合 ${tabNo} → ${tabYes} 点（留下 ${BAL.tabCarry}）`);
+  ok(tabEnd(['tab'], 6) === 1 && tabEnd(['tab'], 3, 2) === 1 && tabEnd(['tab'], 7) === 0,
+    '索引贴：单段和多段攻击都按实际剩余格挡继承，格挡用尽时继承 0 点');
+  ok(tabEnd(['tab'], 1, 1, true) === 0, '索引贴：被穿透削减的格挡不带到下一回合');
 
   // 藏书印：击杀回 3 点，走的是执行器里那一次 `healHp`。
   const killer = open(['stamp']);
@@ -1937,11 +1943,18 @@ function missGain(eff: string) {
     `裁纸刀：基础牌 ${basics0} → ${basics1} 张（-${BAL.slimRemove}）`);
 
   startRun('test');
-  G.powers = ['resin'];
-  applyInstant('resin');
-  const basicsDeck = G.deck.filter((id) => isBasicId(baseIdOf(id)));
-  ok(basicsDeck.length > 0 && basicsDeck.every(isUpgraded),
-    `树脂：${basicsDeck.length} 张基础牌全部精炼`);
+  G.deck = ['base:strike', 'c04', 'c04', 'base:guard+'];
+  const expectedDeck = ['base:strike+', 'c04+', 'c04+', 'base:guard+'];
+  const drawBefore = planStrike('c04', { noBoost: true }).draw;
+  G.powers = POWERS.filter(p => p.id !== 'resin').map(p => p.id);
+  openPowerDrop();
+  ok(panelOf('powerdrop')?.id === 'resin' && G.deck.join() === expectedDeck.join(),
+    '树脂：掉落时立即精炼基础牌、知识卡和所有副本');
+  ackPower();
+  startBattle(G.map[0].find(node => node.type === 'fight')!);
+  ok([...G.draw, ...G.hand].sort().join() === expectedDeck.slice().sort().join()
+    && planStrike(G.hand.find(id => baseIdOf(id) === 'c04')!, { noBoost: true }).draw > drawBefore,
+    '树脂：下场战斗抽到的是精炼后的牌，知识卡的实际牌效也提高');
 
   G.powers = [];
   G.pending = null;
@@ -2360,6 +2373,19 @@ function missGain(eff: string) {
     && !buyShopOffer(exIndex) && G.gold === relicPrice,
     '确认赠牌回到原商店，而不是结束节点或刷新库存');
   leaveShop();
+
+  const resinShop = nonOwnedStock(['resin'], relicPrice);
+  const resinIndex = resinShop.offers.findIndex(o => o.id === 'resin');
+  G.deck.push('c04', 'base:guard+');
+  ok(buyShopOffer(resinIndex) && G.deck.join() === 'base:strike+,c04+,base:guard+'
+    && resinShop.notice === '已精炼 2 张牌', '商店购买树脂时立即精炼现有牌组，并显示实际精炼张数');
+  const laterIndex = resinShop.offers.findIndex(o => o.k === 'card' && o.id !== 'c04');
+  const later = resinShop.offers[laterIndex];
+  grantGold(later.price);
+  const boughtLater = buyShopOffer(laterIndex);
+  leaveShop();
+  ok(boughtLater && resumeRun() && G.deck.join() === `base:strike+,c04+,base:guard+,${later.id}`,
+    '树脂：离店续档保留已精炼的牌，后来购入的牌保持普通版本');
 
   const savedQuestion = allQuestions()[0] as Question;
   const questionState = { ...base, runQueue: [savedQuestion.qid], runQuestions: [savedQuestion], runBankId: 'test-doc' };
@@ -2943,8 +2969,25 @@ C) 3
   play([0, 1]);
   ok(expectHits(3, 6), '已花掉的毛笔不会影响添锋');
   setup(['c97', 'c94'], ['brush']);
-  play([0]); // 毛笔兑现于效果牌，基础蓄势只生成一次。
-  ok(planStrike('c94').hits.length === 6, '毛笔和增段是独立规则，毛笔不重复写蓄势');
+  play([0]);
+  ok(planStrike('c94').hits.length === 7, '毛笔让添锋多给一段蓄势，下一张五页飞刃打 7 段');
+  setup(['c110', 'base:guard', 'c94'], ['brush', 'seed']);
+  play([0]);
+  ok(planStrike('c94').hits[0] === 3 + 12 + LINK_POWER.guardAdd
+    && planStrike('base:guard').blk === planStrike('base:guard', { noBoost: true }).blk * 9,
+    '毛笔的蓄势固定值相加、倍率相乘，种纸加伤只触发一次');
+  setup(['c97+', 'c94'], ['brush', 'ribbon']);
+  play([0]);
+  ok(planStrike('c94').hits.length === 5 + 4 + LINK_POWER.extraHits,
+    '毛笔重复精炼添锋的段数，缎带只触发一次');
+  setup(['c85', 'c94'], ['brush']);
+  play([0, 1]);
+  ok(expectHits(12, 5), '毛笔重复续火的伤害倍率，下一张攻击变为四倍伤害');
+  setup(['c73', 'c94'], ['brush']);
+  const beforeBrush = G.hp;
+  play([0, 1]);
+  ok(G.edge === 6 && G.hp === beforeBrush - 3 && expectHits(9, 5),
+    '毛笔重复锋芒毕露的锋芒收益，自伤只扣一次');
   setup(['c94'], ['brush']);
   G.nextBoost = { hits: 1, mul: 1, add: 0 };
   play([0]);
@@ -3175,8 +3218,7 @@ C) 3
   const got = drawCards(1);
   ok(got === 1 && G.block === 2, `档案盒：洗牌后补 2 点格挡（抽到 ${got} 张 / ${G.block} 挡）`);
 
-  // 羽毛：空手结束回合先补 2 挡，再看敌人这一下。用致死攻击留下 G.block 的读数，
-  // 因为正常结束回合会进入下一回合并把格挡清掉。
+  // 羽毛：空手结束回合先补 2 挡，攻击落地时再消耗它。
   G.powers = ['feather'];
   G.onceUsed = {};
   G.hand = [];
@@ -3189,8 +3231,12 @@ C) 3
   G.panel = { k: 'none' };
   G.busy = false;
   G.enemy = { ...makeFoe(FOES.find((f) => f.key === 'shard')!, 1), hp: 999, maxHp: 999, dmg: 100 };
+  let absorbed = 0;
+  const off = onFx((ev) => { if (ev.t === 'enemyHit') absorbed += ev.absorbed; });
   endTurn();
-  ok(G.block === 2 && G.hp === 0, `羽毛：空手结束回合补 2 挡（${G.block} 挡 / ${G.hp} 血）`);
+  off();
+  ok(absorbed === BAL.featherBlock && G.block === 0 && G.hp === 0,
+    `羽毛：空手补的 ${absorbed} 点格挡在受击时用完（剩 ${G.block} 挡）`);
 
 }
 
@@ -3463,11 +3509,11 @@ C) 3
     '首答正确率 100% 不等于掌握度 100%');
   ok(startReview([a]), '再次进入同一章复习');
   recordAnswer({ stageTopic: q.topic, qid: q.qid, right: false, choice: q.answer === 0 ? 2 : 1 });
-  recordAnswer({ stageTopic: q.topic, qid: q.qid, right: true, choice: q.answer + 1 });
+  for (let i = 0; i < 3; i++) recordAnswer({ stageTopic: q.topic, qid: q.qid, right: true, choice: q.answer + 1 });
   endRun(false);
   const mastered = panelOf('report')!.data;
   ok(mastered.mastery === 1 / G.runQuestions.length && mastered.rows[0].mast === mastered.mastery,
-    '复习总结统一用实际掌握题数；三次作答且两对一错才计入');
+    '复习总结按实际通过题数计算，四对一错计入');
 }
 {
   resetStageMemory();
@@ -3526,17 +3572,17 @@ C) 3
   ok(bank(chapter('10. 末章', 1) + '\n' + chapter('2. 前章', 3)) && startStudy(), '小题库同样进入完整塔');
   const [mastered, tied, fresh] = sourceBank().byTopic['2. 前章'];
   const [last] = sourceBank().byTopic['10. 末章'];
-  mark(mastered, true, false, true);
-  mark(tied, true, false, true, false);
+  mark(mastered, true, false, true, true, true);
+  mark(tied, true, false, true, true);
   mark(last, true, true);
-  ok(isRetired(mastered) && !isRetired(tied) && !isRetired(last), '2 对 1 错已掌握；2 对 2 错和作答不足三次均未掌握');
+  ok(isRetired(mastered) && !isRetired(tied) && !isRetired(last), '4 对 1 错已通过，3 对 1 错和 2 对 0 错仍在常规池');
   drawBattleQuestions();
   ok(takeQuestion()?.qid === fresh.qid && currentStudyChapter()?.index === 1, '先按章节编号、再优先抽本章没答过的题');
   mark(fresh, true);
   ok(!currentStudyChapter() && !studyIsComplete() && takeQuestion()?.qid === tied.qid,
     '没有新题时切到全库复练，优先较早的错题，掌握题不复用');
   mark(tied, true);
-  ok(isRetired(tied) && studyTopicLabel() === '全库复练', '3 对 2 错掌握，但其他题还需复练');
+  ok(isRetired(tied) && studyTopicLabel() === '全库复练', '4 对 1 错通过，其他题还需复练');
   ok(takeQuestion()?.qid === last.qid, '复练可跨章轮换未掌握的不同题');
   ok(takeQuestion() === null, '本回合所有未掌握题均已问过时不重复抽题');
   mark(fresh, true, true);
@@ -3551,7 +3597,7 @@ C) 3
     '最后一道未掌握题仍要求作答');
   const line = G.combo!;
   answer(panelOf('question')!.view.answer);
-  ok(isRetired(last) && studyIsComplete() && G.stageTopic === '题库已掌握'
+  ok(isRetired(last) && studyIsComplete() && G.stageTopic === '常规题已通过'
     && takeQuestion() === null && !panelOf('question'), '全部掌握后不再抽到任何一道题');
   ok(G.enemy!.hp === hp - statOf('base:strike').atk * 2 && G.runOk === 1 && G.stamina === stamina
     && line.cards[1].result === 'direct' && !line.cards[1].response && !!line.cards[1].applied

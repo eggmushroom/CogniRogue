@@ -187,7 +187,13 @@ export async function generateSelectedTopics(v: PlanView, selected: number[]) {
   v.busy = 'submit';
   v.msg = '提交出题任务…';
   const result = await startGenerate(v.docId, v.planId, selected);
-  if (!result.ok || !result.jobs?.length) { fail(v, result.error ?? '无法提交出题任务'); return; }
+  if (!result.ok) { fail(v, result.error ?? '无法提交出题任务'); return; }
+  if (!result.jobs?.length) {
+    v.busy = '';
+    v.ok = true;
+    v.msg = '所选主题当前没有补题名额';
+    return;
+  }
   registerJobs(result.jobs);
   v.selected.clear();
   v.busy = '';

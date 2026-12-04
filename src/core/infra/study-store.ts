@@ -5,6 +5,12 @@ interface QStat {
   attempts: number[];
   /** 旧存档可能没有记录最后一次结果。 */
   lastRight?: boolean;
+  reviewOk?: number;
+  reviewBad?: number;
+  reviewStep?: number;
+  reviewDueAt?: number;
+  resetId?: string;
+  regularCycle?: { at: number; margin: number };
 }
 export interface StageMemEntry {
   ok: number;
@@ -29,7 +35,7 @@ export interface AnswerRecordBase {
 }
 
 export type AnswerRecord = AnswerRecordBase & (
-  | { type: 'answer'; right: boolean; choice: number; completedTopicSize?: number }
+  | { type: 'answer'; right: boolean; choice: number; completedTopicSize?: number; review?: boolean; answeredAt?: number; cycleAt?: number }
   | { type: 'reset' }
   | { type: 'archive' }
 );

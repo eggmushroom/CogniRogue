@@ -8,7 +8,7 @@
  * 这一层只做传输与重试，不懂题、不懂记忆 —— 提示词在 `generate.ts`。
  */
 
-import { traceSpan } from './trace';
+import { traceRedactor, traceSpan } from './trace';
 
 export interface LlmConfig {
   baseUrl: string;
@@ -40,7 +40,8 @@ type ProviderError = { message?: string; code?: string | number; type?: string }
 type ToolDelta = { index: number; id?: string; function?: { name?: string; arguments?: string } };
 
 type ModelFrame = {
-  choices?: Array<{ delta?: { content?: string; tool_calls?: ToolDelta[] }; message?: { content?: string }; finish_reason?: string }>;
+  choices?: Array<{ delta?: { content?: string; tool_calls?: ToolDelta[]; reasoning_content?: string; reasoning?: string; refusal?: string };
+    message?: { content?: string }; finish_reason?: string }>;
   usage?: Usage;
   error?: ProviderError;
 };
@@ -131,7 +132,8 @@ const RETRYABLE = new Set([408, 409, 429, 500, 502, 503, 504]);
 const tokenCount = (value?: number) => Number.isSafeInteger(value) && value! >= 0 ? value : undefined;
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-async function readStream(res: Response, onChunk: () => void): Promise<Reply> {
+async function readStream(res: Response, onChunk: () => void,
+  onBody?: (body: string, complete: boolean, reply: Reply, extra: Record<string, string>) => void): Promise<Reply> {
   const reader = res.body?.getReader();
   if (!reader) throw new Error('模型没有返回输出流');
   const decoder = new TextDecoder();
@@ -139,7 +141,11 @@ async function readStream(res: Response, onChunk: () => void): Promise<Reply> {
   let fields: string[] = [];
   let usage: Usage | undefined;
   let finished = false, done = false;
+  let complete = false;
+  const received: string[] = [];
   const toolCalls = new Map<number, { id: string; name: string; arguments: string }>();
+  const extra: Record<string, string> = {};
+  const reply = (): Reply => ({ text, usage, toolCalls: [...toolCalls.values()] });
 
   function dispatch() {
     if (!fields.length) return;
@@ -151,6 +157,12 @@ async function readStream(res: Response, onChunk: () => void): Promise<Reply> {
     if (frame.usage) usage = frame.usage;
     const choice = frame.choices?.[0];
     if (choice?.finish_reason) finished = true;
+    if (onBody) {
+      for (const key of ['reasoning_content', 'reasoning', 'refusal'] as const) {
+        const value = choice?.delta?.[key];
+        if (typeof value === 'string') extra[key] = (extra[key] ?? '') + value;
+      }
+    }
     if (typeof choice?.delta?.content === 'string' && choice.delta.content) {
       text += choice.delta.content;
       onChunk();
@@ -174,7 +186,9 @@ async function readStream(res: Response, onChunk: () => void): Promise<Reply> {
   try {
     while (!done) {
       const next = await reader.read();
-      pending += next.done ? decoder.decode() : decoder.decode(next.value, { stream: true });
+      const chunk = next.done ? decoder.decode() : decoder.decode(next.value, { stream: true });
+      if (onBody) received.push(chunk);
+      pending += chunk;
       let end: number;
       while (!done && (end = pending.indexOf('\n')) !== -1) {
         line(pending.slice(0, end));
@@ -187,16 +201,19 @@ async function readStream(res: Response, onChunk: () => void): Promise<Reply> {
       }
     }
     if (!done && !finished) throw new Error('模型输出流提前结束');
-    return { text, usage, toolCalls: [...toolCalls.values()] };
+    complete = true;
+    return reply();
   } finally {
     await reader.cancel().catch(() => {});
     reader.releaseLock();
+    onBody?.(received.join(''), complete, reply(), extra);
   }
 }
 
-function modelAttempt(cfg: LlmConfig, retry: number, requestMode: number, tools: boolean) {
+function modelAttempt(cfg: LlmConfig, retry: number, requestMode: number, tools: boolean, body: object) {
   const started = performance.now();
-  const finish = traceSpan('model.request', { model: cfg.model, retry, stream: requestMode > 0, streamUsage: requestMode === 2, tools });
+  const span = traceSpan('model.request', { model: cfg.model, retry, stream: requestMode > 0, streamUsage: requestMode === 2, tools }, cfg.apiKey);
+  span?.data('request', { body });
   let status: number | undefined;
   let providerRequestId: string | undefined;
   let firstChunkMs: number | undefined;
@@ -208,9 +225,46 @@ function modelAttempt(cfg: LlmConfig, retry: number, requestMode: number, tools:
       const id = res.headers.get('x-request-id') ?? res.headers.get('request-id');
       if (id && /^[A-Za-z0-9_.:-]{1,128}$/.test(id) && !/^sk[-_]/i.test(id) && !id.includes(cfg.apiKey)) providerRequestId = id;
     },
+    async readText(res: Response) {
+      const reader = span && res.body?.getReader();
+      if (!reader) {
+        const body = await res.text();
+        span?.data('response', { format: 'text', body, complete: true });
+        return body;
+      }
+      const decoder = new TextDecoder();
+      let body = '';
+      let complete = false;
+      try {
+        for (;;) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          body += decoder.decode(chunk.value, { stream: true });
+        }
+        body += decoder.decode();
+        complete = true;
+        return body;
+      } finally {
+        reader.releaseLock();
+        span?.data('response', { format: 'text', body, complete });
+      }
+    },
     firstChunk() { firstChunkMs ??= Math.round(performance.now() - started); },
+    streamBody: span ? (body: string, complete: boolean, reply: Reply, extra: Record<string, string>) => {
+      // A credential may be split across JSON frames, where string redaction cannot see it.
+      const redact = traceRedactor(cfg.apiKey);
+      const values = [reply.text, ...Object.values(extra), ...(reply.toolCalls ?? []).flatMap((call) => Object.values(call))];
+      if (values.some((value) => redact(value) !== value)) {
+        span.data('response', { format: 'sse', complete, bodyRedacted: true, reply, extra });
+      } else {
+        span.data('response', { format: 'sse', body, complete });
+      }
+    } : undefined,
+    async traceUnexpectedBody(res: Response) {
+      if (span) await this.readText(res).catch(() => {});
+    },
     finish(outcome: 'ok' | 'error' | 'fallback', usage?: Usage, errorKind?: AttemptDetails['kind']) {
-      finish(outcome, { status, providerRequestId, headersMs, firstChunkMs, errorKind,
+      span?.finish(outcome, { status, providerRequestId, headersMs, firstChunkMs, errorKind,
         inputTokens: tokenCount(usage?.prompt_tokens), outputTokens: tokenCount(usage?.completion_tokens) });
     },
   };
@@ -234,14 +288,15 @@ export function openAiLlm(cfg: LlmConfig): Llm {
     let observation: ReturnType<typeof modelAttempt>;
     let signal: AbortSignal;
     for (;;) {
-      observation = modelAttempt(cfg, retry, toolMode, true);
+      const body = { model: cfg.model, stream: true, ...(toolMode === 2 ? { stream_options: { include_usage: true } } : {}),
+        temperature: 0.2, messages: requestMessages, tools: toolDefs, tool_choice: 'auto' };
+      observation = modelAttempt(cfg, retry, toolMode, true, body);
       signal = AbortSignal.timeout(timeoutMs);
       try {
         response = await fetch(url, {
           method: 'POST',
           headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.apiKey}` },
-          body: JSON.stringify({ model: cfg.model, stream: true, ...(toolMode === 2 ? { stream_options: { include_usage: true } } : {}),
-            temperature: 0.2, messages: requestMessages, tools: toolDefs, tool_choice: 'auto' }),
+          body: JSON.stringify(body),
           signal,
         });
       } catch (error) {
@@ -250,22 +305,23 @@ export function openAiLlm(cfg: LlmConfig): Llm {
       }
       observation.response(response);
       if (response.ok) break;
-      const body = (await response.text().catch(() => '')).slice(0, 300);
-      if (toolMode === 2 && [400, 422, 501].includes(response.status) && /stream_options|include_usage/i.test(body)) {
+      const errorBody = (await observation.readText(response).catch(() => '')).slice(0, 300);
+      if (toolMode === 2 && [400, 422, 501].includes(response.status) && /stream_options|include_usage/i.test(errorBody)) {
         observation.finish('fallback', undefined, 'http');
         toolMode = 1;
         continue;
       }
       observation.finish('error', undefined, 'http');
-      throw new ModelHttpError(response.status, httpFailure(response.status, body));
+      throw new ModelHttpError(response.status, httpFailure(response.status, errorBody));
     }
 
     if (!response.headers.get('content-type')?.includes('text/event-stream')) {
+      await observation.traceUnexpectedBody(response);
       observation.finish('error', undefined, 'invalid-response');
       throw new Error('模型接受了流式请求，但没有返回 SSE 输出流；为避免长时间同步等待，本次生成已中止。');
     }
     try {
-      const reply = await readStream(response, observation.firstChunk);
+      const reply = await readStream(response, observation.firstChunk, observation.streamBody);
       observation.finish('ok', reply.usage);
       return { text: reply.text, calls: reply.toolCalls ?? [] };
     } catch (error) {
@@ -323,7 +379,13 @@ export function openAiLlm(cfg: LlmConfig): Llm {
         let res: Response;
         const started = performance.now();
         const signal = AbortSignal.timeout(timeoutMs);
-        const observation = modelAttempt(cfg, attempt, 0, false);
+        const body = {
+          model: cfg.model,
+          messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+          temperature: 0.2,
+          ...(cfg.jsonMode === false ? {} : { response_format: { type: 'json_object' } }),
+        };
+        const observation = modelAttempt(cfg, attempt, 0, false, body);
         const record = (failure: AttemptDetails, status?: number) => {
           failures.push({ kind: failure.kind, retry: attempt, durationMs: Math.round(performance.now() - started),
             status, code: failure.code && errorExcerpt(failure.code, cfg.apiKey, 100),
@@ -333,12 +395,7 @@ export function openAiLlm(cfg: LlmConfig): Llm {
           res = await fetch(url, {
             method: 'POST',
             headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.apiKey}` },
-            body: JSON.stringify({
-              model: cfg.model,
-              messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
-              temperature: 0.2,
-              ...(cfg.jsonMode === false ? {} : { response_format: { type: 'json_object' } }),
-            }),
+            body: JSON.stringify(body),
             signal,
           });
           observation.response(res);
@@ -350,7 +407,7 @@ export function openAiLlm(cfg: LlmConfig): Llm {
         }
         if (!res.ok) {
           try {
-            record(httpFailure(res.status, await res.text()), res.status);
+            record(httpFailure(res.status, await observation.readText(res)), res.status);
           } catch (err) {
             record(thrownFailure(err, signal, true), res.status);
           }
@@ -362,9 +419,9 @@ export function openAiLlm(cfg: LlmConfig): Llm {
         let reply: Reply;
         try {
           if (res.headers.get('content-type')?.includes('text/event-stream')) {
-            reply = await readStream(res, observation.firstChunk);
+            reply = await readStream(res, observation.firstChunk, observation.streamBody);
           } else {
-            const data = await res.json() as ModelFrame;
+            const data = JSON.parse(await observation.readText(res)) as ModelFrame;
             if (data.error) throw new ProviderReplyError(data.error, '模型返回错误');
             reply = { text: data.choices?.[0]?.message?.content ?? '', usage: data.usage };
           }

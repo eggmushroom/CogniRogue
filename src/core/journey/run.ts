@@ -26,7 +26,7 @@ setSettleHandler(settlePending);
 
 /** 没指定主题时随机抽 `BAL.topicsMin`–`BAL.topicsMax` 个：这就是「从所有主题里随机抽」那条路。 */
 function pickTopics(): string[] {
-  const all = Object.keys(sourceBank().byTopic);
+  const all = Object.keys(sourceBank().byTopic).filter(topic => sourceBank().byTopic[topic]?.some(q => !q.disabled));
   if (!all.length) return [];
   const want = BAL.topicsMin + Math.floor(Math.random() * (BAL.topicsMax - BAL.topicsMin + 1));
   return shuffle(all).slice(0, Math.min(want, all.length));
@@ -46,7 +46,19 @@ function initializeRun(mode: ModeId | null, startPowers: PowerId[], topics: stri
   for (const id of startPowers) applyInstant(id);
 }
 
-let scannedStudyBank: { bank: QuestionBank; pool: Question[] } | undefined;
+let scannedStudyBank: { bank: QuestionBank; pool: Question[]; nextReturnAt: number } | undefined;
+
+function scanStudyBank(bank: QuestionBank, pool: Question[], now = Date.now()) {
+  let nextReturnAt = Infinity;
+  if (G.practice?.study) {
+    for (const topic of G.topics) {
+      for (const { dueAt } of Object.values(bank.agentQuestions?.[topic] ?? {})) {
+        if (dueAt > now) nextReturnAt = Math.min(nextReturnAt, dueAt);
+      }
+    }
+  }
+  scannedStudyBank = { bank, pool, nextReturnAt };
+}
 
 /** 保留完整塔通用入口，供旧挑战、模拟和调试使用。 */
 export function startRun(mode: ModeId | null = null, extraPowers: PowerId[] = [], topics?: string[], pool?: Question[], bankId = activeBankId()) {
@@ -64,45 +76,51 @@ export function startStudy(bankId = activeBankId()): boolean {
   const bank = bankSnapshot(bankId);
   if (!bank) return false;
   const topics = orderedStudyTopics(bank);
-  const pool = topics.flatMap(topic => shuffle(bank.byTopic[topic]));
+  const pool = topics.flatMap(topic => shuffle(bank.byTopic[topic].filter(q => !q.disabled)));
   if (!pool.length) return false;
   initializeRun('study', MODE_BY_ID.study.powers.slice(), topics, bankId);
   G.runQuestions = pool;
-  scannedStudyBank = { bank, pool };
   G.practice = { study: true, battle: 0, lastAsked: {} };
+  scanStudyBank(bank, pool);
   G.stageTopic = studyTopicLabel();
   saveRun();
   return true;
 }
 
-/** 题库同步后只追加本局已选章节的新题。在一组出牌全部结算前保持原题池。 */
+/** 在连招结算后移除停用题。学习局也可追加已选章节的新题。 */
 export function syncStudyQuestions(): number {
-  if (!G.practice?.study || (G.screen !== 'map' && G.screen !== 'battle')
+  if ((!G.practice && !G.endless) || (G.screen !== 'map' && G.screen !== 'battle')
     || G.combo || G.busy || G.pending || G.panel.k === 'question') return 0;
   const bank = bankSnapshot(G.runBankId);
   const pool = G.runQuestions;
+  const now = Date.now();
   // 每帧检查安全时机；只有题库或断点实际变化时才遍历题目。
-  if (!bank || (scannedStudyBank?.bank === bank && scannedStudyBank.pool === pool)) return 0;
-  const added = newStudyQuestions(pool, G.topics, bank.byTopic);
-  if (added.length) {
+  if (!bank || (scannedStudyBank?.bank === bank && scannedStudyBank.pool === pool && now < scannedStudyBank.nextReturnAt)) return 0;
+  const disabled = new Set(Object.values(bank.byTopic).flatMap(questions => questions.filter(q => q.disabled).map(q => q.qid)));
+  const retained = pool.filter(q => !disabled.has(q.qid));
+  const added = G.practice?.study ? newStudyQuestions(pool, G.topics, bank.byTopic).filter(q => !q.disabled) : [];
+  if (added.length || retained.length !== pool.length) {
     // 排到已有的新题之后。补完早期章节也不会抢占尚未开始的章节。
-    G.runQuestions = [...pool, ...added];
+    G.runQuestions = [...retained, ...added];
+    G.runCursor = pool.slice(0, G.runCursor).filter(q => !disabled.has(q.qid)).length;
+    if (G.screen === 'map') saveRun();
+  }
+  if (G.practice?.study) {
     G.stageTopic = studyTopicLabel();
     if (G.screen === 'battle') refreshStudyTurnAvailability();
-    else saveRun();
   }
-  scannedStudyBank = { bank, pool: G.runQuestions };
+  scanStudyBank(bank, G.runQuestions, now);
   return added.length;
 }
 
 export function startReview(topics: readonly string[]): boolean {
   const bank = sourceBank();
   const bankId = activeBankId();
-  const picked = [...new Set(topics)].filter(topic => bank.byTopic[topic]?.length).slice(0, BAL.topicsMax);
+  const picked = [...new Set(topics)].filter(topic => bank.byTopic[topic]?.some(q => !q.disabled)).slice(0, BAL.topicsMax);
   if (!picked.length) return false;
   const priority = (q: Question) => isRetired(q, bankId) ? 3
     : wrongCount(q.topic, q.qid, bankId) ? 0 : neverAnswered(q, bankId) ? 2 : 1;
-  const pool = shuffle(picked.flatMap(topic => bank.byTopic[topic])).sort((a, b) => priority(a) - priority(b));
+  const pool = shuffle(picked.flatMap(topic => bank.byTopic[topic].filter(q => !q.disabled))).sort((a, b) => priority(a) - priority(b));
   initializeRun('review', MODE_BY_ID.review.powers.slice(), picked, bankId,
     { rows: Math.min(7, Math.max(4, Math.ceil(pool.length / 9) + 3)) });
   G.runQuestions = pool;
@@ -118,10 +136,10 @@ const TEST_BAND_SIZE = 8;
 export function startEndlessTest(topics: readonly string[], deck: readonly CardId[] = basicDeck()): boolean {
   if (!validTestDeck(deck)) return false;
   const bank = sourceBank();
-  const picked = [...new Set(topics)].filter(topic => bank.byTopic[topic]?.length).slice(0, BAL.topicsMax);
+  const picked = [...new Set(topics)].filter(topic => bank.byTopic[topic]?.some(q => !q.disabled)).slice(0, BAL.topicsMax);
   if (!picked.length) return false;
   const questions = new Map<string, Question>();
-  for (const topic of picked) for (const q of shuffle(bank.byTopic[topic])) questions.set(q.qid, q);
+  for (const topic of picked) for (const q of shuffle(bank.byTopic[topic].filter(q => !q.disabled))) questions.set(q.qid, q);
   initializeRun('test', [], picked, activeBankId(), { testDeck: deck });
   G.endless = { kills: 0, firstCorrect: 0 };
   G.stageTopic = runLabel(picked.map(topic => bankTopicTitle(bank, topic)));

@@ -49,3 +49,125 @@ canvas {
   letter-spacing: 0.3em;
   font-size: 18px;
 }
+.question-editor {
+  box-sizing: border-box;
+  width: min(44rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--editor-edge);
+  border-radius: 8px;
+  background: var(--editor-panel);
+  color: var(--editor-ink);
+  font: 14px/1.5 var(--editor-font-ui);
+  color-scheme: dark;
+}
+
+.question-editor[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.question-editor::backdrop { background: rgb(12 14 13 / 64%); }
+.question-editor::before {
+  content: "";
+  position: absolute;
+  inset: 5px;
+  z-index: 1;
+  border: 1px solid var(--editor-frame);
+  border-radius: 4px;
+  pointer-events: none;
+}
+.question-editor header {
+  position: relative;
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 20px 24px 12px;
+}
+.question-editor header::before {
+  content: "";
+  position: absolute;
+  top: 5px;
+  left: 16px;
+  width: 52px;
+  border-top: 1px solid var(--editor-gold);
+  opacity: .8;
+}
+.question-editor h2 { margin: 0; font: 600 26px/1.25 var(--editor-font-title); }
+.question-editor-body {
+  overflow: auto;
+  padding: 0 24px 24px;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--editor-edge) transparent;
+}
+.question-editor form { display: grid; gap: 12px; min-width: 0; }
+.question-editor label { display: grid; gap: 4px; min-width: 0; color: var(--editor-muted); }
+.question-editor-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.question-editor-settings { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: end; }
+.question-editor-settings select { min-width: 96px; }
+.question-editor-settings label:has(input[type=checkbox]) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+}
+.question-editor input[type=checkbox] { margin: 0; accent-color: var(--editor-gold); }
+.question-editor textarea, .question-editor select, .question-editor button {
+  box-sizing: border-box;
+  min-height: 36px;
+  padding: 6px 12px;
+  background: var(--editor-field);
+  color: var(--editor-ink);
+  border: 1px solid var(--editor-button-edge);
+  border-radius: 4px;
+  font: inherit;
+}
+.question-editor textarea { width: 100%; resize: vertical; }
+.question-editor button, .question-editor summary { cursor: pointer; }
+.question-editor button { font-weight: 600; }
+.question-editor button:not(:disabled):hover { background: var(--editor-raised); border-color: var(--editor-gold); }
+.question-editor button:disabled { opacity: .65; cursor: wait; }
+.question-editor :is(textarea, select, input, button, summary):focus-visible {
+  outline: 2px solid var(--editor-gold);
+  outline-offset: 2px;
+}
+.question-editor .question-editor-close { min-width: 36px; padding: 0; font-size: 20px; font-weight: 400; }
+.question-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: space-between;
+  padding-top: 12px;
+  border-top: 1px solid var(--editor-frame);
+}
+.question-editor .question-editor-save {
+  margin-inline-start: auto;
+  background: var(--editor-primary);
+  border-color: var(--editor-gold);
+}
+.question-editor .question-editor-save:not(:disabled):hover { background: var(--editor-primary-hover); }
+.question-editor .question-editor-disable { color: var(--editor-red); }
+.question-editor details {
+  margin-bottom: 8px;
+  padding: 8px 12px;
+  background: var(--editor-field);
+  border: 1px solid var(--editor-frame);
+  border-radius: 4px;
+}
+.question-editor details details { margin-top: 8px; background: var(--editor-panel); }
+.question-editor details form { margin-top: 12px; }
+.question-editor summary { padding-block: 4px; overflow-wrap: anywhere; }
+.question-editor p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.question-editor details p { margin-block: 8px; }
+.question-editor p:empty { display: none; }
+.question-editor p[role=status], .question-editor .question-editor-note {
+  color: var(--editor-muted);
+  font-size: 13px;
+}
+.question-editor-body > p[role=status]:not(:empty) { margin-bottom: 12px; }
+
+@media (max-width: 480px) {
+  .question-editor { width: calc(100vw - 1rem); max-height: calc(100dvh - 1rem); }
+  .question-editor header { padding-inline: 16px; }
+  .question-editor-body { padding-inline: 16px; }
+  .question-editor-options { grid-template-columns: minmax(0, 1fr); }
+}

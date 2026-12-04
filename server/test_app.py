@@ -73,6 +73,7 @@ class AnswerPersistenceTests(unittest.TestCase):
         self.assertEqual({row["clientId"] for row in rows}, {"event-1", "event-2"})
         self.assertEqual(len(rows), 2)
 
+
     def test_answer_choice_is_required_and_bounded(self) -> None:
         base = {"v": 2, "bankId": "rust-book", "events": [
             {"id": "event", "type": "answer", "topic": "基础", "qid": "q1", "right": False, "choice": 5},
@@ -88,6 +89,39 @@ class AnswerPersistenceTests(unittest.TestCase):
         base["events"][0]["choice"] = 3
         parsed = service.AnswersInput.model_validate(base)
         self.assertEqual(parsed.events[0].choice, 3)
+
+    def test_agent_use_expires_into_a_new_regular_cycle(self) -> None:
+        bank, topic, qid = 'rust-book', 'Ownership', 'q1'
+
+        def answer(event_id, right=True, **fields):
+            service.answer_store.write(service.ANSWERS, bank, [{
+                'id': event_id, 'type': 'answer', 'topic': topic, 'qid': qid,
+                'right': right, 'choice': 1 if right else 2, **fields,
+            }])
+
+        def snapshot(now, uses=None):
+            return service.answer_store.feedback(service.ANSWERS, bank, topic, 0, include_retired=True, uses=uses, now=now)
+
+        for i in range(3):
+            answer(f'first-{i}')
+        self.assertEqual(snapshot(10)['passedCycles'], {qid: {'step': -1}})
+        uses = {qid: {'dueAt': 100, 'step': 0}}
+        self.assertEqual(snapshot(99, uses)['coolingQids'], [qid])
+        self.assertEqual(snapshot(99, uses)['passedCycles'], {})
+        self.assertEqual(snapshot(100, uses)['retiredQids'], [])
+        answer('before-return', cycleAt=100, answeredAt=99)
+        answer('late-review', False, review=True, answeredAt=100)
+        for i in range(2):
+            answer(f'returned-{i}', cycleAt=100, answeredAt=100)
+        self.assertEqual(snapshot(101, uses)['retiredQids'], [])
+        answer('returned-2', cycleAt=100, answeredAt=101)
+        renewed = snapshot(101, uses)
+        self.assertEqual(renewed['passedCycles'], {qid: {'cycleAt': 100, 'step': 0}})
+        self.assertEqual(len(renewed['records']), 8)
+        service.answer_store.write(service.ANSWERS, bank, [{'id': 'reset', 'type': 'reset', 'topic': topic, 'qid': qid}])
+        for i in range(3):
+            answer(f'after-reset-{i}')
+        self.assertEqual(snapshot(102, {qid: {'step': 1, 'dueAt': 200}})['passedCycles'], {qid: {'step': -1, 'resetId': 'reset'}})
 
     def test_progress_migration_keeps_scopes_and_reset_order(self) -> None:
         for bank, event_id, kind, choice in [
@@ -169,10 +203,22 @@ class AnswerPersistenceTests(unittest.TestCase):
                     'id': f'event-{i}', 'type': 'answer', 'topic': 'Basics', 'qid': 'q1',
                     'runId': f'run-{i}', 'choice': 1, 'right': True,
                 }, '')
+            db.execute('ALTER TABLE topic_refreshes DROP COLUMN retired')
+            db.execute('ALTER TABLE answers DROP COLUMN review')
+            db.execute('ALTER TABLE answers DROP COLUMN answeredAt')
+            db.execute('ALTER TABLE answers DROP COLUMN cycleAt')
             db.execute('PRAGMA user_version = 4')
         self.assertEqual([row['runId'] for row in service.list_answer_runs()],
                          [f'run-{i}' for i in range(52, 2, -1)])
         self.assertEqual(len(service.answer_store.progress_events(service.ANSWERS)), 53)
+
+
+class GenerationLimitTests(unittest.TestCase):
+    def test_refill_waits_until_every_active_question_is_retired(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, patch.object(service, 'STORE', Path(directory)):
+            self.assertEqual(service.generation_limit('bank', 'topic', 20, 19, None), 0)
+            self.assertEqual(service.generation_limit('bank', 'topic', 20, 20, None), 20)
+            self.assertEqual(service.generation_limit('bank', 'topic', 20, 20, 7), 7)
 
 
 class ProcessRecoveryTests(unittest.TestCase):
@@ -546,9 +592,9 @@ class DocumentPersistenceTests(unittest.TestCase):
                 t: qids[t] for t in request['topics']
             }}))
 
-        def event(qid, *, key=None, group=topic, size=None, kind='answer'):
+        def event(qid, *, key=None, group=topic, size=None, kind='answer', right=False):
             return service.AnswerEventInput(id=key or qid, type=kind, qid=qid, topic=group,
-                                            runId='run-test', right=False, choice=2, completedTopicSize=size)
+                                            runId='run-test', right=right, choice=1 if right else 2, completedTopicSize=size)
 
         def upload(*events, bank=bank_id):
             return service.save_answers(service.AnswersInput(v=2, bankId=bank, events=list(events)))['written']
@@ -563,18 +609,29 @@ class DocumentPersistenceTests(unittest.TestCase):
             self.assertEqual(parser.call_count, 1)
             upload(event('q2', key='reset-q2', kind='reset'))
             upload(event('q1', size=2))
+            upload(*(event('q1', key=f'q1-right-{i}', right=True) for i in range(1, 5)))
             self.assertEqual(service.list_jobs(), [])  # 之前答过的 q2 已重置。
 
             last = event('q2', key='new-q2', size=2)
             self.assertEqual(upload(last), 1)
             self.assertEqual(upload(last), 0)
+            self.assertEqual(service.list_jobs(), [])  # q1 已通过，q2 尚未通过，整章不补题。
+            upload(*(event('q2', key=f'q2-right-{i}', right=True, size=2 if i == 4 else None)
+                     for i in range(1, 5)))
             accepted, = service.list_jobs()
             self.assertEqual((accepted['topic'], accepted['trigger']), (0, 'topic-complete'))
             job = service.jobs[accepted['id']]
             self.assertIn(f'--topic-id={topic}', job['args'])
             service.prepare_feedback(job)
             feedback = json.loads((service.STORE / 'feedback' / f"{job['id']}.json").read_text(encoding='utf-8'))
-            self.assertEqual([row['qid'] for row in feedback['records']], ['q2', 'q2', 'q1', 'q2'])
+            self.assertIn('--per=2', job['args'])
+            self.assertEqual([row['qid'] for row in feedback['records']],
+                             ['q2', 'q2', *(['q1'] * 5), *(['q2'] * 5)])
+
+            # Simulate the worker committing one replacement against the original two slots.
+            catalog = service.STORE / 'memory' / bank_id / f'{topic}.questions.json'
+            catalog.parent.mkdir(parents=True)
+            catalog.write_text(json.dumps({'refillBase': 2}), encoding='utf-8')
 
             service.jobs.clear()  # 即使历史任务被裁剪，重复上传或重答也不会再触发该批题。
             upload(last)
@@ -583,6 +640,15 @@ class DocumentPersistenceTests(unittest.TestCase):
             upload(event('q4', size=2))  # 从旧快照发来的完成信号不作用于新批题。
             self.assertEqual(service.list_jobs(), [])
             upload(event('q4', key='new-coverage', size=3))
+            self.assertEqual(service.list_jobs(), [])  # 首答覆盖增加，但第一次补题已占用名额。
+            upload(*(event('q2', key=f'q2-relearn-{i}', right=True, size=3 if i == 4 else None)
+                     for i in range(1, 5)))
+            self.assertEqual(service.list_jobs(), [])  # q4 尚未通过，仍不能更新整章题库。
+            upload(*(event('q4', key=f'q4-right-{i}', right=True, size=3 if i == 5 else None)
+                     for i in range(1, 6)))
+            covered, retirements = service.answer_store.topic_retirements(
+                service.ANSWERS, bank_id, topic, qids[topic], service.agent_uses(bank_id, topic))
+            self.assertEqual((covered, len(retirements)), (3, 3))
             self.assertEqual([job['topic'] for job in service.list_jobs()], [0])
 
     def test_completed_chapters_are_acknowledged_without_a_model_and_recovered_once(self) -> None:
@@ -601,9 +667,10 @@ class DocumentPersistenceTests(unittest.TestCase):
             {'topic': topic, 'total': 1} for topic in qids
         ])
         answers = service.AnswersInput(v=2, bankId=bank_id, events=[
-            service.AnswerEventInput(id=qid, runId='run-test', type='answer',
-                                     right=False, choice=2, topic=topic, qid=qid, completedTopicSize=1)
+            service.AnswerEventInput(id=f'{qid}-{i}', runId='run-test', type='answer',
+                                     right=True, choice=1, topic=topic, qid=qid, completedTopicSize=1 if i == 3 else None)
             for topic, (qid,) in qids.items()
+            for i in range(1, 4)
         ])
         model = {'key': ''}
         result = subprocess.CompletedProcess([], 0, stdout=json.dumps({'issues': [], 'topics': qids}))
@@ -616,8 +683,8 @@ class DocumentPersistenceTests(unittest.TestCase):
                 ]) as parser:
             self.assertEqual(service.prefetch_study_topics(request),
                              {'ok': True, 'jobs': [], 'deferred': True, 'reason': 'model'})
-            self.assertEqual(service.save_answers(answers), {'ok': True, 'written': 2})
-            self.assertEqual(service.list_answer_runs()[0]['total'], 2)
+            self.assertEqual(service.save_answers(answers), {'ok': True, 'written': 6})
+            self.assertEqual(service.list_answer_runs()[0]['total'], 6)
             self.assertEqual(service.answer_store.pending_study_refills(service.ANSWERS, bank_id),
                              [(topic, ids[0], 1) for topic, ids in qids.items()])
             self.assertEqual(service.list_jobs(), [])
@@ -636,7 +703,7 @@ class DocumentPersistenceTests(unittest.TestCase):
             self.assertEqual(len(service.list_jobs()), 2)
             self.assertEqual(parser.call_count, 3)
 
-    def test_low_water_prefetch_queues_two_topics_before_first_answer_and_deduplicates(self) -> None:
+    def test_low_water_prefetch_and_manual_generation_share_retirement_limit(self) -> None:
         doc = self.upload()
         bank_id = doc['docId']
         a, b, full = ['t_' + ch * 24 for ch in 'abc']
@@ -648,7 +715,7 @@ class DocumentPersistenceTests(unittest.TestCase):
             json.dumps({**doc, 'planId': plan_id, 'importedPlanId': plan_id}), encoding='utf-8')
         service.GEN_BANKS.mkdir()
         (service.GEN_BANKS / f'{bank_id}.md').write_text('generated', encoding='utf-8')
-        qids = {a: ['a1'], b: ['b1'], full: [f'c{i}' for i in range(6)]}
+        qids = {a: ['a1', 'a2', 'a3'], b: ['b1', 'b2'], full: [f'c{i}' for i in range(6)]}
 
         def inspect(*args, **kwargs):
             request = json.loads(kwargs['input'])
@@ -661,42 +728,50 @@ class DocumentPersistenceTests(unittest.TestCase):
                 {'topic': topic, 'total': total} for topic, total in topics
             ]))['jobs']
 
-        def answer(topic, qid, completed=None):
+        def answer(topic, qid, results, event_prefix=None):
             return service.save_answers(service.AnswersInput(v=2, bankId=bank_id, events=[
-                service.AnswerEventInput(id=qid, runId='run-test', type='answer',
-                    right=False, choice=2, topic=topic, qid=qid, completedTopicSize=completed),
+                service.AnswerEventInput(id=f'{event_prefix or qid}-{i}', runId='run-test', type='answer',
+                    right=right, choice=1 if right else 2, topic=topic, qid=qid)
+                for i, right in enumerate(results)
             ]))
 
         with patch.object(service, 'config', return_value={'key': 'mock'}), patch.object(service, 'dispatch_jobs'), \
                 patch.object(service.subprocess, 'run', side_effect=inspect):
-            self.assertEqual(prefetch((full, 6), (a, 2)), [])  # Not low, and stale snapshot.
-            queued = prefetch((a, 1), (b, 1))
-            self.assertEqual([(job['topic'], job['trigger'], job['state']) for job in queued],
-                             [(0, 'topic-low-water', 'queued'), (1, 'topic-low-water', 'queued')])
-            self.assertTrue(all('--per=8' in service.jobs[job['id']]['args'] for job in queued))
-            self.assertEqual(prefetch((a, 1), (b, 1)), [])
-            answer(a, 'a1', completed=1)
-            answer(b, 'b1', completed=1)
-            self.assertEqual(len(service.list_jobs()), 2)  # Completion does not enqueue duplicates.
-
-            service.jobs.clear()  # Ledger still remembers what was already queued.
-            self.assertEqual(prefetch((a, 1), (b, 1)), [])
-            qids[a].append('a2')
-            qids[b].append('b2')
-            qids[b].append('b3')
-            # First-answer progress in chapter a permits another low-water batch.
-            self.assertEqual([job['topic'] for job in prefetch((a, 2))], [0])
-            qids[a].append('a3')
+            self.assertEqual(prefetch((full, 6), (a, 2)), [])  # No slot and stale snapshot.
+            self.assertEqual(prefetch((a, 3), (b, 2)), [])
+            answer(a, 'a1', [True, True, False, True, True])
+            answer(a, 'a2', [True, True, True])
+            service.save_answers(service.AnswersInput(v=2, bankId=bank_id, events=[
+                service.AnswerEventInput(id='a2-due', runId='run-test', type='answer', topic=a, qid='a2',
+                                         right=False, choice=2, review=True, answeredAt=1000),
+            ]))
+            answer(b, 'b1', [True, True, True])
+            manual = service.start_generate(service.GenerateInput(docId=bank_id, plan=plan_id, topics=[0, 2]))['jobs']
+            self.assertEqual(manual, [])  # 手动更新也等待本章所有题通过。
+            answer(a, 'a2', [True, True])
+            answer(a, 'a3', [True, True, True])
+            answer(b, 'b2', [True, True, True, True])
             service.jobs.clear()
-            self.assertEqual(prefetch((a, 3)), [])  # New bank revision but no additional first answer yet.
-            answer(a, 'a2')
-            self.assertEqual([job['topic'] for job in prefetch((a, 3))], [0])
-            # A legacy save may have no completion signal even though all answers are in the ledger.
-            answer(b, 'b2')
-            answer(b, 'b3')
-            self.assertEqual([(job['topic'], job['trigger']) for job in prefetch((b, 3))],
-                             [(1, 'topic-complete')])
-            self.assertEqual(prefetch((b, 3)), [])
+            queued = prefetch((a, 3), (b, 2))
+            self.assertEqual([(job['topic'], job['trigger'], job['state']) for job in queued],
+                             [(0, 'topic-complete', 'queued'), (1, 'topic-complete', 'queued')])
+            self.assertEqual([service.jobs[job['id']]['per'] for job in queued], [3, 2])
+            self.assertEqual(prefetch((a, 3), (b, 2)), [])
+            # A failed or empty round doesn't use slots or block subsequent retirements.
+            service.jobs[queued[1]['id']]['state'] = 'fail'
+            answer(b, 'b2', [True, True, True], event_prefix='b2-retry')
+            self.assertEqual(prefetch((b, 2)), [])  # 同一退休周期不会重复排队，用户可重试失败任务。
+            catalog = service.STORE / 'memory' / bank_id / f'{a}.questions.json'
+            catalog.parent.mkdir(parents=True)
+            catalog.write_text(json.dumps({'refillBase': 3}), encoding='utf-8')
+            qids[a].append('a4')  # Only one of the two proposed replacements passed review.
+            service.jobs.clear()
+            self.assertEqual(prefetch((a, 4)), [])  # No automatic loop to fill the remaining slot.
+            self.assertEqual(service.start_generate(
+                service.GenerateInput(docId=bank_id, plan=plan_id, topics=[0]))['jobs'], [])
+            service.jobs.clear()
+            qids[a].append('a5')
+            self.assertEqual(service.start_generate(service.GenerateInput(docId=bank_id, plan=plan_id, topics=[0]))['jobs'], [])
 
     def test_trace_summary_separates_parallel_duration_and_reported_usage(self) -> None:
         job = service.make_job("gen", [], service.GEN_BANKS / "doc.md", "doc", "job-test",
@@ -779,6 +854,7 @@ class DocumentPersistenceTests(unittest.TestCase):
 
         before = snapshot("job-legacy")
         self.assertEqual(before["after"], 1)
+        self.assertNotIn("history", before)
         self.assertEqual([row["seq"] for row in before["records"]], [2, 3])
         progress = directory / f"{topic_id}.progress.json"
         progress.write_text(json.dumps({"v": 7, "topicId": topic_id, "cursor": 2, "stats": {}}), encoding="utf-8")

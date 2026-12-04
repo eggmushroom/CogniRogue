@@ -1,7 +1,7 @@
 import { G } from '../infra/state';
 import { studyRefillCandidates } from '../library/prefetch';
 import { requestStudyRefill, type JobState } from '../library/remote';
-import { neverAnswered } from '../library/stage';
+import { isRetired, neverAnswered } from '../library/stage';
 import { pendingAnswerEvents } from '../library/stagemem';
 
 type RefillCheck = 'idle' | 'syncing' | 'checking' | 'waiting' | 'model' | 'offline';
@@ -10,7 +10,7 @@ interface Sweep {
   pool: typeof G.runQuestions;
   answers: number;
   candidates: ReturnType<typeof studyRefillCandidates>;
-  checks: Map<string, { unseen: number; queued?: true; retryAt?: number }>;
+  checks: Map<string, { unseen: number; retired: number; queued?: true; retryAt?: number }>;
   unavailableUntil: number;
 }
 let sweep: Sweep | undefined;
@@ -32,10 +32,12 @@ export async function prefetchStudyTopics(now: number): Promise<JobState[]> {
   const current = sweep;
   if (current.answers !== answers) {
     current.answers = answers;
-    current.candidates = studyRefillCandidates(pool, q => neverAnswered(q, bankId), q => G.qAnswered[q.qid] === true);
+    current.candidates = studyRefillCandidates(pool, q => neverAnswered(q, bankId), q => G.qAnswered[q.qid] === true,
+      q => isRetired(q, bankId));
   }
-  const outstanding = current.candidates.filter(({ topic, unseen }) => {
+  const outstanding = current.candidates.filter(({ topic, unseen, retired }) => {
     const check = current.checks.get(topic);
+    if (check?.retired !== retired) return true;
     return !check?.queued && (check?.retryAt !== undefined || check?.unseen !== unseen);
   });
   if (!outstanding.length) { setStatus('idle'); return []; }
@@ -58,13 +60,12 @@ export async function prefetchStudyTopics(now: number): Promise<JobState[]> {
     }
     const queued = new Set(result.jobs?.map(job => job.topicId));
     let waiting = outstanding.length > batch.length;
-    for (const { topic, unseen } of batch) {
-      // 已排队的批次只等新题入池；未排队的章节要等真正的首答进度，而不是反复查错题。
-      if (queued.has(topic)) current.checks.set(topic, { unseen, queued: true });
+    for (const { topic, unseen, retired } of batch) {
+      if (queued.has(topic)) current.checks.set(topic, { unseen, retired, queued: true });
       else if (result.deferred) {
-        current.checks.set(topic, { unseen, retryAt: now + 10_000 });
+        current.checks.set(topic, { unseen, retired, retryAt: now + 10_000 });
         waiting = true;
-      } else current.checks.set(topic, { unseen });
+      } else current.checks.set(topic, { unseen, retired });
     }
     setStatus(waiting ? 'waiting' : 'idle');
     return result.jobs ?? [];

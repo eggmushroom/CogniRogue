@@ -861,7 +861,7 @@ function drawTopics(p: Extract<Panel, { k: 'topic' }>) {
 
   text(`已选 ${p.picks.length} / ${BAL.topicsMax}`, x + pad, fy + 18, { size: 14, color: C.ink2 });
   text(testing ? '所选主题全部入池，只有每道题的首次作答计入成绩。'
-    : `答过至少 ${BAL.retireAt} 次且答对多于答错，视为已掌握。复习优先练未掌握的题。`,
+    : `答对比答错至少多 ${BAL.retireAt} 次即可通过。学习模式会安排到期复练。`,
     x + pad, fy + 42, { size: 12, color: C.faint });
   if (p.msg) text(p.msg, x + pad, fy - 12, { size: 13, color: C.red });
 }

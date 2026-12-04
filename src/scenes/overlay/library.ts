@@ -22,6 +22,7 @@ import { startDocFlow, openSavedDocument, replan, adjustAgenticWindow, focusAgen
 import { openModelForm, toggleReveal, focusModelField, saveModelForm, modelFields } from '../settings';
 import { leavePanel, panelExit } from '../navigation';
 import { drawField, fieldOf } from '../textfield';
+import { openQuestionEditor } from '../questioneditor';
 
 /* ── 题库 ─────────────────────────────────────────────────── */
 
@@ -296,7 +297,7 @@ function drawPackQuestion(
   const hitBottom = Math.min(cy + rowH, view.y0 + view.h);
   if (hitBottom <= hitTop) return;
   const hv = hover(x, hitTop, w, hitBottom - hitTop);
-  const st = qStatusOf(q, ok, bad, page.bankId);
+  const st = q.disabled ? { label: '已停用', color: C.dim } : qStatusOf(q, ok, bad, page.bankId);
   let infoY = 0;
 
   onClick(x, hitTop, w, hitBottom - hitTop, () => {
@@ -348,6 +349,9 @@ function drawPackQuestion(
       action(left, oy, 92, 26, evidence ? '收起原文' : '查看原文',
         () => evidence ? closeQuestionSource(page) : void openQuestionSource(page, q, fromDocument),
         'ghost', { size: 12, r: 5 });
+      if (fromDocument && /^t_[a-f0-9]{24}$/.test(q.topic)) {
+        action(left + 102, oy, 96, 26, '管理题目', () => openQuestionEditor(page, q), 'ghost', { size: 12, r: 5 });
+      }
     }
     oy += 36;
     if (evidence?.state === 'ready') {

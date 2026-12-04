@@ -21,7 +21,7 @@ import { BOOST_CAP } from '../core/combat/link';
 import { boostText } from '../core/cards/synergy';
 import { cardKind, defOf, isUpgraded } from '../core/cards';
 import { curFloor } from '../core/map';
-import { runQuestionProgress, studyIsComplete } from '../core/library';
+import { runQuestionProgress, studyCanPlayDirectly } from '../core/library';
 import { canEndTest, canReturnHome, requestEndTest, requestReturnHome } from '../core/journey';
 import {
   canAsk, COMBO_STAMP_MS, COMBO_SWEEP_MS, comboSweepGap, endTurn, intentText, keepsComboCard, submitCombo, toggleCard,
@@ -518,12 +518,12 @@ function drawBattleDock() {
   }, ready, () => { G.panel = { k: 'pile', kind: 'discard' }; });
 
   const queued = G.selected.length > 0;
-  const direct = queued && G.practice?.study && studyIsComplete();
+  const direct = queued && G.practice?.study && studyCanPlayDirectly();
   const command = ({ x, y, w, h }: BattleRect, label: string, key: string, primary: boolean, action: () => void) => {
     const lit = ready && hover(x, y, w, h);
     battleCommand(x, y, w, h, label, primary, ready, lit);
     if (lit) {
-      const detail = primary && queued ? (direct ? '题库已掌握，按选牌顺序直接结算。' : '答完后统一判定，只有答对的牌按顺序生效。也可以按 Enter。')
+      const detail = primary && queued ? (direct ? '当前没有待答题，按选牌顺序直接结算。' : '答完后统一判定，只有答对的牌按顺序生效。也可以按 Enter。')
         : queued ? '放弃当前已选的牌，让敌人行动。' : '弃掉剩余手牌，让敌人行动。也可以按 Enter。';
       battleTooltip = { cx: x + w / 2, y: y - 8, title: label, detail, above: true };
     }

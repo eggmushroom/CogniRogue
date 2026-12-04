@@ -215,6 +215,16 @@ G.runOk++;
 await prefetchStudyTopics(45000);
 assert.equal(refillCalls.length, cursor + 4, 'rehearsal does not rescan already checked chapters');
 
+const retiring = G.runQuestions.find(q => q.topic === outside)!;
+for (const now of [47000, 49000]) {
+  recordAnswer({ stageTopic: retiring.topic, qid: retiring.qid, right: true, choice: 1 });
+  G.runOk++;
+  markAnswersUploaded(pendingAnswerEvents());
+  await prefetchStudyTopics(now);
+  assert.equal(refillCalls.length, cursor + (now === 49000 ? 5 : 4));
+}
+assert.deepEqual(refillCalls.at(-1), refillCalls[cursor + 1], 'retirement rechecks the chapter at the same unseen count');
+
 // The title can choose a different bank without rebinding report actions on resume.
 backToTitle();
 assert((await useBank(otherId)).ok && resumeRun());

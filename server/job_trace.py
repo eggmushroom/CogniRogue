@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 log = logging.getLogger(__name__)
+DATA_KINDS = ("request", "response", "tool-result")
 
 
 def now_ms() -> int:
@@ -50,17 +51,20 @@ def ensure(job_dir: Path, job: dict[str, Any]) -> None:
     lifecycle(job_dir, job, "job", job["traceId"][:16], "start", taskType=job["taskType"],
               docId=job.get("lock_doc"), planId=job.get("planId"), topicId=job.get("topicId"),
               planTraceId=job.get("planTraceId"), retryOfJobId=job.get("retryOfJobId"),
-              retryOfTraceId=job.get("retryOfTraceId"), trigger=job.get("trigger"))
+              retryOfTraceId=job.get("retryOfTraceId"), reviewOfTraceId=job.get("reviewOfTraceId"), trigger=job.get("trigger"))
 
 
 def accept_child(job_dir: Path, job: dict[str, Any], payload: str) -> None:
-    if len(payload) > 16_384:
-        return
     try:
         record = json.loads(payload)
     except (ValueError, RecursionError):
         return
-    if (isinstance(record, dict) and record.get("v") == 1
-            and record.get("traceId") == job.get("traceId") and record.get("jobId") == job["id"]
-            and record.get("event") in ("start", "end")):
+    if (not isinstance(record, dict) or record.get("v") != 1
+            or record.get("traceId") != job.get("traceId") or record.get("jobId") != job["id"]
+            or not isinstance(record.get("spanId"), str) or not isinstance(record.get("name"), str)):
+        return
+    if record.get("event") == "data":
+        if record.get("kind") in DATA_KINDS and isinstance(record.get("payload"), dict):
+            append(job_dir, job, record)
+    elif record.get("event") in ("start", "end") and len(payload) <= 16_384:
         append(job_dir, job, record)

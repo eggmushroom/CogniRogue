@@ -104,6 +104,10 @@ export function headingsOf(md: string): Array<{ level: number; text: string; lin
     .map((t) => ({ level: t.level, text: headingOf(t.text)?.text ?? t.text, line: t.line }));
 }
 
+export function hasSourceBody(md: string): boolean {
+  return scan(md).some((line) => line.kind === 'text');
+}
+
 /**
  * 段落：按空行分组，**代码块不拆**，标题单独成段。
  *

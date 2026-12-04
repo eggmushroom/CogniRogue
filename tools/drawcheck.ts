@@ -12,11 +12,11 @@ import type { Question } from '../src/core/model/types';
 const q = (qid: string, topic = '1'): Question => ({ qid, topic, q: qid, options: ['A', 'B'], answer: 0, explain: '' });
 const wrong = { ok: 0, bad: 1, lastRight: false };
 const right = { ok: 1, bad: 0, lastRight: true };
-const mastered = { ok: 2, bad: 1, lastRight: false };
+const mastered = { ok: 4, bad: 1, lastRight: false, reviewDueAt: 100 };
 const readMemory = (stats: Partial<Record<string, QuestionProgress>>) =>
   (topic: string, qid: string) => stats[topic + ':' + qid];
 const state = (progressOf = readMemory({})) => ({
-  answered: 0, battle: 3, lastAsked: {}, picked: {}, askedThisTurn: new Set<string>(), progressOf,
+  answered: 0, battle: 3, lastAsked: {}, picked: {}, askedThisTurn: new Set<string>(), progressOf, now: 0,
 });
 
 test('学习按队列章节顺序覆盖未答题；出题本身不写作答状态', () => {
@@ -66,11 +66,24 @@ test('同回合不重复；题池太小时下回合可以再练；掌握后不�
   assert.equal(isStudyTurnBlocked(one, asked, allMastered), false);
   assert.equal(hasMastered({ ok: 2, bad: 0 }), false);
   assert.equal(hasMastered({ ok: 2, bad: 2 }), false);
+  assert.equal(hasMastered({ ok: 3, bad: 1 }), false);
+  assert.equal(hasMastered({ ok: 4, bad: 2, reviewBad: 1 }), true);
   assert.equal(hasMastered(mastered), true);
   assert.equal(lastResult(mastered), false);
   assert.equal(lastResult({ ok: 0, bad: 1 }), false);
   assert.equal(lastResult({ ok: 1, bad: 1 }), true);
   assert.equal(lastResult({ ok: 0, bad: 0 }), undefined);
+});
+
+test('到期旧题限量回流；常规题用完后可直接复练，且同回合不重复', () => {
+  const [old, fresh] = [q('old'), q('fresh')];
+  const base = state(readMemory({ '1:old': mastered }));
+  assert.equal(drawStudyQuestion([old], { ...base, now: 99 }), undefined);
+  assert.equal(drawStudyQuestion([old, fresh], { ...base, now: 100 }), fresh);
+  assert.equal(drawStudyQuestion([old, fresh], { ...base, now: 100, answered: 4 }), old);
+  assert.equal(drawStudyQuestion([old], { ...base, now: 100 }), old);
+  assert.equal(drawStudyQuestion([old], { ...base, now: 100, askedThisTurn: new Set(['old']) }), undefined);
+  assert.equal(isStudyTurnBlocked([old, fresh], new Set(['fresh']), base.progressOf, { now: 100, answered: 4 }), false);
 });
 
 test('补题按题号去重，留在已有未答题之后；剩余题见底时可继续出题', () => {
@@ -104,21 +117,24 @@ test('复习按间隔插题不占队列游标；无尽测试按位置覆盖后�
   assert.equal(drawTestQuestion([], 0), undefined);
 });
 
-test('两章各只剩一道新题时开局就预补；不抢给远端章节补题', () => {
+test('开局检查接下来两章的补题水位，见底后也检查已有退役题的章节', () => {
   const [a, b, c] = ['a', 'b', 'c'].map(s => 't_' + s.repeat(24));
   const early = Array.from({ length: 7 }, (_, i) => q('a' + i, a));
   const tail = [q('b1', b), q('c1', c)];
   const pool = [...early, ...tail];
   assert.deepEqual(studyRefillCandidates([early[0], tail[0]], () => true), [
-    { topic: a, total: 1, unseen: 1 }, { topic: b, total: 1, unseen: 1 },
+    { topic: a, total: 1, unseen: 1, retired: 0 }, { topic: b, total: 1, unseen: 1, retired: 0 },
   ]);
   assert.deepEqual(studyRefillCandidates(pool, () => true), []);
   assert.deepEqual(studyRefillCandidates(pool, question => !['a0', 'a1', 'a2', 'a3', 'a4', 'a5'].includes(question.qid)), [
-    { topic: a, total: 7, unseen: 1 }, { topic: b, total: 1, unseen: 1 },
+    { topic: a, total: 7, unseen: 1, retired: 0 }, { topic: b, total: 1, unseen: 1, retired: 0 },
   ]);
   assert.deepEqual(studyRefillCandidates(pool, () => false), []);
   assert.deepEqual(studyRefillCandidates(pool, () => false, question => question.topic !== a), [
-    { topic: b, total: 1, unseen: 0 }, { topic: c, total: 1, unseen: 0 },
+    { topic: b, total: 1, unseen: 0, retired: 0 }, { topic: c, total: 1, unseen: 0, retired: 0 },
+  ]);
+  assert.deepEqual(studyRefillCandidates(pool, () => false, undefined, question => question.qid === 'a0'), [
+    { topic: a, total: 7, unseen: 0, retired: 1 },
   ]);
   assert.deepEqual(studyRefillCandidates([q('built-in')], () => true), []);
 });

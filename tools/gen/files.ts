@@ -10,13 +10,13 @@ export function atomicWrite(path: string, content: string): void {
 }
 
 /** 先写齐暂存文件与清单，回执最后提交；中断后由服务重放同一份清单。 */
-export function commitFiles(output: string, files: Array<{ target: string; content: string }>, complete?: string) {
+export function commitFiles(output: string, files: Array<{ target: string; content: string }>, complete?: string, receiptOutput = output) {
   const directory = join(dirname(output), '.gen-transaction', basename(output));
   const all = [...files];
   if (complete) {
-    const content = files.find((file) => file.target === output)!.content;
+    const content = files.find((file) => file.target === receiptOutput)!.content;
     all.push({ target: complete, content: JSON.stringify({
-      output, sha256: createHash('sha256').update(content).digest('hex'),
+      output: receiptOutput, sha256: createHash('sha256').update(content).digest('hex'),
     }) + '\n' });
   }
   const transaction = all.map((file, index) => {

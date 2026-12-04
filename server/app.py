@@ -50,7 +50,6 @@ active_docs: set[str] = set()
 MAX_FINISHED_JOBS = 30
 MAX_SEQ = (1 << 63) - 1
 STUDY_PREFETCH_LIMIT = 5  # 一手基础手牌，与客户端 BAL.drawPerTurn 一致
-STUDY_PREFETCH_BATCH = 8
 STUDY_REFILL_RETRY_SEC = 10
 study_refill_wakeup = threading.Event()
 study_refill_stop = threading.Event()
@@ -62,6 +61,41 @@ class ImportBankInput(BaseModel):
 
 class BankIdInput(BaseModel):
     id: str
+
+
+class QuestionDraft(BaseModel):
+    stem: str = Field(min_length=1, max_length=8192)
+    options: list[str] = Field(min_length=2, max_length=4)
+    answer: StrictInt = Field(ge=0, le=3)
+    explain: str = Field(default="", max_length=8192)
+    noShuffle: StrictBool = False
+
+    @field_validator("stem", "explain")
+    @classmethod
+    def normalize_question_text(cls, value: str) -> str:
+        return value.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+    @field_validator("options")
+    @classmethod
+    def normalize_options(cls, values: list[str]) -> list[str]:
+        options = [cls.normalize_question_text(value) for value in values]
+        if any(not 0 < len(value) <= 8192 for value in options) or len(set(options)) != len(options):
+            raise ValueError("选项不能为空或重复，每个选项最多 8192 字符。")
+        return options
+
+    def fields(self) -> dict[str, Any]:
+        if not self.stem or self.answer >= len(self.options):
+            raise HTTPException(400, "请填写题干，并选择有效的正确选项。")
+        return self.model_dump()
+
+
+class QuestionChange(BaseModel):
+    draft: QuestionDraft | None = None
+    disabled: StrictBool | None = None
+
+
+class CandidateReviewInput(BaseModel):
+    draft: QuestionDraft | None = None
 
 
 class ConfigInput(BaseModel):
@@ -91,7 +125,7 @@ class PlanInput(BaseModel):
 class GenerateInput(BaseModel):
     docId: str
     plan: str = ''
-    per: StrictInt = 20
+    per: StrictInt | None = None
     topics: list[StrictInt] = Field(min_length=1)
 
 
@@ -108,6 +142,9 @@ class AnswerEventInput(BaseModel):
     right: StrictBool | None = None
     choice: StrictInt | None = Field(default=None, ge=1, le=4)
     completedTopicSize: StrictInt | None = Field(default=None, ge=1)
+    review: StrictBool = False
+    answeredAt: StrictInt | None = Field(default=None, ge=0, le=253402300799999)
+    cycleAt: StrictInt | None = Field(default=None, ge=0, le=253402300799999)
     archived: StrictBool = False
 
 
@@ -212,12 +249,16 @@ def trim_jobs() -> None:
                 Path(job["completeFile"]).unlink(missing_ok=True)
             if job.get("traceId"):
                 job_trace.path_for(JOBS, job["traceId"]).unlink(missing_ok=True)
+            if job["kind"] == "review":
+                Path(job["output"]).unlink(missing_ok=True)
 
 
 def complete_progress(job: dict[str, Any]) -> dict[str, Any]:
     progress = job.get("progress", {})
     total = progress.get("total", 1)
-    return {**progress, "phase": "complete", "completed": total, "total": total, "label": "文件已完整写入"}
+    label = (progress.get("label", "本轮未新增题目") if progress.get("phase") == "complete"
+             else "当前主题没有补题名额" if progress.get("written") == 0 else "文件已完整写入")
+    return {**progress, "phase": "complete", "completed": total, "total": total, "label": label}
 
 
 def save_job(job: dict[str, Any]) -> None:
@@ -320,6 +361,19 @@ def run_job(job: dict[str, Any]) -> None:
     completed = False
     try:
         if kind == 'gen' and job.get('topicId'):
+            topic_id = job['topicId']
+            qids = bank_topic_question_ids(output, [topic_id])[topic_id]
+            if qids:
+                _, retired = answer_store.topic_question_progress(ANSWERS, job['bankId'], topic_id, qids,
+                                                                  agent_uses(job['bankId'], topic_id))
+                limit = generation_limit(job['bankId'], topic_id, len(qids), retired, job.get('per'))
+                if not limit:
+                    job['progress'] = {**job['progress'], 'written': 0}
+                    job['lines'].append('当前主题没有补题名额。')
+                    completed = True
+                    return
+                job['args'] = [f'--per={limit}' if arg.startswith('--per=') else arg for arg in job['args']]
+                job['per'] = limit
             started = job_trace.now_ms()
             span = secrets.token_hex(8)
             worker = job["traceExecution"]["spanId"]
@@ -330,12 +384,14 @@ def run_job(job: dict[str, Any]) -> None:
                 job_trace.lifecycle(JOBS, job, "feedback", span, "end", parent=worker, outcome="error", since=started)
                 raise
             job_trace.lifecycle(JOBS, job, "feedback", span, "end", parent=worker, outcome="ok", since=started)
+        if kind == 'review' and job.get('reviewFeedback'):
+            prepare_feedback(job)
         cfg = config()
         env = os.environ.copy()
         env.update(GEN_API_KEY=cfg["key"], GEN_BASE_URL=cfg["baseUrl"], GEN_MODEL=cfg["model"],
                    COG_TRACE_ID=job["traceId"], COG_JOB_ID=job["id"],
                    COG_PARENT_SPAN_ID=job["traceExecution"]["spanId"])
-        script = WORKERS / ("plan.mjs" if kind == "plan" else "gen.mjs")
+        script = POOL_HELPER if kind == "review" else WORKERS / ("plan.mjs" if kind == "plan" else "gen.mjs")
         process = subprocess.Popen([node(), str(script), *job["args"]], cwd=ROOT, env=env,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                    encoding="utf-8", errors="replace",
@@ -372,7 +428,7 @@ def run_job(job: dict[str, Any]) -> None:
             del job["lines"][:-200]
             save_job(job)
         code = process.wait()
-        recover_bank_transaction(Path(job["output"]))
+        recover_bank_transaction(Path(job.get("bankOutput", job["output"])))
         completed = code == 0 and output.exists() and completion_valid(job)
         if completed and kind == "plan":
             plan = json.loads(output.read_text(encoding="utf-8"))
@@ -385,7 +441,8 @@ def run_job(job: dict[str, Any]) -> None:
             job["ms"] = job_elapsed(job)
             job["state"] = "done" if completed else "fail"
             if completed:
-                job["progress"] = complete_progress(job)
+                if kind != "review":
+                    job["progress"] = complete_progress(job)
             else:
                 job["failure"] = job_failure.for_job(job)
             job.pop("pid", None)
@@ -492,11 +549,18 @@ def list_banks() -> list[dict[str, Any]]:
 
 
 @app.get("/api/banks/{bank_id}")
-def get_bank(bank_id: str) -> Response:
+def get_bank(bank_id: str, study: bool = False) -> Response:
     bank = next((bank for bank in banks() if bank["id"] == bank_id), None)
     if not bank:
         raise HTTPException(404, f"没有这份题库：{bank_id}")
-    return PlainTextResponse(bank["file"].read_text(encoding="utf-8"), media_type="text/markdown")
+    text = bank['file'].read_text(encoding='utf-8')
+    if study:
+        directory = STORE / 'memory' / bank_id
+        agent_questions = {path.name.split('.')[0]: agent_uses(bank_id, path.name.split('.')[0])
+                           for path in directory.glob('t_*.progress.json')}
+        return Response(json.dumps({'text': text, 'agentQuestions': agent_questions}, ensure_ascii=False),
+                        media_type='application/json', headers={'Cache-Control': 'no-store'})
+    return PlainTextResponse(text, media_type="text/markdown")
 
 
 @app.get("/api/banks/{bank_id}/topics/{topic_id}/questions/{qid}/source")
@@ -541,6 +605,33 @@ def get_question_source(bank_id: str, topic_id: str, qid: str, section: str | No
     if section is not None:
         return {"section": sections[0]} if sections else empty
     return {"source": {"documentName": name, "sections": sections}} if sections else empty
+
+
+@app.post("/api/banks/{bank_id}/topics/{topic_id}/questions/{qid}")
+def edit_question(bank_id: str, topic_id: str, qid: str, body: QuestionChange) -> dict[str, Any]:
+    if not re.fullmatch(r"t_[a-f0-9]{24}", topic_id) or not 0 < len(qid) <= 128:
+        raise HTTPException(404, "没有这道题。")
+    if (body.draft is None) == (body.disabled is None):
+        raise HTTPException(400, "请选择编辑题目或变更停用状态。")
+    draft = body.draft.fields() if body.draft is not None else None
+    with job_lock:
+        require_idle_document(bank_id)
+        bank = GEN_BANKS / f"{bank_id}.md"
+        if not bank.is_file():
+            raise HTTPException(404, "没有这份题库。")
+        try:
+            recover_bank_transaction(bank)
+            result = subprocess.run([node(), str(POOL_HELPER)], cwd=ROOT, capture_output=True, text=True,
+                                    encoding="utf-8", timeout=15, check=True, input=json.dumps({
+                "action": "edit-question", "text": bank.read_text(encoding="utf-8"), "topic": topic_id, "qid": qid,
+                "draft": draft, "disabled": body.disabled, "output": str(bank), "memory": str(STORE / "memory" / bank_id),
+            }))
+            edit = json.loads(result.stdout)
+        except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as exc:
+            raise HTTPException(503, "暂时无法保存题目，请刷新题库后重试。") from exc
+        if "error" in edit:
+            raise HTTPException(400, edit["error"])
+    return {"ok": True, **edit}
 
 
 @app.post("/api/banks/import")
@@ -809,6 +900,14 @@ def read_plan(row: dict[str, Any], plan_id: str) -> tuple[Path, list[dict[str, A
     return plan_file, topics
 
 
+def agent_uses(bank_id: str, topic_id: str) -> dict[str, Any]:
+    try:
+        progress = (STORE / 'memory' / bank_id / f'{topic_id}.progress.json').read_text(encoding='utf-8')
+    except FileNotFoundError:
+        return {}
+    return json.loads(progress).get('agentUses') or {}
+
+
 def prepare_feedback(job: dict[str, Any]) -> None:
     topic_id = job['topicId']
     bank_id = job['bankId']
@@ -828,7 +927,8 @@ def prepare_feedback(job: dict[str, Any]) -> None:
             if (memory.get('v') != version or memory.get('topicId') != topic_id
                     or type(after) is not int or not 0 <= after < (1 << 53)):
                 raise ValueError(f'Invalid topic progress: {progress.name}')
-        snapshot = answer_store.feedback(ANSWERS, bank_id, topic_id, after)
+        snapshot = answer_store.feedback(ANSWERS, bank_id, topic_id, after, include_retired=True,
+                                         uses=agent_uses(bank_id, topic_id))
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_suffix('.tmp')
         temporary.write_text(json.dumps(snapshot, ensure_ascii=False), encoding='utf-8')
@@ -841,8 +941,47 @@ def start_generate(body: GenerateInput) -> dict[str, Any]:
         return {"ok": True, "jobs": queue_generation(body)}
 
 
+def bank_topic_question_ids(output: Path, ids: list[str]) -> dict[str, set[str]]:
+    try:
+        text = output.read_text(encoding='utf-8')
+    except FileNotFoundError:
+        return {topic: set() for topic in ids}
+    parsed = subprocess.run([node(), str(POOL_HELPER)], cwd=ROOT, input=json.dumps({
+        'action': 'topic-question-ids', 'text': text, 'topics': ids,
+    }), capture_output=True, text=True, encoding='utf-8', timeout=3, check=True)
+    bank = json.loads(parsed.stdout)
+    if not isinstance(bank['issues'], list) or bank['issues'] or any(
+            not isinstance(bank['topics'][topic], list) or not all(isinstance(qid, str) for qid in bank['topics'][topic])
+            for topic in ids):
+        raise ValueError('Invalid topic inspection')
+    return {topic: set(bank['topics'][topic]) for topic in ids}
+
+
+def generation_limit(bank_id: str, topic_id: str, total: int, retired: int, requested: int | None) -> int:
+    if not total:
+        return max(1, min(40, 20 if requested is None else requested))
+    # A refill starts only after every active question meets the retirement rule.
+    if retired < total:
+        return 0
+    catalog = STORE / 'memory' / bank_id / f'{topic_id}.questions.json'
+    try:
+        memory = json.loads(catalog.read_text(encoding='utf-8'))
+        if not isinstance(memory, dict):
+            raise ValueError('Invalid question catalog')
+        base = memory.get('refillBase')
+    except FileNotFoundError:
+        base = None
+    if base is None:
+        base = total  # The existing bank is the baseline for pre-upgrade data.
+    if type(base) is not int or base <= 0:
+        raise ValueError('Invalid refill baseline')
+    slots = max(0, min(total, base) - (total - retired))
+    return slots if requested is None else min(slots, max(1, requested))
+
+
 def queue_generation(body: GenerateInput, previous: dict[str, Any] | None = None,
-                     *, auto_revision: str | None = None, prefetch: bool = False) -> list[dict[str, Any]]:
+                     *, auto_revision: str | None = None, prefetch: bool = False,
+                     auto_limit: int | None = None, auto_retired: int | None = None) -> list[dict[str, Any]]:
     """Validate and enqueue under job_lock; retries use the same path as fresh jobs."""
     doc_id = body.docId
     row = document(doc_id)
@@ -869,15 +1008,33 @@ def queue_generation(body: GenerateInput, previous: dict[str, Any] | None = None
     if not source.is_file():
         raise HTTPException(404, "没有这份文档，可能已经清理掉了。")
     output = GEN_BANKS / f"{doc_id}.md"
-    per = max(1, min(40, body.per))
+    limits = {}
+    try:
+        if auto_limit is not None:
+            limits[selection[0]] = auto_limit
+        else:
+            bank = bank_topic_question_ids(output, [topics[index]['id'] for index in selection])
+            for index in selection:
+                topic_id = topics[index]['id']
+                qids = bank[topic_id]
+                _, retired = answer_store.topic_question_progress(ANSWERS, doc_id, topic_id, qids,
+                                                                  agent_uses(doc_id, topic_id)) if qids else (0, 0)
+                limits[index] = generation_limit(doc_id, topic_id, len(qids), retired, body.per)
+    except (OSError, subprocess.SubprocessError, sqlite3.Error, ValueError, KeyError, TypeError) as exc:
+        log.warning('Cannot compute generation limit (%s)', type(exc).__name__)
+        raise HTTPException(503, '暂时无法核对题库和作答进度，请稍后再试。') from exc
     plan_trace_id = next((job.get("traceId") for job in jobs.values()
                           if job["kind"] == "plan" and job.get("planId") == body.plan and job.get("traceId")),
                          previous.get("planTraceId") if previous else None)
     retry = {"retryOfJobId": previous["id"], "retryOfTraceId": previous.get("traceId")} if previous else {}
-    auto = {"autoRevision": auto_revision, "trigger": "topic-low-water" if prefetch else "topic-complete"} if auto_revision else (
+    auto = {"autoRevision": auto_revision, "autoRetired": auto_retired,
+            "trigger": "topic-low-water" if prefetch else "topic-complete"} if auto_revision else (
         {"trigger": previous["trigger"]} if previous and previous.get("trigger") else {})
     accepted = []
     for index in selection:
+        per = limits[index]
+        if not per:
+            continue
         topic = topics[index]
         job_id = f"job-{secrets.token_hex(6)}"
         complete_file = JOBS / f"{job_id}.complete"
@@ -888,7 +1045,7 @@ def queue_generation(body: GenerateInput, previous: dict[str, Any] | None = None
                 f"--complete={complete_file}", f"--plan={plan_file}", f"--topic-id={topic['id']}", f"--feedback={feedback}"]
         job = make_job("gen", args, output, doc_id, job_id, complete_file, [feedback],
                        bankId=doc_id, planId=body.plan, topic=index, topicId=topic['id'], taskType="generate",
-                       title=topic['title'], name=row["name"], per=per, planTraceId=plan_trace_id, **retry, **auto)
+                       title=topic['title'], name=row["name"], per=per, requestedPer=body.per, planTraceId=plan_trace_id, **retry, **auto)
         enqueue_job(job)
         accepted.append(job)
     dispatch_jobs()
@@ -907,17 +1064,112 @@ def retry_job(job_id: str) -> dict[str, Any]:
         successor = next((job for job in jobs.values() if job.get("retryOfJobId") == job_id), None)
         if successor:
             return {"ok": True, "job": job_status(successor)}
-        per = previous.get("per")
-        if per is None:  # Jobs saved before the explicit per field.
-            per = next((int(arg[6:]) for arg in previous["args"] if re.fullmatch(r"--per=\d{1,2}", arg)), 20)
+        per = previous.get('requestedPer', previous.get('per', next(
+            (int(arg[6:]) for arg in previous['args'] if re.fullmatch(r'--per=\d+', arg)), 20)))
         body = GenerateInput(docId=previous["lock_doc"], plan=previous["planId"], per=per, topics=[previous["topic"]])
-        return {"ok": True, "job": queue_generation(body, previous)[0]}
+        accepted = queue_generation(body, previous)
+        if not accepted:
+            raise HTTPException(409, '当前主题没有需要补充的退役题。')
+        return {"ok": True, "job": accepted[0]}
 
 
 @app.get("/api/jobs")
 def list_jobs() -> list[dict[str, Any]]:
     with job_lock:
         return [job_status(job) for job in jobs.values()]
+
+
+def review_report(job_id: str) -> tuple[dict[str, Any], Path, dict[str, Any]]:
+    job = jobs.get(job_id)
+    if not job or job["kind"] != "gen" or not job.get("topicId"):
+        raise HTTPException(404, "没有对应的出题任务。")
+    if job["state"] not in {"done", "fail"}:
+        raise HTTPException(409, "请等出题任务结束。")
+    directory = STORE / "memory" / job["lock_doc"] / "reviews"
+    filename = f"{job['topicId']}.json"
+    direct = directory / job_id / filename
+    paths = (direct,) if direct.is_file() else directory.glob(f"*/{filename}")
+    for path in paths:
+        report = question_source.read_object(path) or {}
+        if report.get("jobId") == job_id and report.get("topicId") == job["topicId"]:
+            return job, path, report
+    return job, direct, {}
+
+
+@app.get("/api/jobs/{job_id}/candidates")
+def review_candidates(job_id: str) -> dict[str, Any]:
+    with job_lock:
+        job, _, report = review_report(job_id)
+        doc_id = job["lock_doc"]
+        doc = question_source.read_object(DOCS / f"{doc_id}.json") or {}
+        _, index = question_source.topic_files(STORE / "memory" / doc_id, job["topicId"])
+        candidates = []
+        for entry in report.get("reviewed", []):
+            question = entry["question"]
+            candidate_id = entry.get("candidateId", entry["qid"])
+            if entry["verdict"] == "pass" and "candidateId" not in entry:
+                continue
+            sources = question_source.sections_for(STORE / "sections" / doc_id, index, question.get("sectionIds", []), doc)
+            candidates.append({"id": candidate_id, "qid": entry["qid"], "verdict": entry["verdict"],
+                               "issue": entry.get("issue"), "question": question, "sources": sources})
+        return {"candidates": candidates}
+
+
+@app.get("/api/jobs/{job_id}/candidates/{candidate_id}/source/{section_id}")
+def candidate_source(job_id: str, candidate_id: str, section_id: str) -> dict[str, Any]:
+    with job_lock:
+        job, _, report = review_report(job_id)
+        entry = next((row for row in report.get("reviewed", [])
+                      if row.get("candidateId", row["qid"]) == candidate_id), None)
+        if entry is None:
+            raise HTTPException(404, "没有这道候选题。")
+        doc_id = job["lock_doc"]
+        doc = question_source.read_object(DOCS / f"{doc_id}.json") or {}
+        _, index = question_source.topic_files(STORE / "memory" / doc_id, job["topicId"])
+        rows = question_source.sections_for(STORE / "sections" / doc_id, index,
+                                            entry["question"].get("sectionIds", []), doc, only=section_id)
+        return {"section": rows[0] if rows else None}
+
+
+@app.post("/api/jobs/{job_id}/candidates/{candidate_id}/review")
+def start_candidate_review(job_id: str, candidate_id: str, body: CandidateReviewInput) -> dict[str, Any]:
+    draft = body.draft.fields() if body.draft is not None else None
+    with job_lock:
+        original, report_path, report = review_report(job_id)
+        doc_id = original["lock_doc"]
+        doc = require_idle_document(doc_id)
+        if imported_plan(doc) != original.get("planId"):
+            raise HTTPException(409, "原题的章节划分已经变更。")
+        entry = next((entry for entry in report.get("reviewed", [])
+                      if entry.get("candidateId", entry["qid"]) == candidate_id), None)
+        if entry is None or entry["verdict"] == "pass":
+            raise HTTPException(409, "候选题已入库或不存在。")
+        if entry["verdict"] == "reject":
+            question = entry["question"]
+            previous = {"stem": question["stem"], "options": question["options"], "answer": question["answer"],
+                        "explain": question.get("explain") or "", "noShuffle": bool(question.get("noShuffle"))}
+            if draft is None or draft == previous:
+                raise HTTPException(400, "请修改被拒绝的题目后再提交审核。")
+        if not (os.environ.get("REVIEW_API_KEY") or config()["key"]):
+            raise HTTPException(400, "请先配置审核模型。")
+        review_id = f"job-{secrets.token_hex(6)}"
+        bank = GEN_BANKS / f"{doc_id}.md"
+        result = JOBS / f"{review_id}.review-result"
+        request = JOBS / f"{review_id}.review-input"
+        feedback = STORE / 'feedback' / f'{review_id}.json'
+        complete = JOBS / f"{review_id}.complete"
+        request.write_text(json.dumps({"bank": str(bank), "result": str(result), "report": str(report_path),
+            "memory": str(STORE / "memory" / doc_id), "sections": str(STORE / "sections" / doc_id),
+            "source": str(DOCS / f"{doc_id}.md"), "name": doc["name"], "topicId": original["topicId"],
+            "candidateId": candidate_id, "draft": draft, "feedback": str(feedback)}), encoding="utf-8")
+        args = [f"--candidate={request}", f"--complete={complete}"]
+        job = make_job("review", args, result, doc_id, review_id, complete, [request, feedback], reviewFeedback=True,
+                       taskType="review", title="单题重审", bankId=doc_id, bankOutput=str(bank),
+                       topicId=original["topicId"], planId=original.get("planId"), planTraceId=original.get("planTraceId"),
+                       reviewOfTraceId=original.get("traceId"))
+        enqueue_job(job)
+        dispatch_jobs()
+        return {"ok": True, "job": job_status(job)}
 
 
 def job_elapsed(job: dict[str, Any]) -> int:
@@ -1057,59 +1309,49 @@ def refresh_study_topics(bank_id: str, upcoming: dict[str, int] | None = None) -
             finish(set(signals))
             return [], False
         try:
-            text = (GEN_BANKS / f'{bank_id}.md').read_text(encoding='utf-8')
-        except FileNotFoundError:
-            finish(set(signals))
-            return [], False
-        try:
-            parsed = subprocess.run([node(), str(POOL_HELPER)], cwd=ROOT,
-                input=json.dumps({'action': 'topic-question-ids', 'text': text, 'topics': list(indexes)}),
-                capture_output=True, text=True, encoding='utf-8', timeout=3, check=True)
-            bank = json.loads(parsed.stdout)
-            if not isinstance(bank['issues'], list) or any(
-                not isinstance(bank['topics'][topic], list)
-                or not all(isinstance(qid, str) for qid in bank['topics'][topic])
-                for topic in indexes
-            ):
-                raise ValueError("Invalid topic inspection")
+            bank = bank_topic_question_ids(GEN_BANKS / f'{bank_id}.md', list(indexes))
         except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
             log.warning('Cannot verify an automatic topic refresh (%s)', type(exc).__name__)
             return [], True
-        if bank['issues']:
-            return [], True
-
         accepted = []
         deferred = False
         settled = set(signals) - indexes.keys()
         for topic_id in signals:  # 优先排队接下来最先碰到的章。
             if topic_id not in indexes:
                 continue
-            qids = set(bank['topics'][topic_id])
+            qids = bank[topic_id]
             if not qids or not any(size == len(qids) and (qid in qids or prefetch) for qid, size in signals[topic_id]):
                 settled.add(topic_id)
                 continue  # 旧牌局的快照不能为当前批次触发补题。
-            revision = hashlib.sha256(json.dumps(sorted(qids), separators=(',', ':')).encode()).hexdigest()
-            covered = answer_store.topic_refresh_coverage(ANSWERS, bank_id, plan_id, topic_id, revision, qids,
-                prefetch_limit=STUDY_PREFETCH_LIMIT if prefetch else 0)
-            if covered is None:
+            try:
+                covered, retirements = answer_store.topic_retirements(ANSWERS, bank_id, topic_id, qids,
+                                                                      agent_uses(bank_id, topic_id))
+                revision = hashlib.sha256(json.dumps(retirements, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+                retired, missing = len(retirements), len(qids) - covered
+                limit = generation_limit(bank_id, topic_id, len(qids), retired, None)
+            except (OSError, ValueError) as exc:
+                log.warning('Cannot compute automatic generation limit (%s)', type(exc).__name__)
+                deferred = True
+                continue
+            if missing > (STUDY_PREFETCH_LIMIT if prefetch else 0) or not limit or not answer_store.can_refresh_topic(
+                    ANSWERS, bank_id, plan_id, topic_id, revision):
                 settled.add(topic_id)
                 continue
             # 如果进程在持久化任务后、写去重记录前退出，重传用已保存的任务补记。
             if not any(job.get('lock_doc') == bank_id and job.get('planId') == plan_id
-                       and job.get('topicId') == topic_id and job.get('autoRevision') == revision for job in jobs.values()):
+                       and job.get('topicId') == topic_id and job.get('autoRevision') == revision
+                       and job.get('autoRetired') == retired for job in jobs.values()):
                 try:
                     body = GenerateInput(docId=bank_id, plan=plan_id, topics=[indexes[topic_id]])
-                    early = prefetch and covered < len(qids)
-                    if early:
-                        body.per = STUDY_PREFETCH_BATCH
-                    accepted.extend(queue_generation(body, auto_revision=revision, prefetch=early))
+                    accepted.extend(queue_generation(body, auto_revision=revision, prefetch=bool(missing),
+                                                     auto_limit=limit, auto_retired=retired))
                 except HTTPException as exc:
                     if exc.status_code == 404:
                         settled.add(topic_id)
                     else:
                         deferred = True
                     continue  # 同主题可能正在处理；留给恢复流程再次确认。
-            answer_store.remember_topic_refresh(ANSWERS, bank_id, plan_id, topic_id, revision, covered)
+            answer_store.remember_topic_refresh(ANSWERS, bank_id, plan_id, topic_id, revision, covered, retired)
             settled.add(topic_id)
         finish(settled)
         return accepted, deferred

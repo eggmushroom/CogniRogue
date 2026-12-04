@@ -67,6 +67,7 @@ export function generationStep(job: JobState) {
 
 export function generationLabel(job: JobState): string {
   if (job.state === 'fail') return '未完成';
+  if (job.taskType === 'review' && job.state === 'done') return job.progress?.label ?? '重审完成';
   if (job.state === 'done') {
     // Older jobs only recorded the count in the completion log.
     const previousCount = /^✓ 写入 .*：(\d+) 道题 \//m.exec(job.tail)?.[1];

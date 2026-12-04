@@ -2,7 +2,7 @@ import { CATALOG } from '../cards/catalog';
 import { readStore, writeStore } from '../infra/storage';
 import type { Question, QuestionBank } from '../model/types';
 import { QUESTION_FORMAT, parseAnyQuestionBank } from './parse';
-import { deleteRemoteBank, remoteBankText, remoteBanks, remoteDocuments, serviceInfo, type RemoteDocument, type ServiceInfo } from './remote';
+import { deleteRemoteBank, remoteBankData, remoteBanks, remoteDocuments, serviceInfo, type RemoteDocument, type ServiceInfo } from './remote';
 
 /**
  * 载入的题库，也是唯一允许外部替换的东西。
@@ -42,7 +42,7 @@ let flatBankCache: { bank: QuestionBank; questions: Question[] } | null = null;
 /** 当前题库的全部题目（所有主题）。 */
 export function allQuestions(): Question[] {
   if (!flatBankCache || flatBankCache.bank !== BANK) {
-    flatBankCache = { bank: BANK, questions: flattenBank(BANK) };
+    flatBankCache = { bank: BANK, questions: flattenBank(BANK).filter(q => !q.disabled) };
   }
   return flatBankCache.questions;
 }
@@ -202,10 +202,12 @@ export function initBank(id: string, md: string): void {
 /** 浏览题库不改变新一局用的题源。 */
 export async function readBank(id: string): Promise<BankRead> {
   if (shipped?.id === id) return { ok: true, bank: shipped.bank, msg: shipped.msg };
-  const text = await remoteBankText(id);
-  if (text === null) return { ok: false, missing: true, msg: '这份题库不存在或已删除。' };
-  if (text === undefined) return { ok: false, msg: '服务没有回答，这份题库取不到 —— 服务是不是停了？内置题库不受影响。' };
-  return parseBank(text);
+  const data = await remoteBankData(id);
+  if (data === null) return { ok: false, missing: true, msg: '这份题库不存在或已删除。' };
+  if (data === undefined) return { ok: false, msg: '服务没有回答，这份题库取不到 —— 服务是不是停了？内置题库不受影响。' };
+  const result = parseBank(data.text);
+  if (result.ok && data.agentQuestions) result.bank.agentQuestions = data.agentQuestions;
+  return result;
 }
 
 function forgetRemoteBank(id: string, version: number) {

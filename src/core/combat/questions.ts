@@ -77,7 +77,8 @@ function takeTestQuestion(): Question | null {
 
 /** 作答后更新回合门槛，不让渲染循环反复遍历题库。 */
 export function refreshStudyTurnAvailability() {
-  G.studyTurnBlocked = isStudyTurnBlocked(runPool(), G.studyAskedThisTurn, questionProgress);
+  G.studyTurnBlocked = isStudyTurnBlocked(runPool(), G.studyAskedThisTurn, questionProgress,
+    { now: Date.now(), answered: G.runOk + G.runBad });
 }
 
 function takePracticeQuestion(practice: PracticeRun): Question | null {
@@ -86,9 +87,9 @@ function takePracticeQuestion(practice: PracticeRun): Question | null {
   if (practice.study) {
     q = drawStudyQuestion(runPool(), {
       ...history, lastQuestion: practice.lastQuestion, answered: G.runOk + G.runBad,
-      askedThisTurn: G.studyAskedThisTurn, progressOf: questionProgress,
+      askedThisTurn: G.studyAskedThisTurn, progressOf: questionProgress, now: Date.now(),
     });
-    if (!q) return null;
+    if (!q) { refreshStudyTurnAvailability(); return null; }
     practice.lastQuestion = q.qid;
     G.studyAskedThisTurn.add(q.qid);
   } else {

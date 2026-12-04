@@ -9,7 +9,8 @@ import { correctExtras, onceThisFight, rulesOf } from '../cards/powers';
 import { loseStamina } from '../infra/write';
 import { nextComboQuestion } from './play';
 import { refreshStudyTurnAvailability } from './questions';
-import { recordAnswer } from '../library/stagemem';
+import { questionProgress, recordAnswer } from '../library/stagemem';
+import { regularMargin } from '../library/draw';
 import { completedStudyTopicSize, isRetired, neverAnswered, studyTopicLabel } from '../library/stage';
 import {
   addNote, appliedCardFace, buildSettlement, emptySettlement, planThorns, settle, viewOf,
@@ -107,7 +108,7 @@ function resolveWrong(ctx: AnswerCtx) {
   // 错题簿决定「遗忘」盯哪个主题（`topTopic()`）：书套让这一场第一次答错不上账。
   // 记的是主题不是卡，所以它保护的是"这一题所属的主题"。
   if (onceThisFight('slipcase')) {
-    addNote(ctx.s, '书套：这一道答错不记进错题簿，「遗忘」不会因此盯上这个主题。');
+    addNote(ctx.s, '书套：「遗忘」忽略这次错答，学习记录照常保存。');
   } else {
     G.topicWrong[ctx.q.topic] = (G.topicWrong[ctx.q.topic] || 0) + 1;
   }
@@ -153,7 +154,8 @@ export function answer(choice: number) {
   // 题库可能回退到其他主题；按原题主题和洗牌前的选项序号记账。
   if (!G.endless || firstAttempt) {
     const firstStudyAnswer = G.practice?.study && neverAnswered(q);
-    const completedTopicSize = firstStudyAnswer ? completedStudyTopicSize(q) : undefined;
+    const reachesPass = right && regularMargin(questionProgress(q.topic, qid)) === BAL.retireAt - 1;
+    const completedTopicSize = G.practice?.study && (firstStudyAnswer || reachesPass) ? completedStudyTopicSize(q) : undefined;
     recordAnswer({ stageTopic: q.topic, qid, right, choice: originalChoice, completedTopicSize });
     if (G.practice?.study) {
       if (firstStudyAnswer || isRetired(q)) G.stageTopic = studyTopicLabel();

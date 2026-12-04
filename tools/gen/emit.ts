@@ -10,12 +10,14 @@ import { parseQuestionBank } from '../../src/core/library';
 import { topicHeading } from '../../src/core/library/parse';
 import type { Question } from '../../src/core/model';
 import { closesFence, codeFence } from '../../src/core/library/markdown';
+import type { KnowledgeTarget, PassedQuestionCycle } from './memory';
 
 /** 已经程序规范化的题目。 */
 export interface GenQuestion {
   /** 稳定知识点 ID：同一知识点的变式题共用。 */
   knowledgeId: string;
   knowledgeLabel?: string;
+  target?: KnowledgeTarget;
   qid: string;
   stem: string;
   options: string[];
@@ -23,8 +25,11 @@ export interface GenQuestion {
   answer: number;
   explain?: string;
   noShuffle?: boolean;
+  disabled?: boolean;
   /** 审核时实际提供的原文章节，仅存于服务侧，不渲染进游戏题库。 */
   sectionIds?: string[];
+  /** 本题明确使用的已通过旧题及其作答轮次。 */
+  agentOrigin?: PassedQuestionCycle & { qid: string };
 }
 
 export interface GenTopic {
@@ -41,10 +46,13 @@ const field = (marker: string, value: string) => {
 
 /** 一道题渲染成 DSL 行；`~ 概念` 一定写，否则题号会跟着题干漂。 */
 export function emitQuestion(q: GenQuestion): string {
-  const out = [field('###', q.stem), `~ ${q.knowledgeId.trim()}`, `^ ${q.qid}`];
+  const out = [field('###', q.stem)];
+  if (q.knowledgeId.trim()) out.push(`~ ${q.knowledgeId.trim()}`);
+  out.push(`^ ${q.qid}`);
   q.options.forEach((o, i) => out.push(field(`${letter(i)})`, o)));
   out.push(`= ${letter(q.answer)}`);
   if (q.noShuffle) out.push('! 固定顺序');
+  if (q.disabled) out.push('! 停用');
   if (q.explain?.trim()) out.push(field('+', q.explain));
   return out.join('\n');
 }

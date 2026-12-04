@@ -9,6 +9,9 @@ interface AnswerEvent {
   right?: boolean;
   choice?: number;
   completedTopicSize?: number;
+  review?: boolean;
+  answeredAt?: number;
+  cycleAt?: number;
   archived: boolean;
 }
 
@@ -29,7 +32,8 @@ export function takeAnswerUpload(now = Date.now()): AnswerUpload | null {
   const events = rows.filter((row) => row.bankId === bankId).map((row) =>
     row.type === 'answer'
       ? { id: row.id, type: row.type, topic: row.topic, qid: row.qid, runId: row.runId, right: row.right, choice: row.choice,
-          archived: row.archived, completedTopicSize: row.completedTopicSize }
+          archived: row.archived, completedTopicSize: row.completedTopicSize, review: row.review,
+          answeredAt: row.answeredAt, cycleAt: row.cycleAt }
       : { id: row.id, type: row.type, topic: row.topic, qid: row.qid, runId: row.runId, archived: row.archived });
   sending = { v: 2, bankId, events };
   return sending;

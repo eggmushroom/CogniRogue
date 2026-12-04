@@ -6,7 +6,7 @@
  * 玩家仍可用随程序的英语题库。所以这里的每个函数失败都返回空值，不抛。
  */
 import { AGENTIC_OVERLAP_CHARS, AGENTIC_WINDOW } from '../model/plan';
-import type { QuestionSource, QuestionSourceSection } from '../model/types';
+import type { QuestionBank, QuestionSource, QuestionSourceSection } from '../model/types';
 import type { StudyRefillCandidate } from './prefetch';
 
 /**
@@ -109,10 +109,20 @@ export async function remoteBanks(ms = 2000): Promise<RemoteBank[] | null> {
 }
 
 /** null = definitively absent; undefined = temporarily unreadable. */
-export async function remoteBankText(id: string, ms = 15000): Promise<string | null | undefined> {
-  const r = await get('/api/banks/' + encodeURIComponent(id), ms, true);
+export async function remoteBankData(id: string, ms = 15000): Promise<{
+  text: string;
+  agentQuestions?: QuestionBank['agentQuestions'];
+} | null | undefined> {
+  const r = await get('/api/banks/' + encodeURIComponent(id) + '?study=true', ms, true);
   if (r?.status === 404) return null;
-  try { return r ? await r.text() : undefined; }
+  try {
+    if (!r) return undefined;
+    if (r.headers.get('content-type')?.includes('application/json')) {
+      const data = await r.json();
+      return typeof data?.text === 'string' ? data : undefined;
+    }
+    return { text: await r.text() };
+  }
   catch { return undefined; }
 }
 
@@ -174,6 +184,9 @@ export interface ProgressEvent {
   type: 'answer' | 'reset';
   right: boolean | number | null;
   choice: number | null;
+  review?: boolean | number;
+  answeredAt?: number | null;
+  cycleAt?: number | null;
 }
 
 /** One-time migration from the ordered, bank-scoped local ledger. */
@@ -359,12 +372,51 @@ async function postJson<T>(path: string, body: unknown, ms: number, down: string
       signal: AbortSignal.timeout(ms),
     });
     const data = (await r.json().catch(() => null)) as (T & { detail?: string }) | null;
-    if (!r.ok) return { ok: false, error: data?.detail ?? `请求失败（${r.status}）` } as T;
+    if (!r.ok) return { ok: false, error: typeof data?.detail === 'string' ? data.detail : `请求失败（${r.status}）` } as T;
     if (data) return data;
     return { ok: false, error: `服务回了 ${r.status}，没有说明。` } as T;
   } catch {
     return { ok: false, error: down } as T;
   }
+}
+
+export interface QuestionDraft {
+  stem: string;
+  options: string[];
+  answer: number;
+  explain: string;
+  noShuffle: boolean;
+}
+
+export interface ReviewCandidate {
+  id: string;
+  verdict: 'pass' | 'reject' | 'pending';
+  issue?: string;
+  question: QuestionDraft;
+  sources: QuestionSource['sections'];
+}
+
+export function updateBankQuestion(bank: string, topic: string, qid: string, change: { draft: QuestionDraft } | { disabled: boolean }) {
+  const path = questionSourcePath(bank, topic, qid).replace(/\/source$/, '');
+  return postJson<SubmitResult & { qid?: string }>(path, change, 18_000, '暂时无法保存，请稍后再试。');
+}
+
+export async function remoteReviewCandidates(job: string): Promise<ReviewCandidate[] | null> {
+  const response = await get(`/api/jobs/${encodeURIComponent(job)}/candidates`, 8000);
+  if (!response?.ok) return null;
+  return (await response.json().catch(() => null))?.candidates ?? null;
+}
+
+export async function remoteCandidateSource(job: string, candidate: string, section: string): Promise<QuestionSourceSection | null> {
+  const path = [job, candidate, section].map(encodeURIComponent);
+  const response = await get(`/api/jobs/${path[0]}/candidates/${path[1]}/source/${path[2]}`, 8000);
+  return response?.ok ? (await response.json().catch(() => null))?.section ?? null : null;
+}
+
+export function submitCandidateReview(job: string, candidate: string, draft?: QuestionDraft) {
+  return postJson<SubmitResult & { job?: JobState }>(
+    `/api/jobs/${encodeURIComponent(job)}/candidates/${encodeURIComponent(candidate)}/review`, { draft }, 8000,
+    '暂时无法提交重审，请稍后再试。');
 }
 
 export async function importDocumentTopics(docId: string, plan: string): Promise<SubmitResult> {
@@ -446,7 +498,7 @@ export interface JobFailure {
 export interface JobState {
   id: string;
   state: 'queued' | 'running' | 'done' | 'fail';
-  taskType: 'plan' | 'generate' | 'update';
+  taskType: 'plan' | 'generate' | 'update' | 'review';
   title: string;
   bankId?: string | null;
   planId?: string | null;

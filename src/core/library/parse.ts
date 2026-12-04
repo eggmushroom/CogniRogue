@@ -100,7 +100,7 @@ function push(bank: QuestionBank, topic: string, q: Question, seen: Set<string>,
   (bank.byTopic[topic] ??= []).push(q);
 }
 
-export function parseQuestionBank(text: string): QuestionBank {
+export function parseQuestionBank(text: string, onQuestion?: (question: Question, start: number, end: number) => void): QuestionBank {
   const bank: QuestionBank = { name: '未命名题库', byTopic: Object.create(null), issues: [] };
   let topic = '未分类';
   let topicTitle: string | undefined;
@@ -115,20 +115,23 @@ export function parseQuestionBank(text: string): QuestionBank {
     if (match) fence = { marker: match[2], indent, line };
   };
 
-  const flushQ = () => {
+  let lineNo = 0;
+  const flushQ = (end = lineNo - 1) => {
     if (q) {
       q.q = q.q.trim();
       q.options = q.options.map((option) => option.trim());
       q.explain = q.explain.trim();
       const issue = diagnose(q, qLine);
       if (issue) bank.issues.push(issue);
-      else push(bank, topic, q, seen, `第 ${qLine} 行`);
+      else {
+        push(bank, topic, q, seen, `第 ${qLine} 行`);
+        onQuestion?.(q, qLine - 1, end);
+      }
     }
     q = null;
     append = undefined;
   };
 
-  let lineNo = 0;
   for (const raw of text.split(/\r?\n/)) {
     lineNo++;
     const leading = raw.match(/^ */)![0].length;
@@ -210,10 +213,11 @@ export function parseQuestionBank(text: string): QuestionBank {
     if (line.startsWith('! ')) {
       append = undefined;
       const flag = line.slice(2).trim();
-      if (flag !== '固定顺序') {
-        bank.issues.push(`第 ${lineNo} 行：未知标记「! ${flag}」，只认「! 固定顺序」`);
+      if (flag !== '固定顺序' && flag !== '停用') {
+        bank.issues.push(`第 ${lineNo} 行：未知标记「! ${flag}」`);
       } else if (q) {
-        q.noShuffle = true;
+        if (flag === '停用') q.disabled = true;
+        else q.noShuffle = true;
       } else {
         bank.issues.push(`第 ${lineNo} 行：! 固定顺序 前面没有题目`);
       }
@@ -233,7 +237,7 @@ export function parseQuestionBank(text: string): QuestionBank {
     if (line.startsWith('@ ') || line.startsWith('% ')) continue;
   }
   if (fence) bank.issues.push(`第 ${fence.line} 行：代码块未闭合`);
-  flushQ();
+  flushQ(lineNo);
   return bank;
 }
 
@@ -264,7 +268,7 @@ export function parseAnyQuestionBank(text: string): QuestionBank {
         qid: x.qid ?? '', topic,
         knowledgeId: x.knowledgeId,
         q: x.q ?? '', options: x.options ?? [], answer: x.answer ?? -1,
-        explain: x.explain ?? '', noShuffle: x.noShuffle,
+        explain: x.explain ?? '', noShuffle: x.noShuffle, disabled: x.disabled === true,
       };
       const issue = diagnose(q, 0);
       if (issue) bank.issues.push(`${where}[${i}]：${issue.slice(issue.indexOf('：') + 1)}`);

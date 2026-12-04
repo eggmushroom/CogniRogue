@@ -6,7 +6,8 @@ import { initBank, sourceBank, useBank } from '../src/core/library/bank';
 import { questionId } from '../src/core/library/parse';
 import { setServiceBase } from '../src/core/library/remote';
 import { bankProgress, isRetired, neverAnswered } from '../src/core/library/stage';
-import { clearQuestionMemory, initStudyMemory, pendingAnswerEvents, recordAnswer, rightCount, studySnapshot, wrongCount } from '../src/core/library/stagemem';
+import { clearQuestionMemory, initStudyMemory, pendingAnswerEvents, questionProgress, recordAnswer, rightCount, studySnapshot, wrongCount } from '../src/core/library/stagemem';
+import { isReviewDue } from '../src/core/library/draw';
 
 const saved = new Map<string, string>();
 Object.defineProperty(globalThis, 'localStorage', { value: {
@@ -67,4 +68,59 @@ assert.equal(wrongCount(topic, qid, bankA), 0);
 const fallback = JSON.parse(saved.get('cognirogue.study-recovery.v3')!);
 assert.equal(fallback.memory[bankA][topic].q[qid].ok, 3);
 assert.equal(fallback.legacy.topics[topic].q[qid].ok, 99, 'unattributable legacy aggregate is preserved but not applied');
+
+const day = 86_400_000;
+const actualNow = Date.now;
+let now = 100 * day;
+Date.now = () => now;
+try {
+  const progress = () => JSON.parse(saved.get('cognirogue.study-recovery.v3')!).memory[bankB][topic].q[qid];
+  const submit = (right: boolean) => recordAnswer({ stageTopic: topic, qid, right, choice: right ? 2 : 1 });
+  for (let i = 0; i < 3; i++) submit(true);
+  assert(!isRetired(qb, bankB), '3 correct and 1 wrong still need one regular answer');
+  submit(true);
+  assert.equal(progress().reviewDueAt, now + day);
+  submit(true);
+  assert.equal(progress().reviewDueAt, now + day, 'early practice does not move the due date');
+  now += day;
+  submit(true);
+  assert.equal(progress().reviewDueAt, now + 3 * day);
+  now += 3 * day;
+  submit(true);
+  assert.equal(progress().reviewDueAt, now + 7 * day);
+  now += 7 * day;
+  submit(false);
+  assert.equal(progress().reviewDueAt, now + day);
+  assert(isRetired(qb, bankB), 'wrong due answer keeps the regular slot retired');
+  const last = pendingAnswerEvents().at(-1);
+  assert(last?.type === 'answer' && last.review && last.answeredAt === now);
+  clearQuestionMemory(bankB, topic, qid);
+  assert(!isRetired(qb, bankB));
+
+  const uses: NonNullable<ReturnType<typeof sourceBank>['agentQuestions']>[string] = {};
+  sourceBank().agentQuestions = { [topic]: uses };
+  for (let i = 0; i < 3; i++) submit(true);
+  assert(isRetired(qb, bankB) && !isReviewDue(questionProgress(topic, qid, bankB), now + 10 * day));
+  const resetId = progress().resetId;
+  const dueAt = now + day;
+  uses[qid] = { dueAt, step: 0, resetId };
+  now = dueAt - 1;
+  assert(isRetired(qb, bankB));
+  now = dueAt;
+  assert(!isRetired(qb, bankB) && rightCount(topic, qid, bankB) === 3);
+  submit(false);
+  for (let i = 0; i < 3; i++) submit(true);
+  assert(!isRetired(qb, bankB), 'current cycle is 3 correct and 1 wrong');
+  submit(true);
+  assert(isRetired(qb, bankB));
+  const returned = pendingAnswerEvents().at(-1);
+  assert(returned?.type === 'answer' && !returned.review && returned.cycleAt === dueAt);
+  uses[qid] = { dueAt: now + 3 * day, cycleAt: dueAt, step: 1, resetId };
+  assert(isRetired(qb, bankB));
+  clearQuestionMemory(bankB, topic, qid);
+  submit(true);
+  assert(!isRetired(qb, bankB), 'a manual reset supersedes the earlier cooldown');
+} finally {
+  Date.now = actualNow;
+}
 console.log('✓ 按题库隔离同名题的掌握、重置、续档和导出；旧流水安全迁移，未知归属数据保留');

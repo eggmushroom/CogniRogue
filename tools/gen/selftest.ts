@@ -1,4 +1,4 @@
-import { throws } from 'node:assert/strict';
+import { rejects, throws } from 'node:assert/strict';
 import { mkdtempSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,14 +18,15 @@ import {
 import type { PlanTopic } from './plan';
 import { AGENTIC_OVERLAP_CHARS, AGENTIC_WINDOW, MAX_AGENTIC_WINDOW, MIN_AGENTIC_WINDOW } from '../../src/core/model/plan';
 import { appendPack, checkPack, knowledgeIdByQid, countByTopic, emitPack } from './emit';
-import { parseQuestionBank } from '../../src/core/library/parse';
+import { parseQuestionBank, questionId } from '../../src/core/library/parse';
 import { sendAnswers, serviceBase, setServiceBase } from '../../src/core/library/remote';
 import { tickJobs, watchJob } from '../../src/scenes/jobstate';
 import { generateTopic } from './generate';
+import { generateRefill } from './refill';
 import { LlmRequestError, modelFailureCode, openAiLlm, reviewConfigFromEnv, type Llm } from './llm';
 import { parseReviewReply, reviewQuestion, reviewQuestions } from './review';
 import { changedTopicMemFiles, readTopicMem, sourceIndexFile } from './memory';
-import { indexTopicMemory, knowledgeProgress, memText, mergeSnapshot, newTopicMem, readMemorySection, recordApprovedQuestions, sourceIndexText, sourceSectionId, syncBankQuestions, topicIdOf } from './memory';
+import { initialGenerationContext, indexTopicMemory, mergeSnapshot, newTopicMem, readMemorySection, recordApprovedQuestions, sourceSectionId, syncBankQuestions, topicIdOf, useSourceSections } from './memory';
 
 let fails = 0;
 const ok = (cond: boolean, msg: string) => {
@@ -40,7 +41,7 @@ const ok = (cond: boolean, msg: string) => {
   const context = { COG_TRACE_ID: 'a'.repeat(32), COG_JOB_ID: 'job-test', COG_PARENT_SPAN_ID: 'b'.repeat(16) };
   const previous = Object.fromEntries(Object.keys(context).map((key) => [key, process.env[key]]));
   const events: Array<{ traceId: string; name: string; spanId: string; parentSpanId: string;
-    event: string; outcome?: string; attrs: Record<string, unknown> }> = [];
+    event: string; kind?: string; outcome?: string; attrs: Record<string, unknown>; payload?: unknown }> = [];
   let calls = 0;
   try {
     Object.assign(process.env, context);
@@ -51,9 +52,19 @@ const ok = (cond: boolean, msg: string) => {
         { headers: { 'x-request-id': 'provider-test' } });
     };
     await reviewQuestions(openAiLlm({ apiKey: 'test-token', baseUrl: 'http://test.invalid', model: 'stub', retries: 1 }), [
-      { qid: 'q_trace', stem: '不应进入 trace 的题干', options: ['甲', '乙'], answer: 0,
-        sources: [{ sectionId: 'sec_trace', text: '不应进入 trace 的原文' }] },
+      { qid: 'q_trace', stem: '进入 Trace 的题干', options: ['甲', '乙'], answer: 0,
+        sources: [{ sectionId: 'sec_trace', text: '进入 Trace 的原文，掩码 test-token' }] },
     ]);
+    const cfg = { apiKey: 'test-token', baseUrl: 'http://test.invalid', model: 'stub', retries: 0 };
+    const frame = (delta: object) => `data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`;
+    globalThis.fetch = async () => new Response(frame({ content: '部分回复' }),
+      { headers: { 'content-type': 'text/event-stream' } });
+    await openAiLlm(cfg).tool!('partial stream', [{ role: 'user', content: 'read' }], []).catch(() => {});
+    globalThis.fetch = async () => new Response(frame({ content: 'test-' }) + frame({ content: 'token' }) + 'data: [DONE]\n\n',
+      { headers: { 'content-type': 'text/event-stream' } });
+    await openAiLlm(cfg).tool!('secret echo', [{ role: 'user', content: 'read' }], []);
+    globalThis.fetch = async () => new Response('unexpected non-SSE body');
+    await openAiLlm(cfg).tool!('wrong mime type', [{ role: 'user', content: 'read' }], []).catch(() => {});
   } finally {
     globalThis.fetch = fetch;
     console.log = log;
@@ -63,16 +74,32 @@ const ok = (cond: boolean, msg: string) => {
     }
   }
   const question = events.find((event) => event.name === 'question.review' && event.event === 'start');
-  const requests = events.filter((event) => event.name === 'model.request');
+  const requests = events.filter((event) => event.name === 'model.request' && event.parentSpanId === question?.spanId);
+  const lifecycles = requests.filter((event) => event.event !== 'data');
+  const requestBodies = requests.filter((event) => event.kind === 'request');
+  const reply = requests.find((event) => event.kind === 'response');
   const serial = JSON.stringify(events);
   ok(question?.attrs.qid === 'q_trace' && question.parentSpanId === context.COG_PARENT_SPAN_ID
     && events.every((event) => event.traceId === context.COG_TRACE_ID)
-    && requests.length === 4 && requests.every((event) => event.parentSpanId === question.spanId)
-    && requests[0]?.attrs.retry === 0 && requests[1]?.attrs.errorKind === 'timeout'
-    && requests[2]?.attrs.retry === 1 && requests[3]?.outcome === 'ok'
-    && requests[3]?.attrs.inputTokens === 15 && requests[3]?.attrs.providerRequestId === 'provider-test'
-    && events.at(-1)?.outcome === 'pass' && !serial.includes('test-token') && !serial.includes('不应进入 trace'),
-  'Trace：审核超时后重试成功，两次请求用同一逐题 span 串联，且仅记录诊断字段');
+    && lifecycles.length === 4 && requestBodies.length === 2
+    && lifecycles[0]?.attrs.retry === 0 && lifecycles[1]?.attrs.errorKind === 'timeout'
+    && lifecycles[2]?.attrs.retry === 1 && lifecycles[3]?.outcome === 'ok'
+    && lifecycles[3]?.attrs.inputTokens === 15 && lifecycles[3]?.attrs.providerRequestId === 'provider-test'
+    && requestBodies[0]?.spanId === lifecycles[0]?.spanId && requestBodies[1]?.spanId === reply?.spanId
+    && JSON.stringify(requestBodies[0]?.payload) === JSON.stringify(requestBodies[1]?.payload)
+    && JSON.stringify(reply?.payload).includes('completion_tokens')
+    && events.find((event) => event.spanId === question?.spanId && event.event === 'end')?.outcome === 'pass'
+    && serial.includes('进入 Trace 的题干') && serial.includes('进入 Trace 的原文') && !serial.includes('test-token'),
+  'Trace：逐题审核的超时和成功重试分别记录请求，保留响应与用量并脱敏');
+  const streamReplies = events.filter((event) => event.kind === 'response' && event.parentSpanId === context.COG_PARENT_SPAN_ID)
+    .map((event) => event.payload as { body?: string; complete: boolean; bodyRedacted?: boolean; reply?: { text: string } });
+  ok(streamReplies[0]?.complete === false && streamReplies[0]?.body?.includes('部分回复') === true,
+    'Trace：流提前中断时保留已读正文');
+  ok(streamReplies[1]?.complete === true && streamReplies[1]?.bodyRedacted === true
+    && streamReplies[1]?.body === undefined && streamReplies[1]?.reply?.text === '[REDACTED]',
+    'Trace：模型分片回显密钥时，只保存脱敏后的组装回复');
+  ok(streamReplies[2]?.complete === true && streamReplies[2]?.body === 'unexpected non-SSE body',
+    'Trace：JIT 返回非 SSE 的异常响应也记录正文');
 }
 
 // 审核配置留空时安全回退到生成模型；显式审核配置仍可逐项覆盖。
@@ -97,10 +124,12 @@ const reviewFixture = { qid: 'q_demo', stem: '题目', options: ['甲', '乙'], 
 const reviewed = await reviewQuestion({ ask: async (system, user) => {
   reviewPrompt = `${system}\n${user}`;
   return '1';
-} }, reviewFixture);
+} }, { ...reviewFixture, knowledge: { label: '目标规则', previousStem: '原题题干' } });
 ok(reviewed.verdict === 'pass' && reviewPrompt.includes('一个字符')
+  && reviewPrompt.includes('题目还必须考查与旧题相同的规则')
+  && reviewPrompt.includes('"knowledge":{"label":"目标规则","previousStem":"原题题干"}')
   && reviewPrompt.includes(`"sourceSections":${JSON.stringify(reviewFixture.sources)}`),
-  '审核调用要求只输出 0/1，并提交保留格式的章节原文');
+  '审核调用要求只输出 0/1，并提交章节原文和待核对的知识点归属');
 const unavailable = await reviewQuestion({ ask: async () => { throw new Error('timeout'); } }, reviewFixture);
 ok(unavailable.verdict === 'pending' && unavailable.issue === 'request-failed', '请求失败不计为模型拒绝');
 {
@@ -259,7 +288,7 @@ indexed.knowledge.binary = { label: 'binary', stem: '二分', gen: 2, questions:
 indexed.cursor = 1;
 indexTopicMemory(indexed, BOOK, indexPlan.topics[0]);
 ok(indexed.knowledge.binary.gen === 2 && indexed.cursor === 1, '重新划分保留学习记忆与增量游标');
-ok(sourceIndexText(indexed).includes(`${sectionId} | 1.1 二分查找`), '主题记忆提供标题与文件 ID 对照表');
+ok(initialGenerationContext(indexed).text.includes(`1.1 二分查找 | ${sectionId}`), '主题记忆提供标题与文件 ID 对照表');
 {
   const topicId = indexed.topicId;
   const legacyPath = join(sectionDir, `${topicId}.json`);
@@ -290,17 +319,31 @@ ok(sourceIndexText(indexed).includes(`${sectionId} | 1.1 二分查找`), '主题
     '首次提交补齐动态记忆，复用原文索引');
   for (const file of migrated) writeFileSync(file.target, file.content, 'utf8');
   ok(changedTopicMemFiles(sectionDir, load()).length === 0, '已落盘且没有变化的组件无需写入');
+  const oldProgress = { v: 7, topicId, cursor: 4, windowReady: true,
+    stats: { qLegacy: { ...mem.stats.qLegacy, recent: [{ seq: 3, right: false }, { seq: 4, right: true }] } } };
+  writeFileSync(progressPath, JSON.stringify(oldProgress), 'utf8');
+  const restored = load();
+  ok(restored.stats.qLegacy.lastAnswerSeq === 4 && restored.stats.qLegacy.attempts.join(',') === '2,1'
+    && !Object.hasOwn(restored.stats.qLegacy, 'recent'), '旧版评分窗口只迁移最后作答序号，保留选项顺序');
 
-  mergeSnapshot(mem, { v: 3, topicId, after: 4, through: 6,
+  mergeSnapshot(restored, { v: 3, topicId, after: 4, through: 6,
     records: [{ seq: 6, type: 'answer', qid: 'qLegacy', right: false, choice: 2 }] }, {});
-  const progress = changedTopicMemFiles(sectionDir, mem);
-  ok(progress.length === 1 && progress[0].target === progressPath, '仅新增作答时只更新学习进度');
+  const progress = changedTopicMemFiles(sectionDir, restored);
+  ok(progress.length === 1 && progress[0].target === progressPath && !progress[0].content.includes('"windowReady"'),
+    '仅新增作答时只更新学习进度，并移除旧窗口字段');
   for (const file of progress) writeFileSync(file.target, file.content, 'utf8');
   const updated = load();
   updated.knowledge.binary.gen++;
   const catalog = changedTopicMemFiles(sectionDir, updated);
-  ok(updated.cursor === 6 && updated.stats.qLegacy.attempts.join(',') === '2,1,2'
+  ok(updated.cursor === 6 && updated.stats.qLegacy.lastAnswerSeq === 6 && updated.stats.qLegacy.attempts.join(',') === '2,1,2'
     && catalog.length === 1 && catalog[0].target === catalogPath, '续读拆分后的游标和作答序列，出题只更新题目目录');
+  const oldFeedback = { v: 3 as const, topicId, after: 6, through: 6, records: [],
+    history: [{ seq: 3, qid: 'qLegacy', right: false }, { seq: 4, qid: 'qLegacy', right: true },
+      { seq: 6, qid: 'qLegacy', right: false }] };
+  const beforeReplay = JSON.stringify(updated);
+  mergeSnapshot(updated, oldFeedback, {});
+  ok(JSON.stringify(updated) === beforeReplay && updated.stats.qLegacy.bad === 2,
+    '重放含旧评分窗口的快照时，累计次数和序号保持一致');
   for (const file of [legacyPath, source.target, catalogPath, progressPath]) unlinkSync(file);
 }
 const repeated = '# Root\n## Same\nFirst passage.\n## Same\nSecond passage.';
@@ -311,6 +354,47 @@ const repeatedFiles1 = indexTopicMemory(repeatedMem1, repeated, repeatedPlan.top
 const repeatedFiles2 = indexTopicMemory(repeatedMem2, repeated, repeatedPlan.topics[1]!);
 ok(repeatedMem1.topicId !== repeatedMem2.topicId && repeatedFiles1[0]!.id !== repeatedFiles2[0]!.id
   && repeatedFiles1[0]!.content.includes('First passage.') && repeatedFiles2[0]!.content.includes('Second passage.'), '同名主题有不同 ID 与记忆文件');
+{
+  const source = [
+    '# 所有权', '## 借用', '<!-- cognirogue-page: 2 -->',
+    '### 借用规则', '同一时间只允许一个可变引用。',
+    '### 借用规则', '不可变引用可以同时存在。',
+    '## 生命周期', '生命周期约束引用有效的范围。',
+  ].join('\n');
+  const mem = newTopicMem('所有权', 'rust.md');
+  const chapter = tocPlan(source, { name: mem.topic, depth: 1, size: 4000 })!.topics[0]!;
+  const files = indexTopicMemory(mem, source, chapter);
+  const [root, borrowing, mutable, immutable, lifetime] = mem.sections!;
+  const mutableId = `${mem.topicId}:${borrowing.id}:${mutable.id}`;
+  const immutableId = `${mem.topicId}:${borrowing.id}:${immutable.id}`;
+  const fallbackId = `${mem.topicId}:${lifetime.id}:section`;
+  const targets = initialGenerationContext(mem).targets;
+  ok(targets.size === 3 && ![...targets.values()].some(({ target }) => [root.id, borrowing.id].includes(target.sourceId)),
+    '纯标题和 PDF 页码标记只用于导航');
+  ok(targets.get(mutableId)?.target.chapterId === mem.topicId && targets.get(mutableId)?.target.sectionId === borrowing.id
+    && targets.get(mutableId)?.target.knowledgeId === mutable.id && targets.get(immutableId)?.target.knowledgeId === immutable.id,
+    '同一小节下的同名知识点有不同的三层 ID');
+  ok(targets.get(fallbackId)?.target.level === 'section' && targets.get(fallbackId)?.target.sourceId === lifetime.id,
+    '没有细分标题的正文使用小节级目标');
+
+  for (const file of files) writeFileSync(join(sectionDir, `${file.id}.md`), file.content, 'utf8');
+  const legacySections = mem.sections!.map(({ hasBody, ...section }) => section);
+  mem.sections = undefined;
+  useSourceSections(mem, legacySections, sectionDir);
+  for (const file of files) unlinkSync(join(sectionDir, `${file.id}.md`));
+  useSourceSections(mem, legacySections, sectionDir);
+  ok([...initialGenerationContext(mem).targets.keys()].join() === [...targets.keys()].join(),
+    '旧索引从本地原文补齐正文标记，后续沿用迁移值');
+
+  recordApprovedQuestions(mem, [
+    { knowledgeId: 'legacy-mixed', qid: 'qMixed', stem: '旧题', options: ['甲', '乙'], answer: 0, sectionIds: [mutable.id, immutable.id] },
+    { knowledgeId: fallbackId, qid: 'qSection', stem: '小节旧题', options: ['甲', '乙'], answer: 0, sectionIds: [lifetime.id], target: targets.get(fallbackId)!.target },
+  ]);
+  mem.stats = { qMixed: { ok: 0, bad: 3, attempts: [2, 2, 2] }, qSection: { ok: 0, bad: 1, attempts: [2] } };
+  const first = initialGenerationContext(mem);
+  ok(first.targets.size === 3 && !first.targets.has('legacy-mixed') && !first.text.includes('小节旧题'),
+    '首次建库索引仅来自可考小节，已有题和学习记录不进入上下文');
+}
 const paths = doc.toc.map((e) => e.path.join(' > '));
 
 ok(doc.title === '第一章 复杂度', `一级标题当书名（${doc.title}）`);
@@ -336,65 +420,135 @@ ok(stats().ok === 0 && stats().bad === 1 && answerMem.stats.qB?.attempts[0] === 
 ok(answerMem.cursor === 5 && !answerMem.stats.qA, '重置按 qid 清零并推进增量游标');
 mergeSnapshot(answerMem, feedback(0, [{ seq: 1, qid: 'qA', type: 'answer', right: false, choice: 2 }]), answerMap);
 ok(answerMem.cursor === 5 && stats().bad === 1, '重放旧游标不会重复消费答题流水');
-learned!.questions.qB = { stem: '二分题', options: ['左移', '右移'], answer: 1 };
-ok(memText(answerMem).includes('正确选项 2') && memText(answerMem).includes('选项选择顺序（1-based，'), '记忆从逐题流水组装正确选项与作答顺序');
+learned!.stem = '最近入库但未作答的题干';
+learned!.questions.qB = { stem: '二分题', options: ['左移', '右移', '不移动'], answer: 1 };
+answerMem.sections = indexed.sections;
+learned!.questions.qB!.sectionIds = [sectionId];
+const wrongQuestion = { stem: '二分题', options: ['左移', '右移', '不移动'], correctOption: '右移', answerHistory: ['不移动'] };
+{
+  const bank = parseQuestionBank(emitPack('测试题库', [{ topic: answerMem.topic, topicId: answerMem.topicId,
+    questions: [{ ...learned.questions.qB, knowledgeId: answerKnowledgeId, qid: 'qB' }] }])).byTopic[answerMem.topicId]!;
+  const allocation = { knowledgeId: answerKnowledgeId, count: 3, previousQuestionId: 'qB' };
+  const run = (ask: Llm['ask']) => generateRefill({ ask }, answerMem, bank, new Set(['qB']),
+    2, new Set(['qB']),
+    id => id === sectionId ? '二分查找的正文。' : null);
+  const calls: Record<string, unknown>[] = [];
+  const prompts: string[] = [];
+  const result = await run(async (system, user) => {
+    prompts.push(system);
+    calls.push(JSON.parse(user));
+    if (calls.length === 1) return JSON.stringify({ allocations: [allocation] });
+    const questions = ['变式一', '变式二', '变式三', '变式四'].map(stem => ({ stem, options: ['正确', '错误'], answer: 0, explain: '说明' }));
+    return JSON.stringify({ questions });
+  });
+  const candidates = calls[0].candidates as Array<{
+    knowledgeId: string; covered: boolean; availableQuestions: number; recentAnswers: unknown[];
+  }>;
+  const candidate = candidates.find(row => row.knowledgeId === answerKnowledgeId);
+  const expectedEvidence = JSON.stringify([{ questionId: 'qB', ...wrongQuestion }]);
+  ok(!Object.hasOwn(calls[0], 'questionLimit') && calls[0].candidateLimit === 2
+    && candidate?.availableQuestions === 0 && candidate.covered && JSON.stringify(candidate.recentAnswers) === expectedEvidence
+    && candidates.some(row => !row.covered && row.availableQuestions === 0 && row.recentAnswers.length === 0)
+    && [...candidates, calls[1]].every(row => !Object.hasOwn(row, 'mastery') && !Object.hasOwn(row, 'sampleSize'))
+    && prompts[0].includes('分配更新题量') && prompts[1].includes('为已有题库更新题目')
+    && prompts.every(prompt => !prompt.includes('首次建库'))
+  && calls[1].questionLimit === 3 && calls[1].sourceText === '二分查找的正文。'
+    && calls[1].previousQuestionId === 'qB' && JSON.stringify(calls[1].recentAnswers) === expectedEvidence
+    && result.questions.length === 4 && result.questions.every(q => q.knowledgeId === answerKnowledgeId && q.previousStem === wrongQuestion.stem),
+  '补题保留超过建议题量的有效分配和候选，并绑定正文及复练旧题');
+  const practice = await run(async (_, user) => {
+    const context = JSON.parse(user);
+    if (context.candidates) return JSON.stringify({ allocations: [{ knowledgeId: answerKnowledgeId, count: 1 }] });
+    ok(JSON.stringify(context.recentAnswers) === expectedEvidence
+      && context.previousQuestionId === undefined, '常规补题也提供逐题作答证据');
+    return '{"questions":[{"stem":"应用题","options":["甲","乙"],"answer":0}]}';
+  });
+  ok(practice.questions.length === 1 && practice.questions[0]?.previousStem === undefined, '常规补题不绑定复练旧题');
+  recordApprovedQuestions(answerMem, result.questions);
+  ok(answerMem.knowledge[answerKnowledgeId]?.target?.sectionId === sectionId
+    && answerMem.stats.qB?.bad === 1, '旧知识点补录原文定位，已有错答继续保留');
+  await rejects(() => run(async () => JSON.stringify({ allocations: [{ ...allocation, count: 0 }] })), /题量无效/);
+  await rejects(() => run(async () => JSON.stringify({ allocations: [{ ...allocation, previousQuestionId: 'foreign' }] })), /错题证据/);
+  const declined = await run(async () => '{"allocations":[]}');
+  ok(declined.declined === true && declined.questions.length === 0 && declined.reads.length === 0,
+    '允许模型不分配，拒绝无效题量或外部旧题');
 
-// 知识点复用题号关系，掌握状态从所有变式的流水推导。
+  const usedAt = 1000;
+  const day = 86_400_000;
+  const consume = (id: string, step: number, cycleAt?: number) => recordApprovedQuestions(answerMem,
+    [{ ...result.questions[0]!, qid: id, agentOrigin: { qid: 'qB', step, cycleAt } }], usedAt + (cycleAt ?? 0));
+  ok(consume('approved-1', -1).join() === 'qB' && answerMem.agentUses?.qB?.dueAt === usedAt + day,
+    '仅入库的显式变式为旧题记录首次冷却');
+  ok(!consume('another-approved-from-first-cycle', -1).length && answerMem.agentUses?.qB?.dueAt === usedAt + day,
+    '同一轮使用多个变式不重复计冷却');
+  const secondCycle = answerMem.agentUses?.qB?.dueAt;
+  ok(consume('approved-2', 0, secondCycle).join() === 'qB' && answerMem.agentUses?.qB?.dueAt === 2 * usedAt + 4 * day,
+    '再次回池并通过后，入库变式会延长下一次冷却');
+  await generateRefill({ ask: async (_, user) => {
+    const context = JSON.parse(user);
+    ok(context.candidates.find((row: { knowledgeId: string }) => row.knowledgeId === answerKnowledgeId)
+      ?.recentAnswers.length === 0, '冷却中的旧题不再作为逐题作答证据发送');
+    return '{"allocations":[]}';
+  } }, answerMem, bank, new Set(['qB']), 2, new Set(['qB']), () => null,
+  undefined, { passed: new Map(), cooling: new Set(['qB']) });
+}
+
+// 同一知识点的变式保留各自的作答序列。
 {
   const mem = newTopicMem('复练策略', 'book.md', answerMem.topicId);
+  mem.sections = indexed.sections;
   const question = (knowledgeId: string, qid: string) => ({
-    knowledgeId, knowledgeLabel: knowledgeId, qid, stem: qid, options: ['正确', '错误'], answer: 0,
+    knowledgeId, knowledgeLabel: knowledgeId, qid, stem: qid, options: ['正确', '错误'], answer: 0, sectionIds: [sectionId],
   });
-  const initial = [question('待作答例', 'unanswered'), question('学习中例', 'learning'),
-    question('已掌握例', 'mastered'), question('轻错例', 'low'), question('高错例', 'high')];
-  recordApprovedQuestions(mem, initial);
-  recordApprovedQuestions(mem, [initial[4]!, question('高错例', 'variant')]);
-  ok(mem.knowledge.高错例.gen === 2 && Object.keys(mem.knowledge.高错例.questions).length === 2,
+  const original = question('二分边界', 'original');
+  recordApprovedQuestions(mem, [original]);
+  recordApprovedQuestions(mem, [original, question('二分边界', 'variant')]);
+  ok(mem.knowledge.二分边界.gen === 2 && Object.keys(mem.knowledge.二分边界.questions).length === 2,
     '审核通过的新题补到同一知识点，重复题号不会重复计数');
   const answer = (seq: number, qid: string, right: boolean) => ({ seq, qid, type: 'answer' as const, right, choice: right ? 1 : 2 });
   mergeSnapshot(mem, feedback(0, [
-    answer(1, 'learning', true), answer(2, 'mastered', true), answer(3, 'mastered', true), answer(4, 'mastered', true),
-    answer(5, 'low', false), answer(6, 'high', false), answer(7, 'variant', false),
+    answer(1, 'original', false), answer(2, 'variant', false),
   ]), {});
-  const states = Object.fromEntries(knowledgeProgress(mem).map(row => [row.id, row.state]));
-  ok(states.待作答例 === 'unanswered' && states.学习中例 === 'learning' && states.已掌握例 === 'mastered'
-    && states.轻错例 === 'review' && states.高错例 === 'review', '按同知识点下逐题流水区分四种学习状态');
-  const prompt = memText(mem, 1);
-  ok(prompt.includes('本轮优先复练 1 个知识点') && prompt.includes('- 高错例 [') && !prompt.includes('- 轻错例 [')
-    && prompt.includes('待作答（1）：待作答例'), '按错误次数排序，复练目标不超过本轮题量');
   const before = JSON.stringify(mem);
-  throws(() => mergeSnapshot(mem, feedback(7, [answer(8, 'high', false), answer(8, 'high', false)]), {}), /Invalid feedback order/);
+  throws(() => mergeSnapshot(mem, feedback(2, [answer(3, 'original', false), answer(3, 'original', false)]), {}), /Invalid feedback order/);
   ok(JSON.stringify(mem) === before, '异常流水整批回滚，已保存的选项和游标保持一致');
-  mergeSnapshot(mem, feedback(7, [answer(8, 'variant', true), answer(9, 'variant', true), answer(10, 'variant', true)]), {});
-  ok(knowledgeProgress(mem).find(row => row.id === '高错例')?.state === 'mastered'
-    && mem.stats.variant.attempts.join(',') === '2,1,1,1', '连续答对后退出待复练，逐题选项顺序完整保留');
+  mergeSnapshot(mem, feedback(2, [answer(3, 'variant', true), answer(4, 'original', true), answer(5, 'variant', true)]), {});
+  ok(mem.stats.original.lastAnswerSeq === 4 && mem.stats.original.attempts.join(',') === '2,1'
+    && mem.stats.variant.lastAnswerSeq === 5 && mem.stats.variant.attempts.join(',') === '2,1,1',
+    '交错作答时，各题保存独立的选项顺序和末次作答序号');
+  mergeSnapshot(mem, feedback(5, [{ seq: 6, qid: 'original', type: 'reset' }]), {});
+  ok(!mem.stats.original && mem.stats.variant.attempts.join(',') === '2,1,1' && mem.cursor === 6,
+    '重置一道题后保留另一道题的作答证据');
 }
 
-let feedbackPrompt = '';
 const targetedSectionId = sectionId;
 const targetedSource = readMemorySection(indexed, sectionDir, targetedSectionId)!;
+const firstContext = initialGenerationContext(indexed);
+const firstTargetId = [...firstContext.targets].find(([, row]) => row.target.sourceId === targetedSectionId)![0];
 let feedbackRound = 0;
 const feedbackLlm: Llm = {
-  ask: async (_system, user) => {
-    feedbackPrompt = user;
+  ask: async () => {
     feedbackRound++;
     return feedbackRound === 1
       ? JSON.stringify({ read: [targetedSectionId], questions: [] })
-      : JSON.stringify({ questions: [{
-        knowledge: '第一章 复杂度/二分查找',
-        stem: '二分查找每次比较后区间如何变化？',
-        options: ['减半', '不变'], answer: 0,
-        sectionIds: [targetedSectionId],
-      }] });
+      : JSON.stringify({ questions: [
+        { knowledgeId: 'k_unknown', stem: '虚构 ID', options: ['甲', '乙'], answer: 0 },
+        { knowledgeId: firstTargetId, knowledge: '新名字', stem: '混合两种归属', options: ['甲', '乙'], answer: 0 },
+        { knowledge: '查找区间边界', stem: '冒充新知识点', options: ['甲', '乙'], answer: 0 },
+        { knowledgeId: firstTargetId, stem: '字段类型无效', options: [{ toString: 0 }, '乙'], answer: 0 },
+        { knowledgeId: firstTargetId, stem: '二分题', options: ['左移', '右移'], answer: 1 },
+        { knowledgeId: firstTargetId, stem: '二分查找每次比较后区间如何变化？',
+          options: ['减半', '不变'], answer: 0 },
+      ] });
   },
 };
 const targeted = await generateTopic({
-  topic: '第一章 复杂度', toc: `${targetedSectionId} | 1.1 二分查找`,
-  memory: memText(answerMem), per: 1,
+  topic: '第一章 复杂度', context: firstContext,
+  candidateLimit: 2, existingQuestionIds: new Set([questionId('第一章 复杂度', '二分题')]),
   read: (id) => id === targetedSectionId ? targetedSource : null,
 }, feedbackLlm);
-ok(feedbackPrompt.includes('玩家 0 对 1 错') && targeted.questions[0]?.knowledgeId.startsWith('k_'),
-  '单主题增量生成读取重新纳入的答题记忆并允许生成新题号');
+ok(targeted.questions[0]?.knowledgeId === firstTargetId && targeted.dropped.length === 4 && targeted.duplicates === 1,
+  '首次建库拒绝非法归属和重复题目');
 ok(targeted.questions[0]?.sectionIds[0] === targetedSectionId && targeted.sources.get(targetedSectionId) === targetedSource,
   '生成题只关联章节 ID，审核原文来自本轮实际读取的文件');
 const generated = targeted.questions[0]!;
@@ -490,6 +644,11 @@ ok(Object.keys(qidMap).length === 2 && Object.values(qidMap).includes('algo/sort
 // ── 一个主题 = 一个子 agent：JIT 取数 + 校验 + 去重（全离线，假模型） ──
 const asked: string[] = [];
 const generationRules: string[] = [];
+const sortSectionId = indexed.sections!.find((section) => section.title === '1.2 排序')!.id;
+const freshContext = initialGenerationContext(indexed);
+const targetFor = (id: string) => [...freshContext.targets].find(([, row]) => row.target.sourceId === id)![0];
+const binaryTarget = targetFor(sectionId);
+const sortTarget = targetFor(sortSectionId);
 let round = 0;
 const fake: Llm = {
   ask: async (system, user) => {
@@ -499,37 +658,37 @@ const fake: Llm = {
     if (round === 1) return JSON.stringify({ read: [sortSectionId, sectionId], questions: [] });
     return JSON.stringify({
       questions: [
-        { knowledge: '二分查找最坏情况', stem: '二分查找最坏比几次？', options: ['O(1)', 'O(log n)'], answer: 1, sectionIds: [sectionId] },
-        { knowledge: '二分查找最坏情况', stem: '二分查找最坏比几次？', options: ['甲', '乙'], answer: 0 },
-        { knowledge: '比较排序下界', stem: '下界？', options: ['n', 'n log n', '以上都对'], answer: 1, sectionIds: [sortSectionId, sortSectionId] },
-        { knowledge: 'algo/bad', stem: '答案越界', options: ['甲', '乙'], answer: 5 },
-        { knowledge: 'algo/missing', stem: '缺少章节 ID', options: ['甲', '乙'], answer: 0 },
-        { knowledge: 'algo/unread', stem: '引用未读章节', options: ['甲', '乙'], answer: 0, sectionIds: ['sec_unread'] },
+        { knowledgeId: binaryTarget, stem: '二分查找最坏比几次？', options: ['O(1)', 'O(log n)'], answer: 1 },
+        { knowledgeId: binaryTarget, stem: '二分查找最坏比几次？', options: ['甲', '乙'], answer: 0 },
+        { knowledgeId: sortTarget, stem: '下界？', options: ['n', 'n log n', '以上都对'], answer: 1 },
+        { knowledgeId: binaryTarget, stem: '答案越界', options: ['甲', '乙'], answer: 5 },
+        { knowledgeId: binaryTarget, stem: '同一小节的第二道题', options: ['甲', '乙'], answer: 0 },
+        { knowledgeId: binaryTarget, stem: '冒用来源', options: ['甲', '乙'], answer: 0, sectionIds: [sortSectionId] },
       ],
     });
   },
 };
-const sortSectionId = indexed.sections!.find((section) => section.title === '1.2 排序')!.id;
 const res = await generateTopic({
   topic: '复杂度',
-  toc: sourceIndexText(indexed),
-  memory: '（这个主题还没有记忆）',
-  per: 6,
+  context: freshContext,
+  candidateLimit: 2,
   read: (id) => readMemorySection(indexed, sectionDir, id),
 }, fake);
 
 ok(res.reads.includes(sortSectionId),
   `JIT：模型通过章节 ID 读取独立原文文件（${res.reads.join(' / ')}）`);
 ok(!asked[0].includes('# 已读取的原文') && asked[0].includes('# 本主题的原文索引') && !asked[0].includes('渐进下界'),
-  'JIT：首轮只注入目录和记忆，不注入任何正文');
+  'JIT：首次建库首轮只注入可考目标索引');
 const ungrounded = await generateTopic({
-  topic: '复杂度', toc: '复杂度', memory: '', per: 1, read: () => null,
-}, { ask: async () => JSON.stringify({ questions: [{ knowledge: 'algo/guess', stem: '猜测', options: ['甲', '乙'], answer: 0 }] }) });
+  topic: '复杂度', context: freshContext, candidateLimit: 2, read: () => null,
+}, { ask: async () => JSON.stringify({ questions: [{ knowledgeId: binaryTarget, stem: '猜测', options: ['甲', '乙'], answer: 0 }] }) });
 ok(ungrounded.questions.length === 0, 'JIT：没有取到原文时不接受题目');
 ok(asked.length === 2 && asked[1].includes('渐进下界'),
   '第二轮把读到的原文追加进了上下文');
 ok(generationRules.length === 2 && generationRules[0] === generationRules[1]
-  && generationRules[0].includes('生成 6 道') && generationRules[0].includes('"read"')
+  && generationRules[0].includes('建议上限为 2 道') && !generationRules[0].includes('入库上限')
+  && generationRules[0].includes('"read"')
+  && generationRules[0].includes('优先覆盖') && !generationRules[0].includes('复练')
   && asked.every((message) => !message.includes('"questions"')),
   '兼容模式各轮共享同一套规则，用户消息只承载数据');
 // Tool-calling agent asks the service for one exact section; the untouched chapter never enters context.
@@ -543,12 +702,17 @@ const toolAgent: Llm = {
     toolContexts.push(JSON.stringify(messages));
     toolRound++;
     if (toolRound === 1) return { text: '', calls: [{ id: 'read-1', name: 'read_source', arguments: JSON.stringify({ sectionId: sortSectionId }) }] };
-    return { text: JSON.stringify({ questions: [{ knowledge: '排序下界', stem: '比较排序下界？', options: ['n', 'n log n'], answer: 1, sectionIds: [sortSectionId] }] }), calls: [] };
+    return { text: JSON.stringify({ questions: [
+      { knowledgeId: binaryTarget, stem: '其他小节的题', options: ['n', 'n log n'], answer: 1 },
+      { knowledgeId: sortTarget, stem: '比较排序下界？', options: ['n', 'n log n'], answer: 1 },
+    ] }), calls: [] };
   },
 };
-const toolResult = await generateTopic({ topic: '复杂度', toc: `${sortSectionId} | 1.2 排序`, memory: '', per: 1, read: (id) => id === sortSectionId ? readMemorySection(indexed, sectionDir, id) : null }, toolAgent);
-ok(toolResult.questions.length === 1 && toolResult.reads.length === 1 && toolResult.questions[0]?.sectionIds[0] === sortSectionId,
-  'agent 通过 read_source 工具按需取一节，并为题目绑定章节 ID');
+const toolResult = await generateTopic({ topic: '复杂度', context: freshContext, candidateLimit: 2,
+  read: (id) => id === sortSectionId ? readMemorySection(indexed, sectionDir, id) : null }, toolAgent);
+ok(toolResult.questions.length === 1 && toolResult.reads.length === 1 && toolResult.questions[0]?.sectionIds[0] === sortSectionId
+  && toolResult.dropped[0]?.reason === '未读取目标指定的原文',
+  'agent 按需取原文，程序拒绝未读目标原文的题目');
 ok(!toolContexts[0].includes('渐进下界') && toolContexts[1].includes('渐进下界') && !toolContexts[1].includes('归并排序'),
   'JIT 工具只把申请的小节加入上下文，没有预载整个主题');
 let multiReadRound = 0;
@@ -558,23 +722,23 @@ const multiReadAgent: Llm = {
     multiReadRound++;
     if (multiReadRound <= 4) return { text: '', calls: [{ id: `read-${multiReadRound}`, name: 'read_source',
       arguments: JSON.stringify({ sectionId: sortSectionId }) }] };
-    return { text: JSON.stringify({ questions: [{ knowledge: '多轮读取', stem: '多轮 JIT 后可出题吗？',
-      options: ['可以', '不可以'], answer: 0, sectionIds: [sortSectionId] }] }), calls: [] };
+    return { text: JSON.stringify({ questions: [{ knowledgeId: sortTarget, stem: '多轮 JIT 后可出题吗？',
+      options: ['可以', '不可以'], answer: 0 }] }), calls: [] };
   },
 };
-const multiReadResult = await generateTopic({ topic: '复杂度', toc: `${sortSectionId} | 1.2 排序`, memory: '', per: 1,
+const multiReadResult = await generateTopic({ topic: '复杂度', context: freshContext, candidateLimit: 2,
   read: (id) => id === sortSectionId ? readMemorySection(indexed, sectionDir, id) : null }, multiReadAgent);
 ok(multiReadResult.questions.length === 1 && multiReadRound === 5,
   '多节主题连续 JIT 读取四轮后仍保留一轮合成题目的机会');
 ok(toolRules.length === 2 && toolRules[0] === toolRules[1] && toolRules[0].includes('read_source')
   && !toolRules[0].includes('"read"')
   && toolRules[0].split('\n').slice(2).join('\n') === generationRules[0].split('\n').slice(2).join('\n'),
-  '工具调用和兼容模式共享同一套出题、格式和记忆规则');
-ok(res.questions.length === 4 && res.questions[0]?.sectionIds.join() === sectionId && res.questions[1]?.sectionIds.join() === sortSectionId
-  && res.questions.slice(2).every((q) => q.sectionIds.join() === [sortSectionId, sectionId].join()),
-  '合法 ID 去重并精确定位；缺失或无效 ID 的题仍送审，只回退到已读原文');
+  '工具调用和兼容模式共享首次建库、覆盖和格式规则');
+ok(res.questions.length === 3 && res.questions[0]?.sectionIds.join() === sectionId && res.questions[1]?.sectionIds.join() === sortSectionId
+  && res.questions[2]?.sectionIds.join() === sectionId,
+  '超过建议题量的有效候选照常校验，支持小节内多道题');
 ok(res.questions[1]?.noShuffle === true, '位置依赖的选项自动补上「! 固定顺序」声明');
-ok(res.dropped.length === 2
+ok(res.dropped.length === 3
   && res.dropped.some((d) => d.reason.includes('重复'))
   && res.dropped.some((d) => d.reason.includes('越界')),
   `不合格的题被扔下并说明原因（${res.dropped.map((d) => d.reason).join(' / ')}）`);
@@ -582,14 +746,13 @@ ok(res.dropped.length === 2
 // 经过模型审核后，只有明确放行的题可进入游戏题库。
 const chainReviews = await reviewQuestions({ ask: async (_system, user) => {
   const q = JSON.parse(user) as { question: string; sourceSections: Array<{ text: string }> };
-  if (q.question === '引用未读章节') return '0';
   if (q.question === '下界？') return '1。';
   return q.sourceSections.some((s) => s.text.includes('有序数组')) ? '1' : '0';
 } }, res.questions.map((q) => ({ ...q, sources: q.sectionIds.map((id) => ({ sectionId: id, text: res.sources.get(id)! })) })));
 const chain = emitPack('链路自检', [{ topic: '复杂度', questions: res.questions.filter((_q, i) => chainReviews[i]?.verdict === 'pass') }]);
 const chainChk = checkPack(chain);
-ok(chainReviews.map((r) => r.verdict).join() === 'pass,pending,pass,reject'
-  && chainChk.ok && chainChk.count === 2 && chain.includes('缺少章节 ID') && !chain.includes('引用未读章节'),
+ok(chainReviews.map((r) => r.verdict).join() === 'pass,pending,pass'
+  && chainChk.ok && chainChk.count === 2 && chain.includes('同一小节的第二道题') && !chain.includes('冒用来源'),
   `仅审核返回 1 的题能直接载入游戏（${chainChk.count} 道）`);
 
 const basePack = emitPack('增量自检', [
@@ -704,7 +867,7 @@ ok(pageRange(PLAN_DOC, 0, 2) === null, `Markdown 没有 PDF 页范围`);
 const pageMem = newTopicMem('PDF 章节', 'book.pdf.md');
 indexTopicMemory(pageMem, paged, { title: 'PDF 章节', from: 1, to: 6, chars: 10, summary: '', summarized: 'none' });
 ok(pageMem.sections![0].pageFrom === 4 && pageMem.sections![0].pageTo === 5
-  && sourceIndexText(pageMem).includes('PDF 第 4-5 页'), '未出题的 PDF 主题记忆保存物理页表');
+  && initialGenerationContext(pageMem).text.includes('PDF 第 4-5 页'), '未出题的 PDF 主题记忆保存物理页表');
 
 // 每个窗口按段落编号，模型只选择段落起点。
 const pad = '折半查找每次把区间减半，最坏比较次数随规模对数增长。'.repeat(14);
@@ -791,7 +954,7 @@ const indexedChunks = indexTopicMemory(memForChunks, windowDoc, borrowing);
 ok(indexedChunks.length === 2 && indexedChunks[0].content.includes('共享借用开篇')
   && indexedChunks[0].content.includes('共享借用续篇') && !indexedChunks[0].content.includes('介绍可变借用')
   && indexedChunks[1].content.includes('介绍可变借用') && indexedChunks[0].id !== indexedChunks[1].id
-  && sourceIndexText(memForChunks).includes('PDF 第 4-5 页'), '二级聚合：跨窗子主题按 ID 单独存储原文，JIT 可定位页码');
+  && initialGenerationContext(memForChunks).text.includes('PDF 第 4-5 页'), '二级聚合：跨窗子主题按 ID 单独存储原文，JIT 可定位页码');
 
 for (const { windowSize, configuredOverlapChars } of [
   { windowSize: MIN_AGENTIC_WINDOW }, { windowSize: AGENTIC_WINDOW }, { windowSize: MAX_AGENTIC_WINDOW },

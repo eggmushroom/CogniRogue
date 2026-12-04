@@ -5,7 +5,7 @@ import { G, checkPending } from '../infra/state';
 import { after } from '../infra/schedule';
 import { emit } from '../infra/events';
 import type { CardCommit, GameEvent } from '../infra/events';
-import { grantBlock, healHp, loseHp } from '../infra/write';
+import { grantBlock, healHp, loseHp, setBlock } from '../infra/write';
 import { defOf } from '../cards/registry';
 import { rulesOf } from '../cards/powers';
 import { commitLink } from './link';
@@ -292,6 +292,7 @@ export function settle(s: Settlement, opts: SettleOpts = {}) {
         } else {
           const absorbed = Math.max(0, Math.min(guardLeft, h.raw));
           guardLeft -= absorbed;
+          setBlock(guardLeft);
           loseHp(h.raw - absorbed);
           emit({
             t: 'enemyHit', n: h.raw - absorbed, absorbed,

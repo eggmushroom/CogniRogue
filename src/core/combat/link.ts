@@ -49,11 +49,14 @@ export function liveAmounts(card: CardDef, state: LinkState) {
   };
 }
 
-export function boostGranted(card: CardDef, ownBlock: number, rules: Rules): StrikeBoost | null {
+export function boostGranted(card: CardDef, ownBlock: number, rules: Rules, repeat: number): StrikeBoost | null {
   const base = boostFromPreparation(card.effects.prepare);
+  // 毛笔重复牌自己的蓄势；种纸和缎带仍按打出一张牌触发一次。
   return normalBoost(
-    base?.mul ?? 1, (base?.add ?? 0) + (ownBlock > 0 ? rules.guardAdd : 0),
-    base?.hits ? base.hits + rules.extraHits : 0, base?.guardMul ?? 1,
+    (base?.mul ?? 1) ** repeat,
+    (base?.add ?? 0) * repeat + (ownBlock > 0 ? rules.guardAdd : 0),
+    base?.hits ? base.hits * repeat + rules.extraHits : 0,
+    (base?.guardMul ?? 1) ** repeat,
   );
 }
 

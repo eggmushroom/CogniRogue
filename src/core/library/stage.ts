@@ -3,7 +3,7 @@ import { BAL } from '../model/data';
 import type { ChapterRef, Question, QuestionBank } from '../model/types';
 import { activeBankId, allQuestions, flattenBank, sourceBank } from './bank';
 import { questionProgress, readStageMemory } from './stagemem';
-import { hasMastered, lastResult } from './draw';
+import { hasMastered, isReviewDue, lastResult } from './draw';
 import { selectRunQuestions } from './pool';
 
 /**
@@ -19,7 +19,7 @@ import { selectRunQuestions } from './pool';
  */
 
 /**
- * 已掌握：至少答过 `BAL.retireAt` 次，而且答对严格多于答错。
+ * 常规作答的答对次数至少比答错多 `BAL.retireAt` 次时，题目退出常规池。
  *
  * 按题目自己的主题查记忆，不能使用界面显示标签。
  *
@@ -52,8 +52,15 @@ export function currentStudyChapter(questions = G.runQuestions, topics = G.topic
 
 export const studyIsComplete = (): boolean => G.runQuestions.every(q => isRetired(q));
 
+export function studyCanPlayDirectly(now = Date.now()): boolean {
+  return G.runQuestions.every(({ topic, qid }) => {
+    const progress = questionProgress(topic, qid);
+    return hasMastered(progress) && (G.studyAskedThisTurn.has(qid) || !isReviewDue(progress, now));
+  });
+}
+
 export const studyTopicLabel = (): string =>
-  currentStudyChapter()?.title ?? (studyIsComplete() ? '题库已掌握' : '全库复练');
+  currentStudyChapter()?.title ?? (studyIsComplete() ? '常规题已通过' : '全库复练');
 
 /**
  * 题库有多少题、其中多少道已经掌握、

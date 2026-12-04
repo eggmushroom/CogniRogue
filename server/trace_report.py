@@ -7,6 +7,11 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+if __package__:
+    from .job_trace import DATA_KINDS
+else:
+    from job_trace import DATA_KINDS
+
 
 def _counts(rows: list[dict], attribute: str) -> dict[str, int]:
     return dict(Counter(str(value) for row in rows if (value := row.get(attribute)) is not None))
@@ -16,6 +21,7 @@ def summarize(path: Path) -> dict[str, Any]:
     starts, ends = {}, {}
     trace_id, job_id = None, None
     ignored = 0
+    data_events: Counter[str] = Counter()
     with path.open("rb") as file:
         for line in file:
             # An interrupted writer or a live export can end with a partial record.
@@ -28,15 +34,21 @@ def summarize(path: Path) -> dict[str, Any]:
                         or not isinstance(event.get("name"), str)
                         or not isinstance(event.get("traceId"), str)
                         or not isinstance(event.get("jobId"), str)
-                        or event.get("event") not in ("start", "end")
+                        or event.get("event") not in ("start", "end", "data")
                         or not isinstance(event.get("attrs", {}), dict)):
                     raise ValueError("invalid event")
+                if event["event"] == "data" and (
+                        event.get("kind") not in DATA_KINDS or not isinstance(event.get("payload"), dict)):
+                    raise ValueError("invalid data event")
                 if trace_id is None:
                     trace_id, job_id = event["traceId"], event["jobId"]
                 if (trace_id, job_id) != (event["traceId"], event["jobId"]):
                     raise ValueError("mixed traces")
             except (ValueError, RecursionError):
                 ignored += 1
+                continue
+            if event["event"] == "data":
+                data_events[event["kind"]] += 1
                 continue
             table = starts if event["event"] == "start" else ends
             table[event["spanId"]] = event
@@ -72,6 +84,7 @@ def summarize(path: Path) -> dict[str, Any]:
         "workerQueueMs": queues,
         "unclosedSpans": len(starts.keys() - ends.keys()),
         "ignoredLines": ignored,
+        "dataEvents": dict(data_events),
         "stages": phases,
         "review": {"outcomes": _counts(reviews, "outcome"),
                    "failureCodes": _counts([event.get("attrs", {}) for event in reviews], "failureCode")},
