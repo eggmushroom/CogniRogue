@@ -369,7 +369,7 @@ async function main(): Promise<void> {
     const tag = fresh.length ? '✓' : '✗';
     console.log(`  ${tag} ${topic}：${fresh.length} 道通过审核` +
       (r.reads.length ? `，JIT 读了 ${r.reads.length} 节（${r.reads.join(' / ')}）` : ', 没取数') +
-      `；模型拒绝 ${rejected} 道，待审 ${awaiting} 道，格式/去重跳过 ${r.dropped.length + r.duplicates} 条`);
+      `；模型拒绝 ${rejected} 道，待审 ${awaiting} 道，生成阶段跳过 ${r.dropped.length + r.duplicates} 条`);
     console.log(`  审核报告：${report}`);
     for (const d of r.dropped.slice(0, 4)) console.log(`      · ${d.reason}${d.stem ? `：${d.stem.slice(0, 40)}` : ''}`);
   }

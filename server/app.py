@@ -254,6 +254,10 @@ def trim_jobs() -> None:
 
 
 def complete_progress(job: dict[str, Any]) -> dict[str, Any]:
+    if job["kind"] == "review":
+        verdict = json.loads(Path(job["output"]).read_text(encoding="utf-8"))["verdict"]
+        label = {"pass": "审核通过，已入库", "reject": "审核未通过", "pending": "仍待审核"}[verdict]
+        return {"phase": "review", "completed": 1, "total": 1, "label": label, "written": int(verdict == "pass")}
     progress = job.get("progress", {})
     total = progress.get("total", 1)
     label = (progress.get("label", "本轮未新增题目") if progress.get("phase") == "complete"
@@ -433,6 +437,8 @@ def run_job(job: dict[str, Any]) -> None:
         if completed and kind == "plan":
             plan = json.loads(output.read_text(encoding="utf-8"))
             job["plan"] = plan
+        if completed and kind == "review":
+            job["progress"] = complete_progress(job)
     except Exception as exc:
         completed = False
         job["lines"].append(str(exc))
@@ -505,9 +511,9 @@ def startup() -> None:
             try:
                 if job["state"] == "running":
                     if completion_valid(job):
+                        job["progress"] = complete_progress(job)
                         job["state"] = "done"
                         finish_trace(job, "ok")
-                        job["progress"] = complete_progress(job)
                         job["ms"] = int((time.time() - job.get("runStarted", job["started"])) * 1000)
                         if job["kind"] == "plan":
                             job["plan"] = json.loads(Path(job["output"]).read_text(encoding="utf-8"))

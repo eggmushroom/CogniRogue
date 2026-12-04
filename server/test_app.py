@@ -835,6 +835,30 @@ class DocumentPersistenceTests(unittest.TestCase):
             service.get_trace("../test")
         self.assertEqual(missing.exception.status_code, 404)
 
+    def test_completed_review_recovers_verdict_when_progress_was_not_saved(self) -> None:
+        expected = {"pass": ("审核通过，已入库", 1), "reject": ("审核未通过", 0), "pending": ("仍待审核", 0)}
+        for verdict in expected:
+            job_id = f"job-{verdict}"
+            output = service.JOBS / f"{job_id}.review-result"
+            receipt = service.JOBS / f"{job_id}.complete"
+            job = service.make_job("review", [], output, "doc", job_id, receipt, taskType="review", title="单题重审")
+            job.update(state="running", progress={"phase": "review", "completed": 0, "total": 1, "label": "正在审核候选题"})
+            service.save_job(job)
+            output.write_text(json.dumps({"verdict": verdict}), encoding="utf-8")
+            receipt.write_text(json.dumps({"output": str(output),
+                                           "sha256": hashlib.sha256(output.read_bytes()).hexdigest()}), encoding="utf-8")
+
+        with patch.object(service.threading, "Thread"), patch.object(service.subprocess, "run") as build:
+            build.return_value.returncode = 0
+            service.startup()
+
+        for verdict, (label, written) in expected.items():
+            with self.subTest(verdict=verdict):
+                recovered = service.get_job(f"job-{verdict}")
+                self.assertEqual(recovered["state"], "done")
+                self.assertEqual(recovered["progress"], {"phase": "review", "completed": 1, "total": 1,
+                                                        "label": label, "written": written})
+
     def test_feedback_reads_split_progress_and_preserves_inflight_snapshot(self) -> None:
         bank_id, topic_id = "doc", "t_" + "a" * 24
         directory = service.STORE / "memory" / bank_id

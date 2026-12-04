@@ -95,17 +95,24 @@ export async function generateRefill(llm: Llm, mem: TopicMem, questions: readonl
 
   const blocked = new Set(existingQuestionIds);
   const sources = new Map<string, string>();
+  const errors: unknown[] = [];
   result.declined = true;
   for (const { candidate, count, previousQuestionId } of plan) {
     const { knowledgeId, label, target, recentAnswers } = candidate;
-    const source = sources.get(target.sourceId) ?? read(target.sourceId);
-    if (!source) throw new Error(`找不到补题目标绑定的正文：${target.sourceId}`);
-    sources.set(target.sourceId, source);
-    onModelRequest?.(true);
     const avoidStems = candidate.avoidStems.concat(result.questions.filter(q => q.knowledgeId === knowledgeId).map(q => q.stem));
-    const batch = await traced('refill.generate', { knowledgeId, review: Boolean(previousQuestionId) }, () =>
-      generateBoundQuestions(llm, { title: mem.topic, id: mem.topicId }, knowledgeId, { label, target, limit: count },
-        source, blocked, { recentAnswers, avoidStems, previousQuestionId }));
+    const batch = await traced('refill.generate', { knowledgeId, review: Boolean(previousQuestionId) }, async () => {
+      const source = sources.get(target.sourceId) ?? read(target.sourceId);
+      if (!source) throw new Error(`找不到补题目标绑定的正文：${target.sourceId}`);
+      sources.set(target.sourceId, source);
+      onModelRequest?.(true);
+      return generateBoundQuestions(llm, { title: mem.topic, id: mem.topicId }, knowledgeId, { label, target, limit: count },
+        source, blocked, { recentAnswers, avoidStems, previousQuestionId });
+    }).catch(error => {
+      errors.push(error);
+      result.dropped.push({ reason: `补题分组失败（${knowledgeId}）`, stem: '' });
+      return null;
+    });
+    if (!batch) continue;
     const cycle = previousQuestionId ? passed.get(previousQuestionId) : undefined;
     for (const question of batch.questions) {
       blocked.add(question.qid);
@@ -117,5 +124,6 @@ export async function generateRefill(llm: Llm, mem: TopicMem, questions: readonl
     result.rounds += batch.rounds;
     if (!batch.declined) result.declined = false;
   }
+  if (!result.questions.length && errors.length) throw errors[0];
   return { ...result, sources, reads: [...sources.keys()] };
 }

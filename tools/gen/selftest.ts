@@ -493,6 +493,30 @@ const wrongQuestion = { stem: '二分题', options: ['左移', '右移', '不移
   undefined, { passed: new Map(), cooling: new Set(['qB']) });
 }
 
+{
+  const mem = newTopicMem('补题隔离', 'book.md', answerMem.topicId);
+  mem.sections = ['甲', '乙', '丙'].map((title, index) => ({ id: 'sec_' + String(index).repeat(16), title }));
+  const run = (reply: (label: string) => string) => generateRefill({ async ask(_, user) {
+    const context = JSON.parse(user);
+    if (context.candidates) {
+      return JSON.stringify({ allocations: context.candidates.map(({ knowledgeId }: { knowledgeId: string }) =>
+        ({ knowledgeId, count: 1 })) });
+    }
+    return reply(context.knowledge);
+  } }, mem, [], new Set(), 3, new Set(), id => mem.sections!.find(section => section.id === id)?.title ?? null);
+  const partial = await run(label => label === '乙' ? '{}' : JSON.stringify({
+    questions: [{ stem: `应用题 ${label}`, options: ['正确', '错误'], answer: 0 }],
+  }));
+  ok(partial.questions.map(q => q.stem).join() === '应用题 甲,应用题 丙' && partial.declined === false
+    && partial.questions.every(q => partial.sources.has(q.sectionIds[0]))
+    && partial.dropped.length === 1, '补题一组异常时保留其他组的候选和审核所需的正文');
+  const failure = new LlmRequestError([]);
+  await rejects(() => run(label => {
+    if (label === '乙') throw failure;
+    return '{"questions":[]}';
+  }), error => error === failure, '模型请求异常且没有候选时保留原始错误类型');
+}
+
 // 同一知识点的变式保留各自的作答序列。
 {
   const mem = newTopicMem('复练策略', 'book.md', answerMem.topicId);

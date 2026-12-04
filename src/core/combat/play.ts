@@ -44,9 +44,10 @@ export function beginBattle(e: Foe) {
   startTurn();
 }
 
-/** 基础牌和知识牌共用题池；杂念始终不能进队列。 */
+/** 基础牌和知识牌共用题池；学习局空池时可直接结算。杂念始终不能进队列。 */
 export const canAsk = (id: CardId | null | undefined): boolean =>
-  Boolean(id && !G.studyTurnBlocked && cardKind(defOf(id)) !== 'junk' && runPool().length);
+  Boolean(id && !G.studyTurnBlocked && cardKind(defOf(id)) !== 'junk'
+    && (G.practice?.study || runPool().length));
 
 function canPlan() {
   return G.screen === 'battle' && !!G.enemy && G.panel.k === 'none'
@@ -97,7 +98,7 @@ export function nextComboQuestion() {
         line.slots.length = line.at;
         line.cards.length = line.at;
       } else {
-        // 全库均已掌握：继续走塔，但不再出题或虚构答案。
+        // 没有可抽的题且回合未受限：直接结算，不记作答。
         for (let at = line.at; at < line.cards.length; at++) line.cards[at].result = 'direct';
       }
     }
