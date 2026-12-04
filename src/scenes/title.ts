@@ -71,7 +71,7 @@ export function drawTitle(openSettings: () => void, openPack?: () => void) {
   });
 
   // 版本和许可合成右下角一行。技术栈对玩家没有意义，读源码的人看 README。
-  text('v0.2.1 · MIT License', VW - 40, VH - 28, { size: 12, color: C.faint, align: 'right' });
+  text('v0.3.0 · MIT License', VW - 40, VH - 28, { size: 12, color: C.faint, align: 'right' });
 }
 
 /**
