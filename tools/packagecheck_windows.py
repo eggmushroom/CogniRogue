@@ -18,7 +18,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 
 import pymupdf
 
-from tools.jobcheck import Gateway, STEM
+from tools.jobcheck import Gateway, RESERVE_STEM, RETIRED_STEM, STEM
 
 ROOT = Path(__file__).resolve().parent.parent
 URL = "http://127.0.0.1:17777"
@@ -55,8 +55,8 @@ def pdf_sample():
     with pymupdf.open() as pdf:
         page = pdf.new_page()
         page.insert_text((55, 50), "Ownership", fontsize=18)
-        for row in range(12):
-            page.insert_text((55, 85 + 22 * row), "Ownership manages each Rust value. Each value has exactly one owner.")
+        page.insert_text((55, 85), "Ownership manages each Rust value. Each value has one owner.")
+        page.insert_text((55, 107), "The value is dropped when its owner goes out of scope.")
         pdf.set_toc([[1, "Ownership", 1]])
         return pdf.tobytes()
 
@@ -148,21 +148,24 @@ def main():
             topic_id = job(plan["job"])["plan"]["topics"][0]["id"]
             request(f"/api/docs/{doc_id}/topics", {"plan": plan["planId"]})
             out = request("/api/generate", {"docId": doc_id, "plan": plan["planId"], "topics": [0], "per": 1})
-            assert job(out["jobs"][0]["id"])["progress"]["written"] == 1
+            generated = job(out["jobs"][0]["id"])
+            expected_stems = (STEM, RETIRED_STEM, RESERVE_STEM)
+            assert generated["progress"]["written"] == len(expected_stems), generated
             bank = request(f"/api/banks/{doc_id}").decode("utf-8")
-            assert STEM in bank
+            assert all(stem in bank for stem in expected_stems), bank
             ids = re.findall(r"^\^ ([A-Za-z0-9_-]+)$", bank, re.M)
-            assert len(ids) == 1, bank
+            assert len(ids) == len(set(ids)) == len(expected_stems), bank
             qid = ids[0]
             source = request(f"/api/banks/{doc_id}/topics/{topic_id}/questions/{qid}/source")
             assert source["source"]["documentName"] == "测试文档.pdf", source
+            assert [row["pages"] for row in source["source"]["sections"]] == [[1]], source
             assert request("/api/answers", {"v": 2, "bankId": doc_id, "events": [
                 {"id": "packagecheck-1", "type": "answer", "topic": topic_id, "qid": qid,
                  "runId": "run-packagecheck", "right": True, "choice": 1},
             ]})["written"] == 1
 
         with running(bundle, scratch, env):
-            assert STEM.encode() in request(f"/api/banks/{doc_id}")
+            assert request(f"/api/banks/{doc_id}").decode("utf-8") == bank
             assert request(f"/api/docs/{doc_id}")["kind"] == "pdf"
             assert request("/api/health")["canGenerate"]
             rows = request(f"/api/answers/runs/{doc_id}/run-packagecheck")

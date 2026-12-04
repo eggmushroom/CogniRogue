@@ -3547,7 +3547,8 @@ C) 3
   const route: number[] = [curFloor()];
   for (let i = 1; i < STAGES.length; i++) {
     const midway = finishBoss();
-    ok(!midway && G.stage === i + 1 && G.map.length === STAGE_ROWS && G.deck.includes('c02')
+    // 首领可能掉落树脂，保留的牌会在过幕前精炼。
+    ok(!midway && G.stage === i + 1 && G.map.length === STAGE_ROWS && G.deck.some(id => baseIdOf(id) === 'c02')
       && currentStudyChapter()?.index === 1, `第 ${i} 幕首领过后续塔，不强制切换章节，保留牌组`);
     route.push(curFloor());
   }

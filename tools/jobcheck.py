@@ -115,9 +115,10 @@ class Gateway(BaseHTTPRequestHandler):
         suggested = 3 if self.mode == 'under-target' else 2
         assert '首次建库' in system and f'建议上限为 {suggested} 道' in system and '入库上限' not in system and '优先覆盖' in system
         assert '作答证据' not in messages[1]['content'] and '出题记忆' not in messages[1]['content']
-        found = re.search(r"^- (t_[0-9a-f]{24}:(sec_[0-9a-f]{16}):section) \| Ownership \| \2$",
-                          messages[1]["content"], re.M)
-        assert found is not None
+        index = messages[1]["content"]
+        found = re.search(r"^- (t_[0-9a-f]{24}:(sec_[0-9a-f]{16}):section) \| Ownership \| \2"
+                          r"(?:｜PDF 第 [0-9]+-[0-9]+ 页)?$", index, re.M)
+        assert found is not None, index
         target, key = found.groups()
         if not any(row["role"] == "tool" for row in messages):
             delta = {"tool_calls": [{
