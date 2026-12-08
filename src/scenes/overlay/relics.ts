@@ -2,8 +2,9 @@ import { POWER_BY_ID } from '../../core/model';
 import type { PowerDef, PowerId } from '../../core/model';
 import { drawPowerIcon } from '../../gfx/art/powers';
 import { g, VH, VW, wrapText } from '../../gfx/canvas';
-import { C, font, FONT_TITLE, withAlpha } from '../../gfx/theme';
-import { cutRule, panel, text } from '../../gfx/ui';
+import { ARCHIVE, C, font, FONT_TITLE, withAlpha } from '../../gfx/theme';
+import { paperFace } from '../../gfx/foreground';
+import { cutRule, text } from '../../gfx/ui';
 import { box, heading, overflowAffordance, scrollArea } from './common';
 
 export const RELIC_SCOPE: Record<PowerDef['scope'], string> = {
@@ -20,7 +21,7 @@ export function drawRelicItem(
 ) {
   g.save();
   if (opts.muted) g.globalAlpha *= 0.46;
-  panel(x, y, w, h, { stroke: withAlpha(p.color, 0.38) });
+  paperFace(x, y, w, h, ARCHIVE.inset, withAlpha(p.color, 0.38), 2);
   drawPowerIcon(x + 14, y + 12, 43, p.id);
   text(p.name, x + 67, y + 34, { size: 20, weight: 700, family: FONT_TITLE, color: p.color });
   text(RELIC_SCOPE[p.scope], x + w - 16, y + 34, { size: 13, color: C.dim, align: 'right' });

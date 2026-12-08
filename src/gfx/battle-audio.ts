@@ -93,7 +93,6 @@ export function bindBattleAudio() {
   // Give the audio context the press-to-release window for immediate pick-up cues.
   window.addEventListener('pointerdown', unlockFromInput, true);
   window.addEventListener('pointerup', unlockFromInput, true);
-  window.addEventListener('keydown', unlockFromInput, true);
 }
 
 function loadClip(kind: Cue) {

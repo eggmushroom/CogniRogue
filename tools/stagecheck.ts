@@ -19,7 +19,7 @@ import {
   parseQuestionBank, questionId, shuffleOptions, SNAP_V, SAVE_KEY, drawEvent, MAP_COLS,
   isBasicId, baseIdOf, mechAmt, mechNote, endRun, takeAnswerUpload, finishAnswerUpload,
   answerHistory, cardPickSlots, copyPickedCard, eventOptionBlocker, restWanted,
-  buyShopOffer, enterNode, grantGold, leaveShop, openShop, shopOfferBlocker, spendGold,
+  availableNodes, buyShopOffer, enterNode, grantGold, leaveShop, openShop, shopOfferBlocker, spendGold,
   backToTitle, startReview, startStudy, startEndlessTest, requestEndTest, confirmEndTest,
   syncStudyQuestions,
   currentStudyChapter, studyIsComplete, studyTopicLabel, curFloor, FLOOR_MAX,
@@ -101,15 +101,21 @@ ok(floorOf(3, 0) === 41 && floorOf(5, 19) === 100, '层号连续：第 3 幕第 
       const { start, fight, elite, growthPrice } = BAL.economy;
       const avg = Object.fromEntries(types.map(t => [t, 0])) as Record<NodeType, number>;
       const shapes = new Set<string>();
-      let topology = true, layout = true, pace = true, choices = true, affordable = true;
+      const startSizes = new Set<number>();
+      let topology = true, layout = true, pace = true, choices = true, affordable = true, planar = true;
+      let noBottlenecks = true;
       let maxStreak = 0, maxEventStreak = 0;
       for (let i = 0; i < samples; i++) {
         const g = genStage(stage, size);
         const shops = g.flat().filter(nd => nd.type === 'shop');
         const elites = g.flat().filter(nd => nd.type === 'elite');
         const collapse = (type: NodeType) => g.filter(row => row.every(nd => nd.type === type)).length;
-        layout &&= g.length === size && g[0].length === 1 && g[0][0].type === 'fight'
-          && g.at(-2)!.every(nd => nd.type === 'rest') && g.at(-1)!.length === 1 && g.at(-1)![0].type === 'boss';
+        const [boss] = g.at(-1)!;
+        layout &&= g.length === size && g[0].every(nd => nd.type === 'fight')
+          && g.at(-2)!.every(nd => nd.type === 'rest') && g.at(-1)!.length === 1
+          && boss.type === 'boss' && boss.col === Math.floor(MAP_COLS / 2);
+        startSizes.add(g[0].length);
+        noBottlenecks &&= g.slice(0, -1).every(row => row.length >= 2 && row.length <= 4);
         pace &&= full
           ? collapse('rest') === 3 && collapse('event') === 4 && shops.length === 2 && elites.length === (stage >= 3 ? 3 : 2)
             && shops[0].r >= 5 && shops[0].r <= 6 && shops[1].r >= 13 && shops[1].r <= 15
@@ -121,6 +127,11 @@ ok(floorOf(3, 0) === 41 && floorOf(5, 19) === 100, '层号连续：第 3 幕第 
         let previous: { odds: number; gold: number; streak: number; eventStreak: number }[] = [];
         g.forEach((row, r) => {
           const parents = g[r - 1] ?? [];
+          let rightmostExit = -1;
+          for (const parent of parents) {
+            planar &&= parent.next.every(j => j >= rightmostExit);
+            rightmostExit = Math.max(rightmostExit, ...parent.next);
+          }
           topology &&= row.length >= 1 && row.length <= MAP_COLS && row.every((nd, j) =>
             nd.col >= 0 && nd.col < MAP_COLS && (j === 0 || nd.col > row[j - 1].col)
             && (r === size - 1 || (nd.next.length > 0 && new Set(nd.next).size === nd.next.length
@@ -128,8 +139,8 @@ ok(floorOf(3, 0) === 41 && floorOf(5, 19) === 100, '层号连续：第 3 幕第 
           previous = row.map((nd, j) => {
             const incoming = parents.filter(p => p.next.includes(j));
             topology &&= r === 0 || incoming.length > 0
-              && parents.some(p => Math.abs(p.col - nd.col) <= 1);
-            const odds = r === 0 ? 1 : incoming.reduce((acc, p) => acc + previous[p.i].odds / p.next.length, 0);
+              && (r === size - 1 || parents.some(p => Math.abs(p.col - nd.col) <= 1));
+            const odds = r === 0 ? 1 / row.length : incoming.reduce((acc, p) => acc + previous[p.i].odds / p.next.length, 0);
             const gold = r === 0 ? start : Math.min(...incoming.map(p => previous[p.i].gold));
             const streak = ['fight', 'elite', 'boss'].includes(nd.type)
               ? 1 + Math.max(0, ...incoming.map(p => previous[p.i].streak)) : 0;
@@ -148,7 +159,9 @@ ok(floorOf(3, 0) === 41 && floorOf(5, 19) === 100, '层号连续：第 3 幕第 
         });
       }
       const label = full ? `第 ${stage} 幕` : `复习 ${size} 层`;
-      ok(topology && layout && shapes.size > 1, `${label}：${samples} 张地图均连通，入口和末两层固定，列形不同`);
+      ok(topology && layout && shapes.size > 1, `${label}：${samples} 张地图均连通，首领在顶层中央，列形不同`);
+      ok(planar, `${label}：相邻楼层的连线保持左右顺序`);
+      ok(noBottlenecks && startSizes.size === 3, `${label}：起点和中间层均为 2–4 个节点，起点数量随机`);
       ok(pace && choices && affordable && maxStreak <= 4 && maxEventStreak <= 2,
         `${label}：精英与商店可绕开，靠战斗能挣够卡牌钱；最多连战 ${maxStreak} 场、连续事件 ${maxEventStreak} 个`);
       if (full) {
@@ -2287,11 +2300,23 @@ function missGain(eff: string) {
   };
 
   put(base);
-  ok(runSaveInfo()?.stage === 1, '合法存档可读');
+  const startKeys = base.map[0].map(nd => nd.key);
+  ok(runSaveInfo()?.stage === 1 && resumeRun() && availableNodes().join() === startKeys.join()
+    && enterNode(startKeys[1]) && G.node?.key === startKeys[1], '多起点地图可续档，所有起点可选，可从第二个起点开战');
   const oldMap = base.map.map(row => row.map(node => node.type === 'shop' ? { ...node, type: 'event' } : node));
+  oldMap[0] = [{ ...oldMap[0][0], next: oldMap[1].map(nd => nd.i) }];
   put({ ...base, map: oldMap });
-  ok(resumeRun() && G.gold === BAL.economy.start && !G.map.flat().some(nd => nd.type === 'shop'),
-    '旧断点缺少钱包仍可续档，不替换旧路线');
+  ok(resumeRun() && availableNodes().join() === '0:0' && G.gold === BAL.economy.start
+    && !G.map.flat().some(nd => nd.type === 'shop'), '旧断点保留单起点和原路线，缺少钱包时仍可续档');
+  const crossingMap = structuredClone(base.map);
+  crossingMap[2] = [0, 1].map(i => ({
+    ...crossingMap[2][0], i, col: i + 1, key: `2:${i}`, type: 'fight', next: [0],
+  }));
+  crossingMap[1].forEach((nd, i) => { nd.next = i === 1 ? [0] : [1]; });
+  put({ ...base, map: crossingMap, pos: { r: 1, i: 0 }, seen: { '0:0': true, '1:0': true }, floors: 2 });
+  ok(resumeRun() && G.pos?.r === 1 && G.pos.i === 0 && G.seen['1:0']
+    && G.map[1][0].next.includes(1) && !G.map[1][1].next.includes(0),
+    '有交叉的旧断点续档后保留当前位置和原有出口，并修正交叉连线');
   for (const gold of [-1, 2.5, Number.MAX_SAFE_INTEGER + 1, '80', null]) {
     put({ ...base, gold });
     ok(!resumeRun(), `拒绝不合法的断点金币：${gold}`);

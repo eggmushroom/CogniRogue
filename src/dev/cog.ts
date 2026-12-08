@@ -12,7 +12,7 @@ import { planStrike } from '../core/combat/strike';
 import { ackPower, saveRun } from '../core/journey';
 import { EFFS } from '../core/model';
 import type { Feedback, StrikeBoost } from '../core/model';
-import { battleLayout, DISCARD_TO, ENEMY, enemyHand, fxCount, handSettled, HERO, heroHand } from '../scenes/battle';
+import { battleLayout, DISCARD_TO, ENEMY, enemyAttackStyle, enemyHand, enemyTarget, fxCount, handSettled, HERO, heroHand, heroHitTarget, heroWardTarget } from '../scenes/battle';
 import { mapCam } from '../scenes/map';
 import { quizFrame } from '../scenes/overlay';
 /* 这些是 main.ts 的时钟 / 锁状态，dev 模块只通过 hooks 读写，不反向依赖组合根。 */
@@ -92,12 +92,14 @@ export function installCog(hooks: CogHooks) {
     toScreen,
     strike: (kind = 'strike', target: 'enemy' | 'hero' = 'enemy') => {
       const follow = target === 'enemy' ? heroHand : enemyHand;
+      const hitTarget = target === 'enemy' ? enemyTarget : heroHitTarget;
       FX.attack({
         from: follow(),
         follow,
-        to: target === 'enemy' ? { x: ENEMY.x, y: ENEMY.y } : { x: HERO.x, y: HERO.y - 10 },
+        to: hitTarget(),
+        followTarget: hitTarget,
         color: target === 'enemy' ? EFFS[kind].color : C.red,
-        kind, dmg: 9, target,
+        kind, dmg: 9, target, enemyStyle: target === 'hero' ? enemyAttackStyle() : undefined,
       });
     },
     get pack() { return PACK; },
@@ -115,7 +117,7 @@ export function installCog(hooks: CogHooks) {
       if (k === 'atk') {
         const absorbed = taken === 0 ? 12 : 0;
         const dur = FX.enemyStrike({
-          n: taken, absorbed, seq: 0, from, to, follow: enemyHand,
+          n: taken, absorbed, seq: 0, times: 1, style: enemyAttackStyle(), from, follow: enemyHand, hitTo: heroHitTarget, guardedTo: heroWardTarget,
         });
         hooks.holdEnemy(dur);
         return;

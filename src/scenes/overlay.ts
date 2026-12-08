@@ -1,7 +1,8 @@
 import { g, roundRect, VH, VW, wrapText } from '../gfx/canvas';
-import { C, PRESS, font, FONT_NUM, FONT_TITLE, FONT_UI, topicColor, withAlpha } from '../gfx/theme';
-import { BATTLE_UI, battleRule } from '../gfx/battle-ui';
-import { action, choiceCard, cutRule, drawCard, panel, text } from '../gfx/ui';
+import { ARCHIVE, C, PRINT, UI_EDGE, font, FONT_NUM, FONT_TITLE, FONT_UI, topicColor, withAlpha } from '../gfx/theme';
+import { paperFace, paperSurface } from '../gfx/foreground';
+import { BATTLE_UI, battleRule, choicePanel } from '../gfx/battle-ui';
+import { action, choiceCard, cutRule, drawCard, paperLabel, text } from '../gfx/ui';
 import { drawPowerIcon } from '../gfx/art/powers';
 import { playBattleSound } from '../gfx/battle-audio';
 import { consumeWheel, hover, onClick } from '../input';
@@ -26,7 +27,7 @@ import {
 } from '../core/journey';
 import type { CardPickMode, Panel, Question, QView } from '../core/model';
 import { drawPackPanel, drawPlanPanel, drawSettingsPanel } from './overlay/library';
-import { box, heading, overflowAffordance, resetScroll, scrollArea } from './overlay/common';
+import { box, heading, menuFrame, overflowAffordance, resetScroll, scrollArea } from './overlay/common';
 import { drawShop } from './overlay/shop';
 import { drawEndTest, drawTestDeck, TEST_CATALOG_SCROLL } from './overlay/test';
 import { drawRelicList, RELIC_SCOPE } from './overlay/relics';
@@ -64,7 +65,7 @@ export function drawOverlay(t: number, entry: QuestionMotion | null, age: number
     case 'relics': return drawRelicList(p.from?.powers ?? G.powers);
     case 'powerdrop': return drawPowerDrop(age);
     case 'cardget': return drawCardGet();
-    case 'rest': return drawRest(t);
+    case 'rest': return drawRest();
     case 'cardpick': return drawCardPick(p.mode);
     case 'event': return drawEvent();
     case 'deck': return drawGallery('牌组', G.deck);
@@ -72,7 +73,7 @@ export function drawOverlay(t: number, entry: QuestionMotion | null, age: number
       p.kind === 'draw' ? G.draw.slice().reverse() : [...G.discard, ...G.spentCards]);
     case 'help': return drawHelp();
     case 'pack': return drawPackPanel(t);
-    case 'settings': return drawSettingsPanel(t, showLibraryTools);
+    case 'settings': return drawSettingsPanel(showLibraryTools);
     case 'plan': return drawPlanPanel(p.data);
     case 'report': return drawReport(p.data);
     case 'growth': return drawGrowth(p);
@@ -94,7 +95,7 @@ function drawRunHome(p: Extract<Panel, { k: 'run-home' }>) {
 }
 /* ── 答题 ─────────────────────────────────────────────────── */
 
-const QW = 892;
+const QW = 1016;
 const QX = (VW - QW) / 2;
 
 /** 调试/冒烟用：答题面板的显示与几何。 */
@@ -112,9 +113,10 @@ const quizIdleFrame: QuizFrameInfo = {
 let quizFrameInfo = quizIdleFrame;
 export const quizFrame = () => quizFrameInfo;
 
-const QUIZ_FOOTER = 44;
-const QUIZ_PAD = 32;
+const QUIZ_FOOTER = 48;
+const QUIZ_PAD = 40;
 const QUIZ_MARGIN = 64;
+const QUIZ_OPTION_INSET = 74;
 
 let lastQuiz: { question: string; options: readonly string[]; layout: ReturnType<typeof layoutQuiz> } | undefined;
 
@@ -129,14 +131,14 @@ function quizPanel(question: string, options: readonly string[]) {
 
 function layoutQuiz(question: string, options: readonly string[]) {
   const width = QW - QUIZ_PAD * 2;
-  const stem = layoutMarkdown(question, width, 26, 700);
+  const stem = layoutMarkdown(question, width, 32, 700);
   const choices = options.map((option) => {
-    const layout = layoutMarkdown(option, width - 104, 18);
-    return { layout, h: Math.max(56, layout.h + 24) };
+    const layout = layoutMarkdown(option, width - QUIZ_OPTION_INSET - 24, 23);
+    return { layout, h: Math.max(66, layout.h + 26) };
   });
-  const headH = 76;
-  const gap = 12;
-  const contentH = stem.h + 24 + choices.reduce((sum, choice) => sum + choice.h, 0) + (choices.length - 1) * gap;
+  const headH = 86;
+  const gap = 10;
+  const contentH = stem.h + 26 + choices.reduce((sum, choice) => sum + choice.h, 0) + Math.max(0, choices.length - 1) * gap;
   const h = clamp(headH + contentH + QUIZ_FOOTER, 420, VH - 2 * QUIZ_MARGIN);
   const y = (VH - h) / 2;
   return { x: QX, y, w: QW, h, stem, choices, gap, contentH,
@@ -145,9 +147,9 @@ function layoutQuiz(question: string, options: readonly string[]) {
 
 function dimQuestion(k = 1) {
   const lg = g.createLinearGradient(0, 0, 0, VH);
-  lg.addColorStop(0, withAlpha(C.void, 0.66 * k));
-  lg.addColorStop(0.55, withAlpha(C.void, 0.70 * k));
-  lg.addColorStop(1, withAlpha(C.void, 0.80 * k));
+  lg.addColorStop(0, withAlpha(C.void, 0.40 * k));
+  lg.addColorStop(0.55, withAlpha(C.void, 0.48 * k));
+  lg.addColorStop(1, withAlpha(C.void, 0.66 * k));
   g.fillStyle = lg;
   g.fillRect(0, 0, VW, VH);
 }
@@ -196,12 +198,10 @@ function drawQuestion(idx: number, q: Question, view: QView, entry: QuestionMoti
     g.restore();
     return;
   }
-  panel(x, y, w, gm.h, { fill: BATTLE_UI.raised, stroke: BATTLE_UI.edge });
-  battleRule(x + QUIZ_PAD, gm.bodyY - 15, w - QUIZ_PAD * 2);
+  paperSurface(x, y, w, gm.h);
+  battleRule(x + QUIZ_PAD, gm.bodyY - 19, w - QUIZ_PAD * 2);
   const headX = x + QUIZ_PAD;
-  text(`${card.name}${isUpgraded(ent) ? '+' : ''}`, headX, y + 38, {
-    size: 24, weight: 600, family: FONT_TITLE, maxW: w - 200,
-  });
+  paperLabel(`${card.name}${isUpgraded(ent) ? '+' : ''}`, headX, y + 38, 21, w - 252);
   const line = G.combo;
   if (line && line.cards.length > 1) {
     text(`题目 ${line.at + 1} / ${line.cards.length}`, x + w - QUIZ_PAD, y + 38,
@@ -220,7 +220,7 @@ function drawQuizBody(gm: ReturnType<typeof quizPanel>, interactive: boolean) {
   const bodyH = footer - bodyY;
   const view = scrollArea(left, bodyY, width, bodyH, contentH, 'quiz-body', interactive ? consumeWheel() : 0);
   drawMarkdown(stem, left, view.y);
-  let nextY = view.y + stem.h + 24;
+  let nextY = view.y + stem.h + 26;
 
   choices.forEach(({ layout, h: rowH }, i) => {
     const by = nextY;
@@ -228,22 +228,22 @@ function drawQuizBody(gm: ReturnType<typeof quizPanel>, interactive: boolean) {
     const top = Math.max(by, bodyY);
     const hitH = Math.min(by + rowH, footer) - top;
     if (hitH <= 0) return;
-    const mid = by + 28;
+    const mid = by + rowH / 2;
     const hv = interactive && hover(left, top, width, hitH);
-    panel(left, by, width, rowH, {
-      radius: BATTLE_UI.radius,
-      fill: hv ? BATTLE_UI.hover : BATTLE_UI.surface,
-      stroke: hv ? withAlpha(C.ink, 0.36) : BATTLE_UI.edge,
-    });
-    text('ABCD'[i] ?? String(i + 1), left + 28, mid, {
-      size: BATTLE_UI.label, family: FONT_NUM, weight: 600, align: 'center', color: hv ? C.ink : C.dim,
+    choicePanel(left, by, width, rowH, hv);
+    paperFace(left + 16, mid - 19, 40, 38, hv ? ARCHIVE.labelHover : ARCHIVE.label, ARCHIVE.labelEdge, 1);
+    text('ABCD'[i] ?? String(i + 1), left + 36, mid, {
+      size: 21, family: FONT_NUM, weight: 700, align: 'center', color: PRINT.ink,
     });
 
-    drawMarkdown(layout, left + 52, by + (rowH - layout.h) / 2, hv ? C.ink : C.ink2);
+    drawMarkdown(layout, left + QUIZ_OPTION_INSET, mid - layout.h / 2);
     if (interactive) onClick(left, top, width, hitH, () => { if (G.panel === question) answer(i); }, 'opt');
   });
   view.restore();
-  overflowAffordance(view, left, width, interactive);
+  overflowAffordance(view, left, width, { interactive });
+  if (view.max > 0) {
+    text('滚动查看完整题目', left, footer + QUIZ_FOOTER / 2, { size: 17, color: C.dim });
+  }
 }
 
 /* ── 奖励 ─────────────────────────────────────────────────── */
@@ -307,7 +307,7 @@ function drawReward(age: number) {
   });
 
   action(x + w / 2 - 340, y + h - 74, 300, 54, '跳过，不要卡', () => skipReward());
-  text('牌组会变厚。', x + w / 2 + 40, y + h - 46, { size: 13, color: C.faint });
+  text('牌组会变厚。', x + w / 2 + 40, y + h - 46, { size: 17, color: C.dim });
 }
 
 /* ── 宝物掉落 ─────────────────────────────────────────────── */
@@ -355,7 +355,7 @@ function drawPowerDrop(age: number) {
   details.forEach((ln, i) => text(ln, tx, ty + detailTop + i * 21, {
     size: 14, color: earnings && i === details.length - 1 ? C.gold : C.dim,
   }));
-  action(x + w / 2 - 92, y + h - 62, 184, 44, '知道了', () => ackPower());
+  action(x + w / 2 - 92, y + h - 62, 184, 44, '知道了', () => ackPower(), 'primary');
 }
 
 /* ── 白送的卡 ─────────────────────────────────────────────── */
@@ -408,7 +408,7 @@ function drawCardGet() {
 
 /* ── 复习点 ───────────────────────────────────────────────── */
 
-function drawRest(t: number) {
+function drawRest() {
   const w = 1000;
   const h = 412;
   const x = (VW - w) / 2;
@@ -438,20 +438,14 @@ function drawRest(t: number) {
     const bx = bx0 + i * (bw + gap);
     const by = y + 170;
     const hv = hover(bx, by, bw, bh);
-    const bob = hv ? Math.sin(t * 6) * 2 : 0;
-    roundRect(bx, by + bob, bw, bh, 14);
-    g.fillStyle = hv ? withAlpha(o.col, 0.16) : 'rgba(255,255,255,.035)';
-    g.fill();
-    g.strokeStyle = hv ? o.col : withAlpha(o.col, 0.35);
-    g.lineWidth = hv ? 2 : 1.3;
-    g.stroke();
+    choicePanel(bx, by, bw, bh, hv);
 
-    text(o.t, bx + bw / 2, by + 80 + bob, { size: 25, weight: 700, align: 'center', color: hv ? o.col : C.ink, family: FONT_TITLE });
-    g.font = font(13, 400, FONT_UI);
+    text(o.t, bx + bw / 2, by + 80, { size: 25, weight: 700, align: 'center', color: hv ? o.col : C.ink, family: FONT_TITLE });
+    g.font = font(17, 400, FONT_UI);
     g.fillStyle = C.ink2;
     wrapText(o.s, bw - 48).slice(0, 3).forEach((ln, k) => {
       g.textAlign = 'center';
-      g.fillText(ln, bx + bw / 2, by + 122 + k * 20 + bob);
+      g.fillText(ln, bx + bw / 2, by + 122 + k * 23);
     });
     g.textAlign = 'left';
     onClick(bx, by, bw, bh, o.fn, o.t);
@@ -601,9 +595,9 @@ function drawEvent() {
   const w = 980;
   const x = (VW - w) / 2;
 
-  g.font = font(16, 400, FONT_UI);
+  g.font = font(20, 400, FONT_UI);
   const body = wrapText(p.ev.text, w - 130);
-  const bodyH = body.length * 26 + 40;
+  const bodyH = body.length * 29 + 40;
   const optH = p.ev.opts.length * 88;
   const h = 130 + bodyH + 26 + optH + 24;
   const y = Math.max(80, (VH - h) / 2);
@@ -614,12 +608,10 @@ function drawEvent() {
   heading(p.ev.title, x + 44, y + 66, `事件 · 第 ${curFloor()} 层`);
 
   const textY = y + 130;
-  roundRect(x + 44, textY, w - 88, bodyH, 12);
-  g.fillStyle = 'rgba(255,255,255,.035)';
-  g.fill();
-  g.font = font(16, 400, FONT_UI);
+  paperFace(x + 44, textY, w - 88, bodyH, ARCHIVE.inset, UI_EDGE.divider);
+  g.font = font(20, 400, FONT_UI);
   g.fillStyle = C.ink2;
-  body.forEach((ln, i) => g.fillText(ln, x + 66, textY + 30 + i * 26));
+  body.forEach((ln, i) => g.fillText(ln, x + 66, textY + 32 + i * 29));
 
   const oy = textY + bodyH + 26;
   p.ev.opts.forEach((o, i) => {
@@ -627,16 +619,11 @@ function drawEvent() {
     // 规则入口与界面共用限制；不可选时在副标题解释原因。
     const blocked = eventOptionBlocker(o);
     const hv = !blocked && hover(x + 44, by, w - 88, 74);
-    roundRect(x + 44, by, w - 88, 74, 10);
-    g.fillStyle = hv ? withAlpha(C.purple, 0.16) : 'rgba(255,255,255,.03)';
-    g.fill();
-    g.strokeStyle = hv ? C.purple : C.line;
-    g.lineWidth = hv ? 1.8 : 1.2;
-    g.stroke();
+    choicePanel(x + 44, by, w - 88, 74, hv);
     text(o.t, x + 70, by + 26, {
-      size: 19, weight: 600, color: blocked ? C.faint : hv ? C.ink : C.ink2,
+      size: 21, weight: 600, color: blocked ? C.dim : C.ink,
     });
-    text(blocked ?? o.sub(), x + 70, by + 52, { size: 13, color: blocked ? C.red : C.dim });
+    text(blocked ?? o.sub(), x + 70, by + 53, { size: 17, color: blocked ? C.red : C.dim, maxW: w - 140 });
     if (!blocked) onClick(x + 44, by, w - 88, 74, () => chooseEventOption(i), 'eventopt');
   });
 }
@@ -696,25 +683,24 @@ function drawGallery(title: string, list: string[]) {
  * 视觉细节全部交给 choiceCard()，这里只负责布局与命中。
  */
 function drawBoon(msg?: string) {
-  const w = 1060;
+  const w = 1140;
   const h = 490;
   const x = (VW - w) / 2;
   const y = (VH - h) / 2;
-  box(x, y, w, h, C.gold);
-  heading('这次从哪个模式开始', x + 44, y + 62,
-    runSaveInfo() ? '新开学习或复习会替换旧断点；测试不会覆盖。' : '学习按题库顺序推进；复习和测试可以选主题。');
+  menuFrame(x, y, w, h, '选择模式', { pad: 44,
+    sub: runSaveInfo() ? '新开学习或复习会替换旧断点；测试不会覆盖。' : undefined,
+  });
 
   const pad = 44;
   const gap = 26;
   const cw = (w - pad * 2 - gap * 2) / 3;
   const ch = 270;
-  const cy = y + 144;
+  const cy = y + 128;
   MODES.forEach((m, i) => {
     const cx = x + pad + i * (cw + gap);
     choiceCard(cx, cy, cw, ch, {
       color: m.color,
-      tag: `0${i + 1}`,
-      mark: m.icon,
+      icon: m.id === 'study' ? 'book' : m.id === 'review' ? 'records' : 'crossedBlades',
       title: m.name,
       desc: m.desc,
       hovered: hover(cx, cy, cw, ch),
@@ -723,8 +709,6 @@ function drawBoon(msg?: string) {
         ? m.powers.map((id) => POWER_BY_ID[id]?.name ?? id).join(' · ')
         : '无 · 固定牌组连续战斗',
       factMuted: !m.powers.length,
-      descLines: 2,
-      cta: ['点击选择', '从这里开始 →'],
     });
     // 这个 label 是冒烟测试点开局的入口：坐标可以改，名字不能改。
     onClick(cx, cy, cw, ch, () => {
@@ -733,10 +717,7 @@ function drawBoon(msg?: string) {
       } else G.panel = { k: 'topic', mode: m.id, picks: [] };
     }, `mode:${m.id}`);
   });
-  if (msg) text(msg, x + pad, y + h - 40, { size: 15, color: C.gold });
-
-  text('选定后整局不变。',
-    x + 44, y + h - 26, { size: 12, color: C.faint });
+  if (msg) text(msg, x + pad, y + h - 40, { size: 16, color: C.red });
 }
 
 /* ── 开局前：选主题 ───────────────────────────────────────── */
@@ -779,10 +760,10 @@ function drawTopics(p: Extract<Panel, { k: 'topic' }>) {
   const gridW = w - pad * 2;
   const cw = (gridW - gap * (cols - 1)) / cols;
 
-  box(x, y, w, h, C.gold);
-  heading(p.mode === 'review' ? '选择复习主题' : '选择测试主题', x + pad, y + 66,
+  menuFrame(x, y, w, h, p.mode === 'review' ? '选择复习主题' : '选择测试主题', { pad, sub:
     p.mode === 'review' ? `选 1–${BAL.topicsMax} 个主题，优先复习未掌握的错题。`
-      : `选 1–${BAL.topicsMax} 个主题，勾选顺序就是出题顺序。`);
+      : `选 1–${BAL.topicsMax} 个主题，勾选顺序就是出题顺序。`,
+  });
 
   const view = scrollArea(x + pad, y + 144, gridW, gridH, contentH, 'topic');
   names.forEach((name, i) => {
@@ -797,10 +778,8 @@ function drawTopics(p: Extract<Panel, { k: 'topic' }>) {
     const hv = shown && hover(cx, cy, cw, cardH);
     const tint = topicColor(name);
 
-    panel(cx, cy, cw, cardH, {
-      fill: on ? withAlpha(tint, 0.13) : hv ? C.panelHi : PRESS.sheet,
-      stroke: on ? tint : hv ? C.lineHi : C.line,
-    });
+    paperFace(cx, cy, cw, cardH, hv ? ARCHIVE.hover : on ? ARCHIVE.row : ARCHIVE.inset,
+      on ? tint : hv ? UI_EDGE.hover : UI_EDGE.divider);
 
     // 左侧色条：和卡面、地图节点用的是同一套主题色
     roundRect(cx + 12, cy + 14, 4, cardH - 28, 2);
@@ -812,16 +791,16 @@ function drawTopics(p: Extract<Panel, { k: 'topic' }>) {
     // 两行封顶，再放不下就把第二行收成省略号：截断必须留痕，静默截断会被读成"本来就叫这个"。
     const nameW = cw - 26 - 14;
     g.save();
-    g.font = font(17, 700, FONT_UI);
+    g.font = font(19, 700, FONT_UI);
     const wrapped = wrapText(bankTopicTitle(src, name), nameW);
     g.restore();
     const titleLines = wrapped.length > 2 ? [wrapped[0], `${wrapped[1]}…`] : wrapped;
     titleLines.forEach((ln, k) => {
-      text(ln, cx + 26, cy + 34 + k * 19,
-        { size: 17, weight: 700, color: on ? C.ink : C.ink2, maxW: nameW });
+      text(ln, cx + 26, cy + 25 + k * 23,
+        { size: 19, weight: 700, color: on ? C.ink : C.ink2, maxW: nameW });
     });
     text(testing ? `${pool.length} 道题` : `${pool.length} 道 · 未掌握 ${left}`, cx + 26, cy + cardH - 26,
-      { size: 12, color: left ? C.dim : withAlpha(C.red, 0.85) });
+      { size: 16, color: left ? C.dim : C.red });
 
     // 右下角写的是**出题顺序**，不是序号：这张牌是第几个被勾上的
     if (on) {
@@ -838,7 +817,7 @@ function drawTopics(p: Extract<Panel, { k: 'topic' }>) {
     }
   });
   view.restore();
-  overflowAffordance(view, x + pad, gridW);
+  overflowAffordance(view, x + pad, gridW, { fill: ARCHIVE.panel });
 
   const fy = y + h - 64;
   const bw = 190;
@@ -886,7 +865,6 @@ function drawHelp() {
       `每回合恢复 ${BAL.staminaPerTurn} 点体力，抽 ${rulesStatic().draw} 张牌（宝物可增加抽牌）。`,
       '答错：当前牌失效，扣 1 点体力。体力耗尽后，跳过未回答的牌，不能再出牌。',
       '答对不消耗体力。即使没牌或没体力，也要手动结束回合。',
-      '1–4 选答案；空格 / 回车提交连招；未选牌时结束回合。',
     ]],
     ['题目跟章走，牌不绑定题目', [
       '学习按章节顺序开始，不用选题；复习和测试可自行选主题。',
@@ -915,7 +893,8 @@ function drawHelp() {
   ];
 
   // 先量后画，否则加一段说明会把最后一行挤出盒子。
-  g.font = font(14, 400, FONT_UI);
+  const bodySize = 16;
+  g.font = font(bodySize, 400, FONT_UI);
   const measured = blocks.map(([t, lines]) => ({
     t, lines: lines.flatMap((ln) => wrapText(ln, colW - 8)),
   }));
@@ -929,16 +908,16 @@ function drawHelp() {
    *   2. 仍放不下时逐步收紧行距，直到真正放下；到下限还放不下才交给滚动。
    * 收紧只动行距和标题间距，不动字号 —— 折行结果不变，测量的行数一直有效。
    *
-   * 下限是分开的：正文 14px 配 16px 行距仍清楚，但标题 18px 需要 22px，
+   * 下限是分开的：正文 16px 配 20px 行距仍清楚，但标题 20px 需要 26px，
    * 再低就会压到下一行。所以不能用一个统一比例直接乘。
    */
   const PAD_TOP = 20;
   const GAP_HEAD = 10;          // 块之间
-  const NAT_LH = 20;            // 常规行距
-  const NAT_TH = 26;            // 常规标题行高
-  const MIN_LH = 16;
-  const MIN_TH = 22;
-  const CHROME_H = 128 + 46;    // 标题区 + 底部快捷键
+  const NAT_LH = 23;
+  const NAT_TH = 30;
+  const MIN_LH = 20;
+  const MIN_TH = 26;
+  const CHROME_H = 122 + 28;
   const AVAIL_H = VH - 48 - CHROME_H;
 
   const heightsOf = (lh: number, th: number) =>
@@ -983,11 +962,10 @@ function drawHelp() {
   const contentH = PAD_TOP + maxCol;
   const h = Math.min(VH - 48, CHROME_H + contentH);
   const y = Math.max(24, (VH - h) / 2);
-  box(x, y, w, h, C.gold);
-  heading('怎么玩', x + 48, y + 70, '先排好手牌；整组答完后，答对的牌才依次生效。');
+  menuFrame(x, y, w, h, '玩法说明', { pad: 48, sub: '先排好手牌，整组答完后，答对的牌才依次生效。' });
   // 正文进滚动区；直接照画会把最后一块切掉半行，比看不到更糟。
-  const bodyTop = y + 128;
-  const bodyH = h - 128 - 46;
+  const bodyTop = y + 122;
+  const bodyH = h - CHROME_H;
   // 这里传 contentH 而不是 contentH + 常数：多给的那一点会让 max > 0，从而点亮
   // 底部 68px 渐隐 —— 内容其实刚好放得下，却被自己的「还有更多」提示盖住了最后
   // 一块。只有真的超出（h 撞到 VH 上限）时 max 才为正，渐隐才该出现。
@@ -996,9 +974,9 @@ function drawHelp() {
   halves.forEach((half, ci) => {
     let by = area.y + PAD_TOP;
     for (const b of half) {
-      text(b.t, cols[ci], by, { size: 18, weight: 700, color: C.gold });
+      text(b.t, cols[ci], by, { size: 20, weight: 700, family: FONT_TITLE, color: C.ink });
       by += TH;
-      g.font = font(14, 400, FONT_UI);
+      g.font = font(bodySize, 400, FONT_UI);
       g.fillStyle = C.ink2;
       g.textAlign = 'left';
       for (const seg of b.lines) {
@@ -1010,7 +988,5 @@ function drawHelp() {
   });
 
   area.restore();
-  overflowAffordance(area, x + 24, w - 48);
-
-  text('快捷键：Esc 取消 · 空格继续 · 数字键选选项', x + 48, y + h - 30, { size: 12, color: C.faint });
+  overflowAffordance(area, x + 24, w - 48, { fill: ARCHIVE.panel });
 }

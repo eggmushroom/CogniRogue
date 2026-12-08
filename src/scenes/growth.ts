@@ -1,10 +1,10 @@
 import { C, FONT_NUM } from '../gfx/theme';
-import { action, bar, cutRule, drawCard, text } from '../gfx/ui';
+import { bar, cutRule, drawCard, action, text } from '../gfx/ui';
 import { GROWTH_TIERS, defOf, growthLevel, rulesStatic } from '../core/cards';
 import { planCardStrike } from '../core/combat/strike';
 import { G } from '../core/infra/state';
 import type { Panel } from '../core/model';
-import { box, heading, MENU_H, MENU_PAD, MENU_RADIUS, MENU_W, MENU_X, MENU_Y } from './overlay/common';
+import { menuFrame, MENU_H, MENU_PAD, MENU_W, MENU_X, MENU_Y } from './overlay/common';
 
 const baseRules = rulesStatic([]);
 const tiers = GROWTH_TIERS.map(tier => ({
@@ -35,8 +35,7 @@ export function drawGrowth(p: Extract<Panel, { k: 'growth' }>) {
   const selected = p.level ?? (justUnlocked ? progress.level : progress.next?.level ?? progress.level);
   const tier = tiers[selected - 1];
   const unlocked = progress.level >= selected;
-  box(x, y, w, MENU_H, C.goldDim, undefined, MENU_RADIUS);
-  heading('成长档案', left, y + 82, '败北也能获得经验。已解锁的卡牌会进入后续牌局的奖励池。');
+  menuFrame(x, y, w, MENU_H, '成长档案', { sub: '败北也能获得经验。已解锁的卡牌会进入后续牌局的奖励池。' });
   drawGrowthMeter(left, y + 168, contentW, progress);
   cutRule(left, y + 208, contentW, C.goldDim, 0.45);
 
@@ -45,7 +44,7 @@ export function drawGrowth(p: Extract<Panel, { k: 'growth' }>) {
   tiers.forEach(({ level, xp }, i) => {
     action(left + i * (tabW + tabGap), y + 228, tabW, 56, `Lv. ${level}`,
       () => { G.panel = { ...p, level }; }, level === selected ? 'primary' : 'ghost',
-      { size: 18, sub: `${xp} XP`, r: 6 });
+      { size: 18, sub: `${xp} XP` });
   });
   text(`Lv. ${selected} · ${tier.cards.length} 张卡牌`, left, y + 315, { size: 15, color: C.ink2 });
   text(unlocked ? '已加入奖励池' : `还差 ${tier.xp - progress.xp} XP 解锁`, left + contentW, y + 315,

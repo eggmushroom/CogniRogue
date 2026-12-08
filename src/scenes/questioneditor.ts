@@ -3,7 +3,7 @@ import { queueBankRefresh, registerJobs, watchJob } from './jobstate';
 import { readBank } from '../core/library/bank';
 import { remoteCandidateSource, remoteReviewCandidates, submitCandidateReview, updateBankQuestion, type QuestionDraft, type ReviewCandidate } from '../core/library/remote';
 import type { BankPage, Question } from '../core/model';
-import { C, FONT_TITLE, FONT_UI, PRESS, withAlpha } from '../gfx/theme';
+import { ARCHIVE, C, FONT_TITLE, FONT_UI, PRINT, UI_EDGE } from '../gfx/theme';
 
 let current: HTMLDialogElement | undefined;
 
@@ -20,10 +20,11 @@ function dialog(title: string) {
   root.className = 'question-editor';
   root.setAttribute('aria-label', title);
   const theme = {
-    panel: C.panel, field: PRESS.sheet, raised: C.panelHi, edge: C.lineHi,
+    panel: ARCHIVE.panel, field: ARCHIVE.inset, raised: ARCHIVE.hover, edge: ARCHIVE.edge,
+    label: ARCHIVE.label, backing: ARCHIVE.backing,
     ink: C.ink, muted: C.dim, gold: C.gold, red: C.red,
-    primary: PRESS.vermilion, 'primary-hover': PRESS.vermilionHi,
-    frame: withAlpha(C.gold, 0.26), 'button-edge': withAlpha(C.gold, 0.37),
+    primary: PRINT.paper[3], 'primary-hover': C.ink, 'primary-ink': PRINT.ink,
+    frame: UI_EDGE.divider, 'button-edge': UI_EDGE.control,
     'font-ui': FONT_UI, 'font-title': FONT_TITLE,
   };
   for (const [name, value] of Object.entries(theme)) root.style.setProperty(`--editor-${name}`, value);
@@ -40,7 +41,7 @@ function dialog(title: string) {
     if (current === root) current = undefined;
     root.remove();
   }, { once: true });
-  root.addEventListener('keydown', event => event.stopPropagation());
+  root.addEventListener('cancel', event => event.preventDefault());
   document.body.append(root);
   root.showModal();
   return { root, body };

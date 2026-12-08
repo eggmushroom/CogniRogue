@@ -89,10 +89,26 @@ export function renderLayer(target: Ctx, draw: () => void) {
   }
 }
 
+/**
+ * 把绘制目标临时换成另一张画布，变换与状态由调用方自己设好。
+ * 立绘要先画进离屏画布才能统一打光，而所有造型代码都从模块级的 `g` 取目标。
+ */
+export function withContext(target: Ctx, draw: () => void) {
+  const previous = g;
+  g = target;
+  try { draw(); }
+  finally { g = previous; }
+}
+
 /** 屏幕像素 → 逻辑坐标。 */
 export function toLogic(clientX: number, clientY: number) {
   const r = el.getBoundingClientRect();
   return { x: (clientX - r.left - ox) / scale, y: (clientY - r.top - oy) / scale };
+}
+
+/** 逻辑坐标 → 前景画布像素，供绘制路径的命中测试使用。 */
+export function toCanvasPixel(x: number, y: number) {
+  return { x: dpr * (ox + x * scale), y: dpr * (oy + y * scale) };
 }
 
 /** 逻辑坐标 → 屏幕像素（toLogic 的逆运算）。 */

@@ -1,6 +1,6 @@
 import { g, roundRect, VH, VW, wrapText } from '../../gfx/canvas';
-import { C, FONT_NUM, font, FONT_TITLE, FONT_UI, withAlpha } from '../../gfx/theme';
-import { action, panel, text } from '../../gfx/ui';
+import { ARCHIVE, C, FONT_NUM, font, FONT_UI, UI_EDGE, withAlpha } from '../../gfx/theme';
+import { cutRule, action, panel, text } from '../../gfx/ui';
 import { drawArtIcon } from '../../gfx/art/icons';
 import { AccordionMotion } from '../../gfx/motion';
 import { battleSoundEnabled, toggleBattleSound } from '../../gfx/battle-audio';
@@ -11,17 +11,17 @@ import { G, panelOf } from '../../core/infra';
 import { bankTopicTitle, clearQuestionMemory, countQuestions, isRetired, listBanks, listDocuments, rightCount, serviceModelName, serviceReady, sourceBank, wrongCount, type BankRow } from '../../core/library';
 import type { BankPage, ModelForm, Panel, PlanView, Question, QuestionBank, QuestionSourceSection, QuestionSourceView } from '../../core/model';
 import {
-  box, heading, menuRow, overflowAffordance, resetScroll, scrollArea,
-  MENU_BUTTON_H, MENU_GAP, MENU_H, MENU_PAD, MENU_RADIUS, MENU_ROW_RADIUS,
+  menuFace, menuFrame, menuRow, overflowAffordance, resetScroll, scrollArea,
+  MENU_BUTTON_H, MENU_GAP, MENU_H, MENU_PAD, MENU_ROW_RADIUS,
   MENU_W, MENU_X, MENU_Y,
 } from './common';
 import { openBank, openBankTopic, selectBank, askToDeleteBank, confirmBankDeletion, requestPackFile, openQuestionSource, closeQuestionSource, openSourceSection } from '../packio';
 import { generationLabel, jobFailureReason } from '../jobstate';
 import { openTaskDetail } from '../taskbar';
-import { startDocFlow, openSavedDocument, replan, adjustAgenticWindow, focusAgenticOverlap, approvePlan, documentJobs, generateSelectedTopics, requestDocumentAction, cancelDocumentAction, confirmDocumentAction } from '../plangen';
-import { openModelForm, toggleReveal, focusModelField, saveModelForm, modelFields } from '../settings';
-import { leavePanel, panelExit } from '../navigation';
-import { drawField, fieldOf } from '../textfield';
+import { startDocFlow, openSavedDocument, replan, adjustAgenticWindow, approvePlan, documentJobs, generateSelectedTopics, requestDocumentAction, cancelDocumentAction, confirmDocumentAction } from '../plangen';
+import { openModelForm, toggleReveal, saveModelForm, modelFields, MODEL_FIELD_LIMITS } from '../settings';
+import { panelExit } from '../navigation';
+import { drawField } from '../textfield';
 import { openQuestionEditor } from '../questioneditor';
 
 /* ── 题库 ─────────────────────────────────────────────────── */
@@ -52,7 +52,6 @@ export function drawPackPanel(t: number) {
   const rows = listBanks();
   const page = p.page;
   const row = page && rows.find((bank) => bank.id === page.bankId);
-  box(packX, packY, packW, packH, C.gold, panelExit(), MENU_RADIUS);
   if (page?.sourceReader) return drawSourceReader(page, page.sourceReader);
   if (row && page) {
     lastPreview = row.id;
@@ -72,8 +71,7 @@ export function drawPackPanel(t: number) {
 }
 
 function packHeading(name: string, summary = '') {
-  text(name, listX, packY + 88, { size: 30, weight: 600, family: FONT_TITLE, maxW: listW });
-  if (summary) text(summary, listX, packY + 120, { size: 14, color: C.dim, maxW: listW });
+  menuFrame(packX, packY, packW, packH, name, { sub: summary });
 }
 
 function drawBankList(rows: BankRow[], loading: boolean) {
@@ -109,18 +107,19 @@ function drawBankList(rows: BankRow[], loading: boolean) {
     y += groupH;
     for (const bank of group.list) {
       menuRow(view, y, rowH, { name: bank.name, detail: bank.detail, label: `bank:${bank.id}`,
-        run: loading ? undefined : bank.run, current: bank.selected, visited: bank.id === lastPreview });
+        run: loading ? undefined : bank.run, current: bank.selected, visited: bank.id === lastPreview, icon: 'book' });
       y += rowH + gap;
     }
   }
   view.restore();
-  overflowAffordance(view, listX, listW);
+  overflowAffordance(view, listX, listW, { fill: ARCHIVE.panel });
+  cutRule(listX, footerY - 14, listW, C.gold, 0.18);
 
   if (loading) {
     text('正在读取题库…', listX, footerY + 22, { size: 14, color: C.dim });
   } else {
-    action(listX, footerY, 184, MENU_BUTTON_H, '从文档建题库', () => void startDocFlow(), 'primary', { r: MENU_ROW_RADIUS });
-    action(listX + 196, footerY, 168, MENU_BUTTON_H, '导入题库文件', () => void requestPackFile(), 'ghost', { size: 14, r: MENU_ROW_RADIUS });
+    action(listX, footerY, 184, MENU_BUTTON_H, '从文档建题库', () => void startDocFlow(), 'primary');
+    action(listX + 196, footerY, 168, MENU_BUTTON_H, '导入题库文件', () => void requestPackFile(), 'ghost', { size: 14 });
   }
 }
 
@@ -142,16 +141,17 @@ function drawBankTopics(row: BankRow, title: string, fromDocument: boolean, bank
     y += rowH + gap;
   }
   view.restore();
-  overflowAffordance(view, listX, listW);
+  overflowAffordance(view, listX, listW, { fill: ARCHIVE.panel });
+  cutRule(listX, footerY - 14, listW, C.gold, 0.18);
 
   const selectW = 160;
   action(listX + listW - selectW, footerY, selectW, MENU_BUTTON_H,
     loading ? '正在切换…' : row.on ? '已选择此题库' : '选择此题库',
-    () => void selectBank(), 'primary', { size: 15, mark: row.on ? 'check' : undefined, disabled: loading || row.on, r: MENU_ROW_RADIUS });
+    () => void selectBank(), 'primary', { size: 15, mark: row.on ? 'check' : undefined, disabled: loading || row.on });
   if (loading || !row.remote || row.builtin) return;
-  if (fromDocument) action(listX, footerY, 160, MENU_BUTTON_H, '文档主题', () => void openSavedDocument(row.id), 'ghost', { r: MENU_ROW_RADIUS });
+  if (fromDocument) action(listX, footerY, 160, MENU_BUTTON_H, '文档主题', () => void openSavedDocument(row.id), 'ghost');
   action(listX + (fromDocument ? 172 : 0), footerY, 108, MENU_BUTTON_H, fromDocument ? '删除生成题目' : '删除题库',
-    () => askToDeleteBank(row, fromDocument), 'ghost', { size: 13, r: MENU_ROW_RADIUS });
+    () => askToDeleteBank(row, fromDocument), 'ghost', { size: 13 });
 }
 
 function drawBankQuestions(page: BankPage, name: string, fromDocument: boolean, bank: QuestionBank, topic: string, t: number) {
@@ -185,7 +185,7 @@ function drawBankQuestions(page: BankPage, name: string, fromDocument: boolean, 
     y += item.h + gap;
   }
   view.restore();
-  overflowAffordance(view, listX, listW);
+  overflowAffordance(view, listX, listW, { fill: ARCHIVE.panel });
 }
 
 function questionTitle(q: Question, w: number) {
@@ -226,7 +226,7 @@ function drawSourceReader(page: BankPage, reader: NonNullable<BankPage['sourceRe
     text(message, listX, listTop + 20, { size: 15, color: C.dim });
     if (reader.state === 'error') {
       action(listX, listTop + 48, 86, 32, '重试', () => void openSourceSection(page, reader.id),
-        'ghost', { size: 13, r: 5 });
+        'ghost', { size: 13 });
     }
     return;
   }
@@ -253,7 +253,7 @@ function drawSourceReader(page: BankPage, reader: NonNullable<BankPage['sourceRe
   };
   drawMarkdown(layout, x, origin, C.ink2, lineAt(view.y0 - origin - layout.lineH), lineAt(view.y0 + view.h - origin));
   view.restore();
-  overflowAffordance(view, x, w);
+  overflowAffordance(view, x, w, { fill: ARCHIVE.panel });
 }
 
 /**
@@ -308,15 +308,9 @@ function drawPackQuestion(
     else questionAnchor.delete(page);
   }, `q:${q.qid}`);
 
+  menuFace(x, cy, w, rowH, hv, amount > 0);
   g.save();
   roundRect(x, cy, w, rowH, MENU_ROW_RADIUS);
-  g.fillStyle = withAlpha(C.ink, (hv ? 0.05 : 0.02) + amount * 0.025);
-  g.fill();
-  if (amount > 0) {
-    g.strokeStyle = withAlpha(C.lineHi, 0.8 * amount);
-    g.lineWidth = 1;
-    g.stroke();
-  }
   g.clip();
 
   const title = layout?.title ?? questionTitle(q, w);
@@ -348,9 +342,9 @@ function drawPackQuestion(
     if (canClickAt(oy)) {
       action(left, oy, 92, 26, evidence ? '收起原文' : '查看原文',
         () => evidence ? closeQuestionSource(page) : void openQuestionSource(page, q, fromDocument),
-        'ghost', { size: 12, r: 5 });
+        'ghost', { size: 12 });
       if (fromDocument && /^t_[a-f0-9]{24}$/.test(q.topic)) {
-        action(left + 102, oy, 96, 26, '管理题目', () => openQuestionEditor(page, q), 'ghost', { size: 12, r: 5 });
+        action(left + 102, oy, 96, 26, '管理题目', () => openQuestionEditor(page, q), 'ghost', { size: 12 });
       }
     }
     oy += 36;
@@ -363,7 +357,7 @@ function drawPackQuestion(
         text(row.title, left, oy + 12, { size: 13, weight: 600, maxW: w - 192 });
         if (row.id && canClickAt(oy)) {
           action(x + w - 144, oy, 112, 26, '阅读本节全文',
-            () => void openSourceSection(page, row.id), 'ghost', { size: 12, r: 5 });
+            () => void openSourceSection(page, row.id), 'ghost', { size: 12 });
         }
         if (pages) {
           text(pages, left, oy + 30, { size: 12, color: C.dim, maxW: w - 64 });
@@ -376,7 +370,7 @@ function drawPackQuestion(
         : evidence.state === 'error' ? '原文查询失败' : '暂无原文出处';
       text(status, left, oy + 12, { size: 13, color: C.dim });
       if (evidence.state === 'error' && canClickAt(oy)) {
-        action(left + 108, oy, 64, 26, '重试', () => void openQuestionSource(page, q, fromDocument), 'ghost', { size: 12, r: 5 });
+        action(left + 108, oy, 64, 26, '重试', () => void openQuestionSource(page, q, fromDocument), 'ghost', { size: 12 });
       }
     }
     infoY = cy + layout.h - 20;
@@ -406,9 +400,8 @@ function drawBankDeletion(target: NonNullable<Extract<Panel, { k: 'pack' }>['del
   const y = (VH - h) / 2;
   const left = x + 32;
   const right = x + w - 32;
-  box(x, y, w, h, C.red, null, MENU_RADIUS);
-  heading(target.fromDocument ? '删除题目？' : '删除题库？', left, y + 54);
-  text(`「${target.name}」`, left, y + 97, { size: 18, weight: 600, maxW: right - left });
+  menuFrame(x, y, w, h, target.fromDocument ? '删除题目？' : '删除题库？', { pad: 32 });
+  text(`「${target.name}」`, left, y + 103, { size: 18, weight: 600, maxW: right - left });
   text(target.fromDocument ? '将删除这份题库的全部生成题目。' : '将删除整份题库及其中的所有题目。',
     left, y + 131, { size: 15, color: C.ink2 });
   if (target.fromDocument) {
@@ -418,8 +411,8 @@ function drawBankDeletion(target: NonNullable<Extract<Panel, { k: 'pack' }>['del
     text('正在删除…', right, y + 217, { size: 15, color: C.dim, align: 'right' });
     return;
   }
-  action(right - 244, y + 193, 104, MENU_BUTTON_H, '取消', leavePanel, 'ghost', { r: MENU_ROW_RADIUS });
-  action(right - 128, y + 193, 128, MENU_BUTTON_H, '确认删除', () => void confirmBankDeletion(), 'danger', { r: MENU_ROW_RADIUS });
+  action(right - 244, y + 193, 104, MENU_BUTTON_H, '取消', () => panelExit()?.run(), 'ghost');
+  action(right - 128, y + 193, 128, MENU_BUTTON_H, '确认删除', () => void confirmBankDeletion(), 'danger');
 }
 
 export function drawPlanPanel(v: PlanView) {
@@ -429,10 +422,9 @@ export function drawPlanPanel(v: PlanView) {
   const x = (VW - w) / 2;
   const h = 736;
   const y = (VH - h) / 2;
-  box(x, y, w, h, C.gold, panelExit(), MENU_RADIUS);
   if (v.confirmAction) {
     const deleting = v.confirmAction === 'delete';
-    heading(deleting ? '删除上传文档？' : '重置文档题库？', x + pad, y + 110);
+    menuFrame(x, y, w, h, deleting ? '删除上传文档？' : '重置文档题库？');
     text(v.name, x + pad, y + 164, { size: 20, weight: 600, maxW: cw });
     text(deleting ? '原文件、主题划分、生成题目和出题记忆都会删除。' : '生成题目、主题划分和出题记忆会清除；原文件保留，可重新划分和生成。',
       x + pad, y + 210, { size: 16, color: C.ink2, maxW: cw });
@@ -440,8 +432,8 @@ export function drawPlanPanel(v: PlanView) {
     if (v.busy) {
       text(v.msg || '处理中…', x + pad, y + 600, { size: 14, color: C.gold });
     } else {
-      action(x + w - pad - 340, y + 608, 140, 46, '取消', cancelDocumentAction, 'ghost', { r: MENU_ROW_RADIUS });
-      action(x + w - pad - 184, y + 608, 184, 46, deleting ? '确认删除' : '确认重置', () => void confirmDocumentAction(), 'danger', { r: MENU_ROW_RADIUS });
+      action(x + w - pad - 340, y + 608, 140, 46, '取消', cancelDocumentAction, 'ghost');
+      action(x + w - pad - 184, y + 608, 184, 46, deleting ? '确认删除' : '确认重置', () => void confirmDocumentAction(), 'danger');
     }
     if (v.msg && !v.busy) text(v.msg, x + pad, y + 680, { size: 14, color: C.red, maxW: cw });
     return;
@@ -460,15 +452,8 @@ export function drawPlanPanel(v: PlanView) {
     if (state !== 'running' && state !== 'queued') available.add(i);
   });
   const selected = [...available].filter((i) => v.selected.has(i));
-  heading(v.imported ? '选择出题主题' : '文档主题', x + pad, y + 68);
-
-  roundRect(x + pad, y + 96, cw, 64, MENU_ROW_RADIUS);
-  g.fillStyle = 'rgba(255,255,255,.022)';
-  g.fill();
-  g.strokeStyle = 'rgba(255,255,255,.07)';
-  g.lineWidth = 1;
-  roundRect(x + pad, y + 96, cw, 64, MENU_ROW_RADIUS);
-  g.stroke();
+  menuFrame(x, y, w, h, v.imported ? '选择出题主题' : '文档主题');
+  menuFace(x + pad, y + 96, cw, 64);
 
   text(v.name, x + pad + 20, y + 120, { size: 16, weight: 600, color: C.ink, maxW: cw - 240 });
   const split = v.tier === 'toc' ? '按目录划分' : v.tier === 'agentic' ? '模型分章' : '按段落划分';
@@ -516,9 +501,7 @@ export function drawPlanPanel(v: PlanView) {
     const selectable = !v.busy && available.has(i);
     const checked = available.has(i) && v.selected.has(i);
     const hv = selectable && hitBottom > hitTop && hover(view.x, hitTop, cw, hitBottom - hitTop);
-    roundRect(view.x, cy, cw, rowH, MENU_ROW_RADIUS);
-    g.fillStyle = checked ? withAlpha(C.gold, 0.09) : hv ? C.panelHi : withAlpha(C.ink, 0.025);
-    g.fill();
+    menuFace(view.x, cy, cw, rowH, hv, checked);
 
     layout.title.forEach((line, j) => text(line, view.x + 20, cy + 28 + j * 24,
       { size: 16, weight: 500, color: C.ink, maxW: layout.titleW }));
@@ -559,13 +542,13 @@ export function drawPlanPanel(v: PlanView) {
       }
       if (job && by - 4 >= hitTop && by + 28 <= hitBottom) {
         action(bx - 144, by - 4, 132, 32, generationLabel(job) + ' ›',
-          () => openTaskDetail(job.id), 'ghost', { size: 13, r: MENU_ROW_RADIUS });
+          () => openTaskDetail(job.id), 'ghost', { size: 13 });
       }
     }
     cy += rowH + gap;
   });
   view.restore();
-  overflowAffordance(view, x + pad, cw);
+  overflowAffordance(view, x + pad, cw, { fill: ARCHIVE.panel });
 
   g.fillStyle = 'rgba(255,255,255,.06)';
   g.fillRect(x + pad, y + 608, cw, 1);
@@ -578,48 +561,49 @@ export function drawPlanPanel(v: PlanView) {
       const allSelected = selected.length === available.size;
       action(x + pad, fy, 132, 46, allSelected ? '取消全选' : '全选', () => {
         v.selected = new Set(allSelected ? [] : available);
-      }, 'ghost', { r: MENU_ROW_RADIUS });
+      }, 'ghost');
     }
     text(legacyRunning ? '整库出题进行中' : `已选 ${selected.length} 个主题`, x + pad + (available.size ? 148 : 0), fy + 23,
       { size: 14, color: C.dim });
-    action(x + pad + 360, fy, 100, 46, '重置', () => requestDocumentAction('reset'), 'ghost', { r: MENU_ROW_RADIUS });
-    action(x + pad + 472, fy, 120, 46, '删除文档', () => requestDocumentAction('delete'), 'ghost', { r: MENU_ROW_RADIUS });
+    action(x + pad + 360, fy, 100, 46, '重置', () => requestDocumentAction('reset'), 'ghost');
+    action(x + pad + 472, fy, 120, 46, '删除文档', () => requestDocumentAction('delete'), 'ghost');
     action(x + w - pad - 200, fy, 200, 46, '生成所选主题', () => void generateSelectedTopics(v, selected), 'primary', {
-      disabled: !selected.length || !v.canAgentic, r: MENU_ROW_RADIUS,
+      disabled: !selected.length || !v.canAgentic,
     });
   } else {
     if (planned) {
-      action(x + w - pad - 200, fy, 200, 46, '确认主题划分', () => void approvePlan(v), 'primary', { r: MENU_ROW_RADIUS });
+      action(x + w - pad - 200, fy, 200, 46, '确认主题划分', () => void approvePlan(v), 'primary');
     } else if (v.docId) {
-      action(x + w - pad - 200, fy, 200, 46, '划分主题', () => void replan('auto'), 'primary', { r: MENU_ROW_RADIUS });
+      action(x + w - pad - 200, fy, 200, 46, '划分主题', () => void replan('auto'), 'primary');
     }
     if (v.docId && v.canAgentic) {
       const controlX = x + pad + 184;
       const canAdjust = !v.busy && !v.imported;
       action(controlX, fy, 36, 46, '−', () => adjustAgenticWindow(-1000), 'ghost', {
-        size: 18, disabled: !canAdjust || v.agenticWindow <= MIN_AGENTIC_WINDOW, r: MENU_ROW_RADIUS,
+        size: 18, disabled: !canAdjust || v.agenticWindow <= MIN_AGENTIC_WINDOW,
       });
-      panel(controlX + 42, fy, 88, 46, { radius: MENU_ROW_RADIUS, fill: C.panel, stroke: C.lineHi });
+      menuFace(controlX + 42, fy, 88, 46);
       text(`${v.agenticWindow.toLocaleString()} 字`, controlX + 86, fy + 23,
         { size: 13, weight: 600, color: C.ink, align: 'center' });
       action(controlX + 136, fy, 36, 46, '+', () => adjustAgenticWindow(1000), 'ghost', {
-        size: 18, disabled: !canAdjust || v.agenticWindow >= MAX_AGENTIC_WINDOW, r: MENU_ROW_RADIUS,
+        size: 18, disabled: !canAdjust || v.agenticWindow >= MAX_AGENTIC_WINDOW,
       });
       const overlapX = controlX + 184;
       const overlapText = v.agenticOverlapChars.toLocaleString();
       text('重叠', overlapX, fy + 23, { size: 13, color: C.ink2 });
-      drawField(overlapX + 38, fy, 134, 46, v.agenticOverlapInput ?? fieldOf(overlapText), {
-        focused: !!v.agenticOverlapInput, placeholder: overlapText, rightGap: 28,
+      drawField(overlapX + 38, fy, 134, 46, v.agenticOverlapInput?.value ?? '', {
+        label: '重叠字符数', placeholder: overlapText, rightGap: 34, numeric: true,
+        maxLength: String(MAX_AGENTIC_WINDOW).length,
+        update: canAdjust ? value => { v.agenticOverlapInput = { value }; } : undefined,
       });
       text('字符', overlapX + 160, fy + 23, { size: 13, color: C.dim, align: 'right' });
-      if (canAdjust) onClick(overlapX + 38, fy, 134, 46, focusAgenticOverlap, '重叠字符数');
       action(overlapX + 192, fy, 108, 46, '模型分章', () => void replan('agentic'), 'ghost', {
-        size: 14, disabled: !canAdjust, r: MENU_ROW_RADIUS,
+        size: 14, disabled: !canAdjust,
       });
     }
-    action(x + pad, fy, 176, 46, '更换文档', () => void startDocFlow(), 'ghost', { size: 14, r: MENU_ROW_RADIUS });
-    action(x + pad + 680, fy, 108, 46, '删除文档', () => requestDocumentAction('delete'), 'ghost', { size: 14, r: MENU_ROW_RADIUS });
-    action(x + pad + 800, fy, 88, 46, '重置', () => requestDocumentAction('reset'), 'ghost', { size: 14, r: MENU_ROW_RADIUS });
+    action(x + pad, fy, 176, 46, '更换文档', () => void startDocFlow(), 'ghost', { size: 14 });
+    action(x + pad + 680, fy, 108, 46, '删除文档', () => requestDocumentAction('delete'), 'ghost', { size: 14 });
+    action(x + pad + 800, fy, 88, 46, '重置', () => requestDocumentAction('reset'), 'ghost', { size: 14 });
   }
 
   if (!v.busy) {
@@ -631,41 +615,41 @@ export function drawPlanPanel(v: PlanView) {
   }
 }
 
-export function drawSettingsPanel(t: number, showLibraryTools: boolean) {
+export function drawSettingsPanel(showLibraryTools: boolean) {
   const p = G.panel;
   if (p.k !== 'settings') return;
   if (showLibraryTools && p.form) {
-    drawModelForm(p.form, p.msg, p.ok, t);
+    drawModelForm(p.form, p.msg, p.ok);
     return;
   }
-  const w = MENU_W;
-  const rowH = 64;
-  const h = MENU_H;
-  const x = MENU_X;
-  const y = MENU_Y;
-  box(x, y, w, h, C.gold, panelExit(), MENU_RADIUS);
-  heading('设置', x + MENU_PAD, y + 88);
-
+  const w = 720;
+  const rowH = 60;
   const rows = [
     {
       name: '玩法说明',
-      status: '',
+      icon: 'book',
       run: () => { G.panel = { k: 'help', fromSettings: { msg: p.msg, ok: p.ok } }; },
     },
     ...(showLibraryTools ? [{
       name: '出题模型',
+      icon: 'settings' as const,
       status: serviceReady() ? serviceModelName() || '默认模型' : '未配置',
       run: openModelForm,
     }] : []),
     {
       name: '游戏音效',
-      status: battleSoundEnabled() ? '开启' : '关闭',
+      icon: 'sound',
+      toggle: battleSoundEnabled(),
       run: toggleBattleSound,
     },
-  ];
-
-  const view = { x: listX, w: listW, y0: listTop, h: rows.length * (rowH + MENU_GAP) };
-  rows.forEach((r, i) => menuRow(view, listTop + i * (rowH + MENU_GAP), rowH, { ...r, label: r.name }));
+  ] as const;
+  const rowSpace = rows.length * (rowH + MENU_GAP) - MENU_GAP;
+  const h = 102 + rowSpace + 72;
+  const x = (VW - w) / 2;
+  const y = (VH - h) / 2;
+  menuFrame(x, y, w, h, '设置');
+  const view = { x: x + MENU_PAD, w: w - MENU_PAD * 2, y0: y + 102, h: rowSpace };
+  rows.forEach((r, i) => menuRow(view, view.y0 + i * (rowH + MENU_GAP), rowH, { ...r, label: r.name }));
 
   const fy = y + h - 36;
   if (p.msg) {
@@ -680,19 +664,14 @@ export function drawSettingsPanel(t: number, showLibraryTools: boolean) {
  *
  * 地址和模型名带服务报上来的当前值；密钥永远是空框 —— 服务从不下发 key，
  * 所以这里能"改"不能"看"，留空就是不改。
- *
- * 画布没有 DOM 输入框，字段由 `textfield.ts` 画、按键由 `settings.ts` 的
- * `settingsKey` 收拢 —— 这一页只负责排版和命中矩形。
  */
-function drawModelForm(f: ModelForm, msg: string, ok: boolean, t: number) {
-  const w = 800;
-  const h = f.connection ? 624 : 512;
+function drawModelForm(f: ModelForm, msg: string, ok: boolean) {
+  const w = 720;
+  const h = f.connection ? 548 : 460;
   const x = (VW - w) / 2;
-  const y = (VH - h) / 2;
-  box(x, y, w, h, C.gold, panelExit(), MENU_RADIUS);
-  heading('出题模型', x + 40, y + 84);
+  const y = (VH - 504) / 2;
+  menuFrame(x, y, w, h, '出题模型');
 
-  const caretOn = Math.sin(t * 5) > -0.45; // 不闪的竖线看着像排版错误
   const fx = x + 40;
   const fw = w - 80;
   const kinds = [
@@ -704,46 +683,42 @@ function drawModelForm(f: ModelForm, msg: string, ok: boolean, t: number) {
   const order = f.connection ? [1, 2, 0] : [1, 2];
   order.forEach((i, row) => {
     const field = fields[i];
-    const ry = y + 156 + row * 112;
-    const focused = f.field === i;
-    text(kinds[i][0], fx, ry - 24, { size: 14, color: C.ink2 });
-    drawField(fx, ry, fw, 48, field, {
-      focused,
+    const ry = y + 130 + row * 88;
+    text(kinds[i][0], fx, ry - 18, { size: 16, weight: 600, color: C.ink2 });
+    drawField(fx, ry, fw, 48, field.value, {
+      label: kinds[i][0],
       masked: i === 2 && !f.reveal,
       placeholder: kinds[i][1],
-      caretOn: focused ? caretOn : false,
-      rightGap: focused && field.value ? 30 : 0,
+      rightGap: 36,
+      maxLength: MODEL_FIELD_LIMITS[i],
+      update: value => { field.value = value; },
     });
-    onClick(fx, ry, fw, 48, () => focusModelField(i));
-    // 有焦点且非空时给一个 ✕：整串换掉比一个字一个字退格现实，
-    // 而"点进格里就全选"那种隐形行为在没有选区高亮时会让人丢数据。
-    if (focused && field.value) {
+    if (field.value) {
       const clearAt = fx + fw - 20;
       const lit = hover(clearAt - 12, ry + 11, 28, 24);
-      text('×', clearAt, ry + 24, { size: 16, color: lit ? C.ink : C.faint, align: 'center' });
-      onClick(clearAt - 12, ry + 11, 28, 24, () => { field.value = ''; field.caret = 0; });
+      drawArtIcon('close', clearAt, ry + 24, 18, lit ? C.ink : C.faint);
+      onClick(clearAt - 12, ry + 11, 28, 24, () => { field.value = ''; }, `清空${kinds[i][0]}`);
     }
     if (i === 2) {
       // 明文开关做成文字链接：它属于这一格，不该长成第二颗按钮
       const lit = hover(fx + fw - 56, ry - 40, 56, 32);
-      text(f.reveal ? '隐藏' : '显示', fx + fw, ry - 24, {
-        size: 12, color: lit ? C.ink : C.dim, align: 'right',
+      text(f.reveal ? '隐藏' : '显示', fx + fw, ry - 18, {
+        size: 14, color: lit ? C.ink : C.dim, align: 'right',
       });
       onClick(fx + fw - 56, ry - 40, 56, 32, toggleReveal, '显示密钥');
     }
   });
 
-  const connectionY = y + h - 148;
+  const connectionY = y + h - 158;
   const connectionHover = hover(fx, connectionY - 16, 160, 32);
   const connectionColor = connectionHover ? C.ink : C.dim;
   drawArtIcon(f.connection ? 'collapse' : 'expand', fx + 10, connectionY, 20, connectionColor);
-  text('连接设置', fx + 28, connectionY, { size: 13, color: connectionColor });
+  text('连接设置', fx + 28, connectionY, { size: 15, color: connectionColor });
   onClick(fx, connectionY - 16, 160, 32, () => {
     f.connection = !f.connection;
-    if (!f.connection && f.field === 0) focusModelField(1);
   }, '连接设置');
 
-  g.fillStyle = C.line;
+  g.fillStyle = UI_EDGE.divider;
   g.fillRect(fx, y + h - 96, fw, 1);
 
   if (msg) {
@@ -753,5 +728,5 @@ function drawModelForm(f: ModelForm, msg: string, ok: boolean, t: number) {
     wrapText(msg, fw).slice(0, 1).forEach((ln) => g.fillText(ln, fx, y + h - 116));
     g.restore();
   }
-  action(x + w - 40 - 124, y + h - 72, 124, 44, '保存', () => { void saveModelForm(); }, 'primary', { size: 15, r: MENU_ROW_RADIUS });
+  action(x + w - 40 - 124, y + h - 72, 124, 44, '保存', () => { void saveModelForm(); }, 'primary', { size: 15 });
 }

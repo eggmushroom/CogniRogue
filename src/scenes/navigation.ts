@@ -1,6 +1,6 @@
 import { cancelPanel } from '../core/combat';
 import { G } from '../core/infra';
-import { ackCardGet, cancelPreview, leaveShop, requestReturnHome } from '../core/journey';
+import { ackCardGet, cancelPreview, leaveShop } from '../core/journey';
 import type { ExitAction } from './exit-control';
 import { backInLibrary, cancelBankDeletion } from './packio';
 import { closePlan } from './plangen';
@@ -9,7 +9,7 @@ import { closeModelForm } from './settings';
 const back = (run: () => void): ExitAction => ({ kind: 'back', run });
 const close = (run: () => void): ExitAction => ({ kind: 'close', run });
 
-/** Header click and Escape resolve the same parent; a root panel has only a close action. */
+/** The header returns to the parent or closes a root panel. */
 export function panelExit(): ExitAction | null {
   const p = G.panel;
   switch (p.k) {
@@ -47,11 +47,4 @@ export function panelExit(): ExitAction | null {
     case 'shop': return close(leaveShop);
     default: return null;
   }
-}
-
-export function leavePanel() {
-  if (G.screen === 'atlas') { G.screen = 'title'; return; }
-  const exit = panelExit();
-  if (exit) exit.run();
-  else if (G.panel.k === 'none') requestReturnHome();
 }

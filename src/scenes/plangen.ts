@@ -6,7 +6,6 @@ import {
 } from '../core/library';
 import type { PdfExtraction, PlanRemote } from '../core/library';
 import { pickFile } from './filepick';
-import { editField, fieldOf, type KeyIn } from './textfield';
 import { jobFailureReason, jobsSnapshot, registerJobs, watchJob } from './jobstate';
 
 const fresh = (docId: string, name: string): PlanView => ({
@@ -98,12 +97,6 @@ export function adjustAgenticWindow(delta: number) {
   v.agenticOverlapChars = Math.min(v.agenticOverlapChars, v.agenticWindow);
 }
 
-export function focusAgenticOverlap() {
-  const v = panelOf('plan')?.data;
-  if (!v || v.busy || v.imported || !v.canAgentic) return;
-  v.agenticOverlapInput ??= fieldOf();
-}
-
 function commitAgenticOverlap(v: PlanView): boolean {
   const value = v.agenticOverlapInput?.value;
   if (value) {
@@ -117,16 +110,6 @@ function commitAgenticOverlap(v: PlanView): boolean {
   }
   v.agenticOverlapInput = undefined;
   return true;
-}
-
-export function planKey(k: KeyIn): boolean {
-  const v = panelOf('plan')?.data;
-  const input = v?.agenticOverlapInput;
-  if (!v || !input || v.busy || v.imported || v.confirmAction) return false;
-  if (k.key === 'Enter') { commitAgenticOverlap(v); return true; }
-  if (k.key === 'Escape') { v.agenticOverlapInput = undefined; return true; }
-  if (k.key.length === 1 && !/^\d$/.test(k.key)) return true;
-  return editField(input, k, String(MAX_AGENTIC_WINDOW).length);
 }
 
 export async function approvePlan(v: PlanView) {

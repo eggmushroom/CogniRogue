@@ -28,16 +28,15 @@ export function worldLayer(panelKind: string): WorldLayer {
   return 'backdrop';
 }
 
-/** 战斗的版画在静态底层；标题和地图保留原书架与浮尘。 */
+/** 地图羊皮纸和战斗版画从独立画布合成。 */
 export function drawSceneBackdrop(screen: string, t: number) {
-  if (screen === 'battle') return;
+  if (screen === 'battle' || screen === 'map') return;
   if (screen === 'atlas') {
     g.fillStyle = C.void;
     g.fillRect(0, 0, VW, VH);
     return;
   }
-  const dim = screen === 'title' ? 0.72 : screen === 'map' ? 0.66 : 0.58;
-  drawBackdrop(dim);
+  if (screen !== 'title') drawBackdrop(0.58);
   drawMotes(t);
 }
 
@@ -53,11 +52,14 @@ export function drawSceneScrim() {
 }
 
 /** 世界层：HUD / 节点 / 立绘 / 手牌，以及它们各自的点击热区。 */
-export function drawSceneWorld(screen: string, t: number, dt: number, hooks: SceneHooks, showLibraryTools: boolean, defeat = 0) {
+export function drawSceneWorld(
+  screen: string, t: number, dt: number, hooks: SceneHooks, showLibraryTools: boolean,
+  defeat: number, closeMapPreview?: () => void,
+) {
   switch (screen) {
     case 'atlas': drawAtlas(t); return;
     case 'title': drawTitle(hooks.openSettings, showLibraryTools ? hooks.openPack : undefined); return;
-    case 'map': drawMap(t, dt); return;
+    case 'map': drawMap(closeMapPreview); return;
     default: drawBattle(t, dt, defeat); return;
   }
 }

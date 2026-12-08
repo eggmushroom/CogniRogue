@@ -1,7 +1,7 @@
 import { G, newRunState } from '../infra/state';
 import { readStore, removeStore, writeStore } from '../infra/storage';
 import { MODE_BY_ID, NODE_META, POWER_BY_ID, STAGES, STAGE_ROWS } from '../model/data';
-import { MAP_COLS, floorOf } from '../map';
+import { MAP_COLS, floorOf, repairCrossingRoutes } from '../map';
 import { isKnownCardId } from '../cards/registry';
 import { runLabel, studyTopicLabel } from '../library/stage';
 import type { GameState, MapNode, ModeId, PowerId, RunAnswer } from '../model/types';
@@ -140,6 +140,7 @@ function computeInfo(): SaveInfo | null {
 export function resumeRun(): boolean {
   const s = readSnapshot();
   if (!s) return false;
+  repairCrossingRoutes(s.map, s.pos, s.seen);
   Object.assign(G, newRunState(), {
     screen: 'map', mode: s.mode, stage: s.stage,
     deck: s.deck, map: s.map, pos: s.pos, seen: s.seen,
@@ -239,8 +240,8 @@ function readSnapshot(): Snapshot | null {
     && row.every((nd, i) => isMapNode(nd)
       && nd.r === r && nd.i === i && nd.key === `${r}:${i}`
       && (nd.col as number) >= 0 && (nd.col as number) < MAP_COLS))) return null;
-  // 入口与 Boss 各行只有一个节点，坏档在这里没有可点的下一步
-  if (s.map[0].length !== 1 || s.map[0][0].type !== 'fight') return null;
+  // 旧地图的单起点也可以续玩，所有起点都是普通战斗。
+  if (s.map[0].length > 4 || s.map[0].some(nd => nd.type !== 'fight')) return null;
   const boss = s.map[s.map.length - 1];
   if (boss.length !== 1 || boss[0].type !== 'boss') return null;
   // next 越界能过节点校验，drawMap 读 G.map[r+1][99] 会抛异常

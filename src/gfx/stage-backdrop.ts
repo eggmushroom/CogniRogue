@@ -2,7 +2,7 @@ import { stageOf } from '../core/model';
 import { VH, VW } from './canvas';
 import { C, withAlpha } from './theme';
 
-// 五幕共用一套版画材质，不共用构图。场景在首次进入时落版。
+// 前厅和五幕共用一套版画材质，各自构图。场景在首次进入时落版。
 const prints = new Map<string, HTMLCanvasElement>();
 type Brush = ReturnType<typeof brush>;
 type Palette = readonly [shadow: string, wall: string, floor: string, material: string, edge: string, light: string];
@@ -79,6 +79,72 @@ function brush(ctx: CanvasRenderingContext2D, p: Palette, seed: number) {
     panel(x - 9, y - 9, w + 18, 15);
   };
   return { ctx, ink, wall, floor, wood, edge, light, rand, box, line, shape, ellipse, wash, arch, panel, wear, shelf };
+}
+
+function entrance(b: Brush) {
+  const { ctx, ink, wall, floor, wood, edge, light, box, line, shape, ellipse, wash, arch, panel, shelf, wear } = b;
+  const cx = VW / 2;
+  const sill = HORIZON + 8;
+
+  for (const x of [86, 1202]) {
+    const w = 312;
+    arch(x - 14, 96, w + 28, sill, ink);
+    arch(x - 8, 103, w + 16, sill - 4, wood);
+    arch(x, 112, w, sill - 8, edge);
+    arch(x + 5, 118, w - 10, sill - 10, ink);
+    ctx.save(); ctx.clip();
+    arch(x + 15, 130, w - 30, sill, wall);
+    wash(x + w / 2, 211, 164, 231, light, .22);
+    wear(x, 125, w, 410, 230, .33);
+    // 书架嵌在壁龛里，上沿露出拱顶，底座和地砖接在一起。
+    shelf(x + 23, 244, w - 46, 279, 5, true);
+    box(x, 234, w, 310, withAlpha(ink, .20));
+    ctx.restore();
+    panel(x - 11, sill - 21, w + 22, 24);
+    line([x - 12, sill - 21, x + w + 12, sill - 21], withAlpha(edge, .65), 2);
+  }
+
+  // 通向目录厅的门洞。深处保持低对比，边缘的拱石和台阶交代进深。
+  arch(cx - 342, 44, 684, sill, ink);
+  arch(cx - 335, 52, 670, sill - 3, wood);
+  arch(cx - 318, 68, 636, sill - 3, edge);
+  arch(cx - 311, 75, 622, sill - 3, ink);
+  arch(cx - 285, 95, 570, sill - 4, wall);
+  arch(cx - 272, 110, 544, sill - 4, ink);
+  ctx.save(); ctx.clip();
+  wash(cx, sill - 24, 270, 185, light, .10);
+  wear(cx - 272, 112, 544, 426, 300, .20);
+  ctx.restore();
+
+  const spring = 387;
+  for (let i = 1; i < 12; i++) {
+    const a = Math.PI + i * Math.PI / 12;
+    const cos = Math.cos(a), sin = Math.sin(a);
+    line([cx + cos * 318, spring + sin * 318, cx + cos * 334, spring + sin * 334], ink, 2);
+  }
+  for (const x of [cx - 342, cx + 311]) {
+    for (const y of [387, 438, 489]) line([x, y, x + 31, y], ink, 2);
+    panel(x - 9, sill - 24, 49, 25);
+  }
+
+  for (let i = 0; i < 3; i++) {
+    const y = sill + i * 15;
+    const a = 300 + i * 23;
+    shape([cx - a, y, cx + a, y, cx + a + 16, y + 10, cx - a - 16, y + 10], floor);
+    box(cx - a - 16, y + 10, (a + 16) * 2, 6, ink);
+    line([cx - a - 16, y + 10, cx + a + 16, y + 10], withAlpha(edge, .68), 2);
+  }
+
+  for (const x of [431, 1169]) {
+    wash(x, 402, 101, 165, light, .24);
+    line([x, 268, x, 293], ink, 4);
+    shape([x - 18, 306, x - 10, 290, x + 10, 290, x + 18, 306], ink);
+    panel(x - 13, 305, 26, 37, edge);
+    box(x - 7, 310, 14, 25, withAlpha(light, .85));
+    box(x - 1, 306, 2, 32, ink);
+    ellipse(x, 342, 14, 3, ink);
+    wash(x, 563, 226, 62, light, .12);
+  }
 }
 
 function catalogue(b: Brush) {
@@ -307,6 +373,7 @@ const scenes: Readonly<Record<string, Scene>> = {
   bindery: { paint: bindery, colors: ['#1b1715', '#372d29', '#3d2d26', '#4a3830', '#78513a', '#be7952'], seed: 44657, floor: 'plank' },
   forbidden: { paint: forbidden, colors: ['#1a151c', '#33262f', '#352932', '#44333e', '#644554', '#946577'], seed: 55411, floor: 'slab' },
 };
+const entranceScene: Scene = { paint: entrance, colors: scenes.catalogue.colors, seed: 7633, floor: 'tile' };
 
 function paintPrint(ctx: CanvasRenderingContext2D, scene: Scene) {
   const b = brush(ctx, scene.colors, scene.seed);
@@ -354,16 +421,24 @@ function paintPrint(ctx: CanvasRenderingContext2D, scene: Scene) {
   box(0, 0, VW, VH, shade);
 }
 
-export function battleBackdrop(stage: number) {
-  const key = stageOf(stage).key;
+function printBackdrop(key: string, scene: Scene) {
   let print = prints.get(key);
   if (!print) {
     print = document.createElement('canvas');
     print.width = VW; print.height = VH;
     const ctx = print.getContext('2d', { alpha: false });
     if (!ctx) return;
-    paintPrint(ctx, scenes[key] ?? scenes.catalogue);
+    paintPrint(ctx, scene);
     prints.set(key, print);
   }
   return print;
+}
+
+export function titleBackdrop() {
+  return printBackdrop('entrance', entranceScene);
+}
+
+export function battleBackdrop(stage: number) {
+  const key = stageOf(stage).key;
+  return printBackdrop(key, scenes[key] ?? scenes.catalogue);
 }

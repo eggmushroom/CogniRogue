@@ -2,7 +2,7 @@ html,
 body {
   margin: 0;
   height: 100%;
-  background: #04050a;
+  background: #0c0e0d;
   overflow: hidden;
   overscroll-behavior: none;
   font-family: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
@@ -19,6 +19,22 @@ canvas {
   z-index: 1;
 }
 
+.game-text-field {
+  position: fixed;
+  z-index: 2;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 7px;
+  font-size: 14px;
+  font-weight: 500;
+  transform-origin: top left;
+}
+
+.game-text-field::placeholder { color: var(--game-field-placeholder); }
+.game-text-field:focus { outline: 1px solid var(--game-field-focus); }
+
 .game-backdrop {
   position: fixed;
   pointer-events: none;
@@ -29,11 +45,11 @@ canvas {
   inset: 0;
   display: grid;
   place-items: center;
+  align-content: center;
   gap: 10px;
-  background: #04050a;
-  color: #6f7b93;
+  background: #0c0e0d;
+  color: #c1b59e;
   font-size: 14px;
-  letter-spacing: 0.14em;
   transition: opacity 0.45s ease;
   z-index: 10;
 }
@@ -44,19 +60,22 @@ canvas {
 }
 
 #boot b {
-  color: #e8b64c;
+  color: #ead4a6;
   font-weight: 600;
   letter-spacing: 0.3em;
   font-size: 18px;
 }
 .question-editor {
+  --editor-cut: polygon(5px 0, calc(100% - 12px) 0, 100% 12px, 100% calc(100% - 6px),
+    calc(100% - 8px) 100%, 10px 100%, 0 calc(100% - 10px), 0 5px);
   box-sizing: border-box;
   width: min(44rem, calc(100vw - 2rem));
   max-height: calc(100dvh - 2rem);
   padding: 0;
   overflow: hidden;
   border: 1px solid var(--editor-edge);
-  border-radius: 8px;
+  border-bottom: 4px solid var(--editor-backing);
+  clip-path: var(--editor-cut);
   background: var(--editor-panel);
   color: var(--editor-ink);
   font: 14px/1.5 var(--editor-font-ui);
@@ -64,37 +83,28 @@ canvas {
 }
 
 .question-editor[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
-.question-editor::backdrop { background: rgb(12 14 13 / 64%); }
-.question-editor::before {
-  content: "";
-  position: absolute;
-  inset: 5px;
-  z-index: 1;
-  border: 1px solid var(--editor-frame);
-  border-radius: 4px;
-  pointer-events: none;
-}
+.question-editor::backdrop { background: rgb(12 14 13 / 48%); }
 .question-editor header {
   position: relative;
   display: flex;
   gap: 16px;
   align-items: center;
   justify-content: space-between;
-  padding: 20px 24px 12px;
+  padding: 18px 0 14px;
+  margin-inline: 24px;
+  border-bottom: 1px solid var(--editor-frame);
 }
-.question-editor header::before {
-  content: "";
-  position: absolute;
-  top: 5px;
-  left: 16px;
-  width: 52px;
-  border-top: 1px solid var(--editor-gold);
-  opacity: .8;
+.question-editor h2 {
+  margin: 0;
+  padding: 3px 14px 5px;
+  background: var(--editor-label);
+  color: var(--editor-primary-ink);
+  clip-path: var(--editor-cut);
+  font: 700 26px/1.25 var(--editor-font-title);
 }
-.question-editor h2 { margin: 0; font: 600 26px/1.25 var(--editor-font-title); }
 .question-editor-body {
   overflow: auto;
-  padding: 0 24px 24px;
+  padding: 16px 24px 24px;
   overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-color: var(--editor-edge) transparent;
@@ -123,13 +133,14 @@ canvas {
 }
 .question-editor textarea { width: 100%; resize: vertical; }
 .question-editor button, .question-editor summary { cursor: pointer; }
-.question-editor button { font-weight: 600; }
+.question-editor button { clip-path: var(--editor-cut); border-radius: 0; font-weight: 600; }
 .question-editor button:not(:disabled):hover { background: var(--editor-raised); border-color: var(--editor-gold); }
 .question-editor button:disabled { opacity: .65; cursor: wait; }
 .question-editor :is(textarea, select, input, button, summary):focus-visible {
   outline: 2px solid var(--editor-gold);
   outline-offset: 2px;
 }
+.question-editor button:focus-visible { outline-offset: -4px; }
 .question-editor .question-editor-close { min-width: 36px; padding: 0; font-size: 20px; font-weight: 400; }
 .question-editor-actions {
   display: flex;
@@ -142,7 +153,10 @@ canvas {
 .question-editor .question-editor-save {
   margin-inline-start: auto;
   background: var(--editor-primary);
+  color: var(--editor-primary-ink);
   border-color: var(--editor-gold);
+  border-bottom: 3px solid var(--editor-backing);
+  font-family: var(--editor-font-title);
 }
 .question-editor .question-editor-save:not(:disabled):hover { background: var(--editor-primary-hover); }
 .question-editor .question-editor-disable { color: var(--editor-red); }
@@ -167,7 +181,7 @@ canvas {
 
 @media (max-width: 480px) {
   .question-editor { width: calc(100vw - 1rem); max-height: calc(100dvh - 1rem); }
-  .question-editor header { padding-inline: 16px; }
+  .question-editor header { margin-inline: 16px; }
   .question-editor-body { padding-inline: 16px; }
   .question-editor-options { grid-template-columns: minmax(0, 1fr); }
 }

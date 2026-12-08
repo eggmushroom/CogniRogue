@@ -231,17 +231,13 @@ export interface StageDef {
   hue: number;
 }
 
-/** 敌人的版画造型。旧怪可共用一套造型；各造型的动作在表现层定义。 */
+/** 敌人的专属剪纸造型，和怪物 key 对应。 */
 export type ArtKey =
-  | 'shard' | 'examiner' | 'oblivion'   // 初代三件套
-  | 'moth' | 'grub' | 'inquisitor' | 'tide' | 'lethe'
-  | 'indexkite' | 'puncher' | 'bellwarden'
-  | 'shelfspider' | 'moldcap' | 'shelfmantis'
-  | 'inkroller' | 'typeblock' | 'typeswarm' | 'rotary'
-  | 'waxcrab' | 'gluepot' | 'needlejack' | 'seamcutter'
-  | 'lockbox' | 'redactor' | 'sandkeeper'
-  // 幕 Boss 的专属立绘
-  | 'cataloguer' | 'devourer' | 'imprinter' | 'bound';
+  | 'shard' | 'examiner' | 'grub' | 'drift' | 'indexkite' | 'puncher' | 'inquisitor' | 'rereader' | 'bellwarden' | 'cataloguer'
+  | 'bookmoth' | 'damp' | 'grubqueen' | 'stitchworm' | 'shelfspider' | 'moldcap' | 'wormking' | 'copyist' | 'shelfmantis' | 'devourer'
+  | 'ghostprint' | 'typeblock' | 'compositor' | 'carbon' | 'inkroller' | 'typeswarm' | 'duplex' | 'stereotype' | 'rotary' | 'imprinter'
+  | 'gluebeast' | 'stitchdoll' | 'leathercover' | 'gluepot' | 'waxcrab' | 'needlejack' | 'binder' | 'press' | 'seamcutter' | 'bound'
+  | 'whisperer' | 'blankleaf' | 'ashencopy' | 'fgotten' | 'lockbox' | 'redactor' | 'silencer' | 'lethe' | 'sandkeeper' | 'oblivion';
 
 export interface FoeTpl {
   key: string;
@@ -416,10 +412,9 @@ export interface ReportData {
 export type CardPickFrom = { k: 'rest' } | { k: 'event'; ev: EventDef };
 export type CardPickMode = 'up' | 'rm' | 'copy';
 
-/** 一个可编辑的单行字段：值和光标位置。表现层（`scenes/textfield.ts`）照这个形状画。 */
+/** 单行输入的草稿值。 */
 export interface EditField {
   value: string;
-  caret: number;
 }
 
 /**
@@ -432,8 +427,6 @@ export interface ModelForm {
   base: EditField;
   model: EditField;
   key: EditField;
-  /** 焦点字段：0 接口地址 / 1 模型 / 2 密钥。 */
-  field: number;
   /** 密钥是否明文。 */
   reveal: boolean;
   connection: boolean;

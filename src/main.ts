@@ -3,32 +3,32 @@ import { SHIPPED_PACK } from './core/builtin';
 import { EFFS } from './core/model';
 import { beginFrame, g, initCanvas, toLogic, VH, VW } from './gfx/canvas';
 import { loadArt } from './gfx/assets';
-import { battleBackdrop } from './gfx/stage-backdrop';
+import { battleBackdrop, titleBackdrop } from './gfx/stage-backdrop';
 import * as FX from './gfx/fx';
 import { bindBattleAudio, playBattleSound, playCardSound, playGuardGlow } from './gfx/battle-audio';
-import { beginTransition, drawTransition, reduceMotion } from './gfx/motion';
-import { bindInput, beginInput, clearWheel, consumeDragY, endInput, inputScope, keyHandler, setInputLock, setWheelShield } from './input';
+import { beginTransition, drawRunWipe, drawTransition, reduceMotion, runWipeClosing } from './gfx/motion';
+import { bindInput, beginInput, clearWheel, consumeDragY, endInput, inputScope, setInputLock, setWheelShield } from './input';
 import { C } from './gfx/theme';
 import { G, onFx } from './core/infra';
 import type { Foe, Panel } from './core/model';
 import { after } from './core/infra/schedule';
 import { finishAnswerUpload, initBank, initStudyMemory, refreshDocuments, refreshRemoteBanks, sendAnswers, serviceOnline, setServiceBase, takeAnswerUpload } from './core/library';
-import { answer, endTurn, setSettleHandler } from './core/combat';
-import { ackCardGet, ackPower, settlePending, syncStudyQuestions } from './core/journey';
+import { setSettleHandler } from './core/combat';
+import { settlePending, syncStudyQuestions } from './core/journey';
 import { prefetchStudyTopics } from './core/journey/prefetch';
 import {
-  DISCARD_TO, ENEMY, enemyHand, enemyTarget, heroHand, heroTarget,
-  animateQuestion, commitSelectedCards, drawBattleForeground, drawBattleTooltip, drawBattleTopbar,
-  markCardHandChange, questionCard, resetBattleView, syncBattle,
+  DISCARD_TO, ENEMY, enemyAttackStyle, enemyHand, enemyTarget, heroHand, heroHitTarget, heroTarget, heroWardTarget,
+  animateQuestion, drawBattleForeground, drawBattleTooltip,
+  markCardHandChange, resetBattleView, syncBattle,
 } from './scenes/battle';
 import { drawOverlay } from './scenes/overlay';
 import { drawSceneBackdrop, drawSceneScrim, drawSceneWorld, worldLayer } from './scenes/layers';
-import { settingsKey } from './scenes/settings';
-import { planKey } from './scenes/plangen';
-import { leavePanel } from './scenes/navigation';
-import { closeTaskbar, drawTaskbar, taskbarExit, taskbarOpen } from './scenes/taskbar';
+import { resetMapScroll, updateMapBackdrop } from './scenes/map';
+import { drawRunHud, RUN_HUD } from './scenes/run-hud';
+import { beginTextFields, endTextFields } from './scenes/textfield';
+import { closeTaskbar, drawTaskbar, taskbarOpen } from './scenes/taskbar';
 import { queueBankRefresh, registerJobs, tickJobs } from './scenes/jobstate';
-import { answerbarExit, answerbarOpen, answerbarReviewOpen, closeAnswerbar, drawAnswerbar } from './scenes/answerbar';
+import { answerbarOpen, answerbarReviewOpen, closeAnswerbar, drawAnswerbar } from './scenes/answerbar';
 
 const canvas = document.querySelector<HTMLCanvasElement>('#game');
 if (!canvas) throw new Error('#game 不存在');
@@ -112,7 +112,7 @@ onFx((e) => {
       const target = enemyTarget(e.absorbed > 0 && e.n === 0);
       FX.attack({
         from: heroHand(),
-        // 轨迹跟着刀锋离手，蓄力时不会留在旧位置。
+        // 光弧从挥击中的前臂发出。
         follow: heroHand,
         to: {
           x: target.x + (Math.random() - 0.5) * 40,
@@ -135,12 +135,15 @@ onFx((e) => {
       FX.damageText(at.x, at.y - 30, e.n, C.red);
       break;
     case 'enemyHit': {
-      // 一段一事件：扣血与光刃在 core 的同一个调度点发生，这里只负责画这一段。
+      // 每段扣血对应一次出手，连击节拍仍由 core 调度。
       const dur = FX.enemyStrike({
-        n: e.n, absorbed: e.absorbed, seq: e.seq,
+        n: e.n, absorbed: e.absorbed, seq: e.seq, times: e.times,
+        style: enemyAttackStyle(),
+        breaksWard: e.absorbed > 0 && G.block === 0,
         from: enemyTarget(),
-        to: heroTarget(),
+        hitTo: heroHitTarget,
         follow: enemyHand,
+        guardedTo: heroWardTarget,
       });
       enemyHold = Math.max(enemyHold, dur);
       break;
@@ -156,8 +159,7 @@ onFx((e) => {
       break;
     }
     case 'blk': {
-      const at = heroTarget();
-      FX.heroBlock({ x: at.x + 90, y: at.y - 30 }, e.n, !modalOpen());
+      FX.heroBlock(heroWardTarget(1), e.n, !modalOpen());
       if (G.screen === 'battle' && e.n > 0) playGuardGlow(e.card);
       break;
     }
@@ -190,35 +192,15 @@ const homeToolsVisible = () => G.screen === 'title' && !modalOpen();
 const taskbarVisible = () => libraryToolsAvailable() && G.screen === 'title' && (!modalOpen() || G.panel.k === 'plan');
 const sidePanelOpen = () => (taskbarVisible() && taskbarOpen()) || (homeToolsVisible() && answerbarOpen());
 let navigationReady = true;
+let mapPreview = false;
+const closeMapPreview = () => { mapPreview = false; };
 
-keyHandler((k) => {
-  if (replaying()) return;
-  if (k !== 'escape' && (!navigationReady || (G.panel !== lastPanel && questionCard()))) return;
-  if (sidePanelOpen()) {
-    if (k === 'escape') (answerbarExit() ?? taskbarExit())?.run();
-    return;
-  }
-  const p = G.panel;
-  if (enemyHold > 0 || victoryLocked()) return;
-  if (k === 'escape') { leavePanel(); return; }
-  if (k === 'confirm') {
-    // 掉落面板只有一个出口，回车就是"知道了"
-    if (p.k === 'powerdrop') ackPower();
-    else if (p.k === 'cardget') ackCardGet();
-    // 没有面板时，空格/回车结束回合：键盘能做的事不该只有鼠标能做。
-    else if (p.k === 'none' && G.screen === 'battle') {
-      if (G.selected.length) commitSelectedCards();
-      else endTurn();
-    }
-    return;
-  }
-  if (p.k === 'question') {
-    const i = Number(k) - 1;
-    const card = G.hand[p.idx];
-    if (card) answer(i);
-  }
-  // 输入框拿着焦点时，按键先交给当前面板。
-}, (key) => navigationReady && (settingsKey(key) || planKey(key)), sidePanelOpen);
+function showMap() {
+  if (G.screen === 'battle') {
+    mapPreview = !mapPreview;
+    if (mapPreview) resetMapScroll();
+  } else resetMapScroll();
+}
 
 let t = 0;
 let last = performance.now();
@@ -292,56 +274,69 @@ function frame(now: number) {
   setInputLock(combatHold || exitLocked || !navigationReady);
   setWheelShield(sidePanelOpen() || exitLocked || !navigationReady);
   if (exitLocked || !navigationReady) { clearWheel(); consumeDragY(); }
-  const battle = G.screen === 'battle';
-  beginFrame(battle ? battleBackdrop(G.stage) : undefined);
+  if (G.screen !== 'battle') closeMapPreview();
+  const screen = mapPreview ? 'map' : G.screen;
+  const battle = screen === 'battle';
+  const map = screen === 'map';
+  const closing = runWipeClosing();
+  const backdrop = closing ? undefined : battle ? battleBackdrop(G.stage)
+    : screen === 'title' ? titleBackdrop()
+      : map ? updateMapBackdrop(dt, mapPreview) : undefined;
+  beginFrame(backdrop);
+  beginTextFields(navigationReady && !sidePanelOpen());
 
   const sh = FX.shakeOffset();
-  const layer = reviewingAnswers ? 'backdrop' : worldLayer(G.panel.k);
+  const mapOverReward = mapPreview && panel.k === 'reward';
+  const layer = mapOverReward ? 'full' : reviewingAnswers ? 'backdrop' : worldLayer(panel.k);
   // 背景固定在画幅内；答题保留战场，其余浮层只留背景，不靠重遮罩挡字。
-  if (battle) {
-    // 底部扇形牌组可以探出场景，不应画进等比留黑的区域。
-    g.save();
-    g.beginPath();
-    g.rect(0, 0, VW, VH);
-    g.clip();
-  }
-  drawSceneBackdrop(G.screen, t);
-  g.save();
-  g.translate(sh.x, sh.y);
-  if (layer === 'full') {
-    if (G.screen !== 'atlas' && G.screen !== 'title' && G.screen !== 'map') syncBattle();
-    inputScope(0, 0, navigationReady && !exitLocked,
-      () => drawSceneWorld(G.screen, t, dt, SCENE_HOOKS, showLibraryTools, victoryProgress() ?? 0));
-    // 特效和战场在同一层，场景震动时光刃跟着走。
-    FX.draw();
-  }
-  g.restore();
-
-  if (battle && layer === 'full') {
-    inputScope(0, 0, navigationReady && !exitLocked, () => drawBattleForeground(dt));
-  }
-  FX.drawFlash();
-  if (layer === 'backdrop') drawSceneScrim();
-  drawTransition(() => inputScope(0, 0, navigationReady, () => {
-    // 浮层不跟屏幕震动；只跟随导航位移，同时移动对应热区。
-    drawOverlay(t, quizEntry, age, showLibraryTools);
-    if (taskbarVisible() && (showHomeTools || taskbarOpen())) {
-      drawTaskbar(dt, t, () => closeAnswerbar(true), showHomeTools && !reviewingAnswers);
+  // 旧画面由过幕快照呈现，等幕布盖住后才准备新场景。
+  if (!closing) {
+    if (battle) {
+      // 底部扇形牌组可以探出场景，不应画进等比留黑的区域。
+      g.save();
+      g.beginPath();
+      g.rect(0, 0, VW, VH);
+      g.clip();
     }
-    if (showHomeTools) drawAnswerbar(dt, () => closeTaskbar(true));
-  }));
-  if (battle) {
+    drawSceneBackdrop(screen, t);
+    g.save();
+    if (!mapPreview) g.translate(sh.x, sh.y);
     if (layer === 'full') {
-      drawBattleTopbar(navigationReady && !exitLocked && !combatHold);
-      drawBattleTooltip();
+      if (battle) syncBattle();
+      inputScope(0, 0, navigationReady && !exitLocked,
+        () => drawSceneWorld(screen, t, dt, SCENE_HOOKS, showLibraryTools, victoryProgress() ?? 0,
+          mapPreview ? closeMapPreview : undefined));
+      // 特效和战场在同一层，场景震动时光刃跟着走。
+      if (!mapPreview) FX.draw();
     }
     g.restore();
+
+    if (battle && layer === 'full') {
+      inputScope(0, 0, navigationReady && !exitLocked, () => drawBattleForeground(dt));
+    }
+    if (!mapPreview) FX.drawFlash();
+    if (layer === 'backdrop') drawSceneScrim();
+    drawTransition(() => inputScope(0, 0, navigationReady, () => {
+      // 浮层不跟屏幕震动；只跟随导航位移，同时移动对应热区。
+      if (!mapOverReward) drawOverlay(t, quizEntry, age, showLibraryTools);
+      if (taskbarVisible() && (showHomeTools || taskbarOpen())) {
+        drawTaskbar(dt, t, () => closeAnswerbar(true), showHomeTools && !reviewingAnswers);
+      }
+      if (showHomeTools) drawAnswerbar(dt, () => closeTaskbar(true));
+    }));
+    if (battle) {
+      if (layer === 'full') drawBattleTooltip();
+      g.restore();
+    }
   }
+  drawRunWipe(RUN_HUD.h);
+  if (battle || map) drawRunHud(navigationReady && !exitLocked && !combatHold, map, showMap);
   // 只留背景时不画残留特效，但按 4 倍速散掉：关掉面板时画面已经是干净的。
   FX.update(dt * (layer === 'backdrop' ? 4 : 1));
 
 
   endInput();
+  endTextFields();
   requestAnimationFrame(frame);
 }
 

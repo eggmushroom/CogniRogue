@@ -1,12 +1,13 @@
 import { g, roundRect, wrapText, VH, VW } from '../gfx/canvas';
-import { C, font, FONT_NUM, FONT_TITLE, withAlpha } from '../gfx/theme';
-import { action, button, panel, text } from '../gfx/ui';
+import { C, font, FONT_NUM, FONT_TITLE } from '../gfx/theme';
+import { iconAction, action, panel, text } from '../gfx/ui';
 import { hover, onBlock, onClick, onDismiss, consumeModalWheel } from '../input';
 import { jobTraceUrl, retryGeneration, type JobActivity, type JobState } from '../core/library';
 import { generationLabel, generationStep, jobFailureReason, jobsSnapshot, registerJobs } from './jobstate';
 import { DrawerMotion, reduceMotion } from '../gfx/motion';
 import { drawScribe, drawScribeAtWork, type ScribeAction, type SpiritKind } from '../gfx/art/scribe';
-import { drawExitControl, type ExitAction } from './exit-control';
+import type { ExitAction } from './exit-control';
+import { menuFace, menuFrame } from './overlay/common';
 import { openCandidateReview } from './questioneditor';
 
 const PANEL = { x: VW - 426, y: 78, w: 402, h: 754 };
@@ -61,7 +62,7 @@ export function closeTaskbar(immediate = false) {
   if (immediate) motion.reset();
 }
 
-export function taskbarExit(): ExitAction | null {
+function taskbarExit(): ExitAction | null {
   if (!opened) return null;
   return selected ? { kind: 'back', run: () => { selected = ''; } } : { kind: 'close', run: closeTaskbar };
 }
@@ -81,19 +82,12 @@ function stateColor(state: JobState['state']): string {
 }
 
 function drawHandle(running: number, onOpen: () => void) {
-  const x = VW - 164;
+  const x = VW - 160;
   const y = 22;
-  button(x, y, 140, 42, '任务', 'ghost', { size: 14, mark: 'tasks' });
-  if (running) {
-    roundRect(x + 99, y + 9, 28, 24, 8);
-    g.fillStyle = withAlpha(C.blue, 0.18);
-    g.fill();
-    text(String(running), x + 113, y + 21, { size: 12, family: FONT_NUM, align: 'center', color: C.blue });
-  }
-  onClick(x, y, 140, 42, () => {
+  iconAction(x, y, 76, 44, 'tasks', '后台任务', () => {
     if (opened) taskbarExit()?.run();
     else { onOpen(); openTaskbar(); }
-  }, '后台任务');
+  }, { count: running || undefined });
 }
 
 function currentWork(job: JobState): { action: ScribeAction; label: string; active: boolean } {
@@ -162,8 +156,7 @@ function drawTaskRow(job: JobState, y: number, t: number, listY: number, listBot
   const active = agent && job.state === 'running';
   const spirit = agent ? spiritOf(job) : null;
   const lit = hover(x, top, w, bottom - top);
-  panel(x, y, w, ROW_H, { radius: 8, fill: lit ? C.panelHi : withAlpha(active ? C.gold : C.ink, active ? 0.06 : 0.025),
-    stroke: active ? C.goldDim : C.line });
+  menuFace(x, y, w, ROW_H, lit, active);
   const tx = x + (agent ? 72 : 16);
   const work = agent ? currentWork(job) : null;
   if (spirit && work) {
@@ -226,7 +219,7 @@ function drawDetail(job: JobState, y: number, t: number) {
   if (job.taskType !== 'plan') {
     const spirit = spiritOf(job);
     const work = currentWork(job);
-    panel(x, y, w, 164, { radius: 8, fill: withAlpha(C.ink, 0.035), stroke: C.line });
+    menuFace(x, y, w, 164);
     g.save();
     g.translate(x + w / 2, y + 56);
     g.scale(1.28, 1.28);
@@ -279,21 +272,13 @@ function drawDrawer(t: number) {
   const jobs = [...rows.filter((job) => job.state === 'running'), ...rows.filter((job) => job.state === 'queued'),
     ...rows.filter((job) => job.state === 'done' || job.state === 'fail')];
   if (selected && !jobs.some((job) => job.id === selected)) selected = '';
-  panel(x + 5, y + 8, w, h, { fill: withAlpha(C.void, 0.72), stroke: 'none' });
-  panel(x, y, w, h, { stroke: C.lineHi, accent: C.gold });
   // 空白处仍属于抽屉；后注册的按钮热区会覆盖这层拦截。
   onBlock(x, y, w, h, '任务抽屉面板');
 
-  const exit = taskbarExit();
-  const titleX = x + (exit?.kind === 'back' ? 108 : 24);
-  text('后台任务', titleX, y + 32, { size: 21, weight: 700, family: FONT_TITLE, color: C.ink });
   const running = jobs.filter((job) => job.state === 'running').length;
   const queued = jobs.filter((job) => job.state === 'queued').length;
   const summary = [running ? `${running} 项运行中` : '', queued ? `${queued} 项排队中` : ''].filter(Boolean).join(' · ');
-  if (summary) text(summary, titleX, y + 59, { size: 12, color: C.dim });
-  drawExitControl(x, y, w, exit);
-  g.fillStyle = C.line;
-  g.fillRect(x + 18, y + 78, w - 36, 1);
+  menuFrame(x, y, w, h, '后台任务', { sub: summary, exit: taskbarExit(), pad: 24, compact: true });
 
   const selectedJob = jobs.find((job) => job.id === selected);
   if (selectedJob) {

@@ -6,6 +6,10 @@ import { inputScope } from '../input';
 const preference = window.matchMedia('(prefers-reduced-motion: reduce)');
 export const reduceMotion = () => preference.matches;
 const SCENE_MS = 220;
+const WIPE_DOWN_MS = 320;
+const WIPE_HOLD_MS = 380;
+const WIPE_UP_MS = 340;
+const ARRIVAL_MS = 510;
 const SHEET_OUT_MS = 55;
 const SHEET_IN_MS = 135;
 const RETURN_MS = 140;
@@ -25,8 +29,9 @@ export function questionEntry(age: number): QuestionMotion {
 }
 
 type Route = { screen: string; sheet: string };
-type TransitionKind = 'scene' | 'sheet' | 'return';
+type TransitionKind = 'scene' | 'sheet' | 'return' | 'run-wipe';
 let previous: Route | undefined;
+let previousScreen: string | undefined;
 let transition: { kind: TransitionKind; started: number } | undefined;
 let elapsed = 0;
 let snapshot: CanvasRenderingContext2D | null = null;
@@ -41,7 +46,28 @@ function layerBuffer() {
 
 /** 必须在清屏前调用；快速切换时直接从当前可见画面续接。 */
 export function beginTransition(screen: string, sheet: string, now: number, enabled: boolean): boolean {
-  if (!enabled || reduceMotion()) {
+  const from = previousScreen;
+  previousScreen = screen;
+  if (reduceMotion()) {
+    previous = transition = undefined;
+    return true;
+  }
+  if ((from === 'map' && screen === 'battle') || (from === 'battle' && screen === 'map')) {
+    snapshot ??= layerBuffer();
+    if (snapshot) {
+      captureFrame(snapshot);
+      transition = { kind: 'run-wipe', started: now };
+    }
+  }
+  if (transition?.kind === 'run-wipe' && (screen === 'map' || screen === 'battle')) {
+    elapsed = now - transition.started;
+    previous = { screen, sheet };
+    const duration = WIPE_DOWN_MS + WIPE_HOLD_MS + (screen === 'battle' ? ARRIVAL_MS : WIPE_UP_MS);
+    if (elapsed < duration) return false;
+    transition = undefined;
+    return true;
+  }
+  if (!enabled || transition?.kind === 'run-wipe') {
     previous = transition = undefined;
     return true;
   }
@@ -60,6 +86,38 @@ export function beginTransition(screen: string, sheet: string, now: number, enab
   if (elapsed >= duration) transition = undefined;
   // 新页面占主导后才交还输入，不等尾部缓动结束。
   return elapsed >= (kind === 'scene' ? 140 : kind === 'sheet' ? 95 : 65);
+}
+
+const runWipeActive = () => transition?.kind === 'run-wipe';
+export const runWipeClosing = () => runWipeActive() && elapsed < WIPE_DOWN_MS;
+
+export function battleArrival() {
+  if (!runWipeActive()) return 1;
+  return easeOut(clamp01((elapsed - WIPE_DOWN_MS - WIPE_HOLD_MS) / ARRIVAL_MS));
+}
+
+/** 下扫遮住上一帧，停在全黑，再向上收起。HUD 由调用方在幕布之上绘制。 */
+export function drawRunWipe(top: number) {
+  if (!runWipeActive()) return;
+  const closing = runWipeClosing();
+  const p = closing ? elapsed / WIPE_DOWN_MS
+    : 1 - clamp01((elapsed - WIPE_DOWN_MS - WIPE_HOLD_MS) / WIPE_UP_MS);
+  if (!closing && p <= 0) return;
+  g.save();
+  g.beginPath();
+  g.rect(0, top, VW, VH - top);
+  g.clip();
+  if (closing) drawSnapshot(1);
+  const feather = 72;
+  const edge = top + (VH - top + feather) * p;
+  g.fillStyle = '#080706';
+  g.fillRect(0, top, VW, Math.max(0, edge - feather - top));
+  const fade = g.createLinearGradient(0, edge - feather, 0, edge);
+  fade.addColorStop(0, '#080706');
+  fade.addColorStop(1, 'rgba(8,7,6,0)');
+  g.fillStyle = fade;
+  g.fillRect(0, edge - feather, VW, feather);
+  g.restore();
 }
 
 function drawSnapshot(alpha: number) {

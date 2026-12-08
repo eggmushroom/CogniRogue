@@ -141,14 +141,14 @@ async function boot(url = URL_, retryCold = true) {
  * 移动和按下之间要留一帧：手牌悬停会整张抬起来，矩形跟着变。真实玩家移动和点击之间
  * 至少隔一次刷新，所以这里也让它先落定 —— 否则按下时取到的是抬起后的旧矩形。
  */
-async function clickPoint(p) {
+async function clickPoint(p, settle = 140) {
   const base = { x: p.x, y: p.y, button: 'left', clickCount: 1 };
   await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: p.x, y: p.y });
   await sleep(40);
   await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...base });
   await sleep(70); // 真人不会在 0ms 内松手，帧一定会在这中间重画
   await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...base });
-  await sleep(140); // 等下一帧把状态画出来
+  if (settle) await sleep(settle);
 }
 
 /** 用逻辑画布坐标点一次，用于验证抽屉覆盖区。 */
@@ -170,7 +170,7 @@ async function waitClick(before, ms = 1200) {
   return null;
 }
 
-async function clickLabel(label, nth = 0) {
+async function labelPoint(label, nth = 0) {
   if (!await waitUnlocked()) throw new Error(`点「${label}」之前输入一直被锁着`);
   const hit = await evalJs(`(() => {
     const list = window.cog.hots().filter((h) => h.label === ${JSON.stringify(label)});
@@ -180,6 +180,11 @@ async function clickLabel(label, nth = 0) {
     return { x: p.x, y: p.y };
   })()`);
   if (!hit) throw new Error(`画面上找不到「${label}」`);
+  return hit;
+}
+
+async function clickLabel(label, nth = 0) {
+  const hit = await labelPoint(label, nth);
   const before = await evalJs('(cog.lastClick() || { n: 0 }).n');
   await clickPoint(hit);
   const got = await waitClick(before);
@@ -187,7 +192,7 @@ async function clickLabel(label, nth = 0) {
   if (got.label !== label) throw new Error(`「${label}」点歪了，落到「${got.label}」`);
 }
 
-/** 发一次真实的按键：Escape 关面板、空格结束回合，键盘能做的事不该只有鼠标能测。 */
+/** 用真实按键验证游戏操作不会被触发。 */
 async function pressKey(key, code, vk) {
   const base = { key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk };
   await send('Input.dispatchKeyEvent', { type: 'keyDown', ...base });
@@ -195,13 +200,39 @@ async function pressKey(key, code, vk) {
   await sleep(120);
 }
 
-/** 往当前焦点里敲字。单字符要带 `text`，浏览器才把它当字符而不是快捷键。 */
-async function typeText(s) {
-  for (const ch of s) {
-    await send('Input.dispatchKeyEvent', { type: 'keyDown', key: ch, text: ch, unmodifiedText: ch });
-    await send('Input.dispatchKeyEvent', { type: 'keyUp', key: ch });
+async function clickNextFrame(label, expression) {
+  const point = await labelPoint(label);
+  await evalJs(`window.__clickFrame = new Promise((resolve) => {
+    const signal = AbortSignal.timeout(3000);
+    signal.addEventListener('abort', () => resolve(null), { once: true });
+    document.querySelector('#game').addEventListener('pointerup', () => {
+      requestAnimationFrame(() => resolve(${expression}));
+    }, { once: true, signal });
+  }); true`);
+  await clickPoint(point, 0);
+  return evalJs('window.__clickFrame');
+}
+
+async function clickField(label) {
+  const selector = JSON.stringify(`.game-text-field[aria-label="${label}"]`);
+  const deadline = Date.now() + 4000;
+  while (Date.now() < deadline) {
+    const point = await evalJs(`(() => {
+      const field = document.querySelector(${selector});
+      const r = field?.getBoundingClientRect();
+      return r ? { x: r.left + r.width - 8, y: r.top + r.height / 2 } : null;
+    })()`);
+    if (point) {
+      await clickPoint(point);
+      if (await evalJs(`document.activeElement === document.querySelector(${selector})`)) return;
+    }
+    await nextFrames();
   }
-  await sleep(120);
+  throw new Error(`未能用鼠标聚焦「${label}」`);
+}
+
+async function typeText(text) {
+  await send('Input.insertText', { text });
 }
 
 /** 等手牌全部飞完并停稳。抽牌是按 dt 推的，慢机器上固定 sleep 一定不够。 */
@@ -650,6 +681,7 @@ await step('任务抽屉可交互，栏外点击关闭', async () => {
 }, async () => !!(await waitFor('后台任务')) && !(await waitFor('×', 500)));
 
 await step('抽屉过渡：热区随动、退出停止响应、快速反向与减少动态效果', async () => {
+  const closeX = 364;
   await evalJs(`(() => {
     window.__drawerXs = [];
     let frames = 0;
@@ -664,7 +696,7 @@ await step('抽屉过渡：热区随动、退出停止响应、快速反向与�
     let frames = 0;
     const tick = () => {
       const x = cog.hots().find((h) => h.label === '×')?.x;
-      if (x === 376 || ++frames >= 60) resolve(x === 376);
+      if (x === ${closeX} || ++frames >= 60) resolve(x === ${closeX});
       else requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
@@ -672,31 +704,25 @@ await step('抽屉过渡：热区随动、退出停止响应、快速反向与�
   await clickLabel('答题记录');
   if (!await settle()) throw new Error('抽屉未落位');
   const xs = await evalJs('__drawerXs');
-  if (!xs.some((x) => x < 376) || xs.some((x, i) => i > 0 && x < xs[i - 1])) {
+  if (!xs.some((x) => x < closeX) || xs.some((x, i) => i > 0 && x < xs[i - 1])) {
     throw new Error('抽屉热区没有沿入场方向平滑落位：' + JSON.stringify(xs));
   }
-  await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-  await nextFrames(2);
-  const exiting = await evalJs(`({
+  const exiting = await clickNextFrame('×', `({
     button: cog.hots().some((h) => h.label === '×'),
     mask: cog.hots().some((h) => h.label === '答题记录遮罩'),
   })`);
-  if (exiting.button || !exiting.mask) throw new Error('退场没有隔离点击：' + JSON.stringify(exiting));
+  if (!exiting || exiting.button || !exiting.mask) throw new Error('退场没有隔离点击：' + JSON.stringify(exiting));
   await clickLabel('答题记录');
   if (!await settle()) throw new Error('退出过程中反向打开未落位');
-  await pressKey('Escape', 'Escape', 27);
+  await clickLabel('×');
   for (let n = 0; n < 20 && await evalJs('cog.hots().some((h) => h.label === "答题记录遮罩")'); n++) await nextFrames(2);
   if (await evalJs('cog.hots().some((h) => h.label === "答题记录遮罩")')) throw new Error('关闭后残留遮罩');
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
   try {
     await clickLabel('答题记录');
-    if (await evalJs('cog.hots().find((h) => h.label === "×")?.x') !== 376) throw new Error('减少动态效果未立即打开抽屉');
-    const hasShield = await evalJs(`new Promise((resolve) => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
-      requestAnimationFrame(() => resolve(cog.hots().some((h) => h.label === '答题记录遮罩')));
-    })`);
-    if (hasShield) throw new Error('减少动态效果未立即关闭抽屉');
+    if (await evalJs('cog.hots().find((h) => h.label === "×")?.x') !== closeX) throw new Error('减少动态效果未立即打开抽屉');
+    const hasShield = await clickNextFrame('×', "cog.hots().some((h) => h.label === '答题记录遮罩')");
+    if (hasShield !== false) throw new Error('减少动态效果未立即关闭抽屉');
   } finally {
     await send('Emulation.setEmulatedMedia', { features: [] });
   }
@@ -724,7 +750,9 @@ await step('首页三个入口，设置能开能关', async () => {
   await clickLabel('设置');
   if (!await waitFor('玩法说明')) throw new Error('设置面板没打开');
   await pressKey('Escape', 'Escape', 27);
-  if (await waitFor('玩法说明', 800)) throw new Error('Esc 关不掉设置面板');
+  if (await S('cog.state.panel.k') !== 'settings') throw new Error('Esc 关闭了设置');
+  await clickLabel('×');
+  if (await waitFor('玩法说明', 800)) throw new Error('关闭按钮未退出设置');
 }, async () => (await waitFor('开始游戏')) || (await waitFor('继续这一局')));
 
 await step('菜单过渡：旧热区退场、落位后可操作，减少动态效果立即切换', async () => {
@@ -744,19 +772,12 @@ await step('菜单过渡：旧热区退场、落位后可操作，减少动态�
   const entry = await early;
   if (!entry?.locked || entry.labels.length) throw new Error('旧画面尚在时仍有可点击热区');
   if (!await waitFor('出题模型')) throw new Error('设置面板未交还输入');
-  // 热区在转场结束前就会交还输入；比较静止坐标，不能把入场偏移当作尺寸差异。
-  await sleep(200);
-  await nextFrames();
   const settingsClose = await S('cog.hots().find((h) => h.label === "×")');
 
-  // 关页和采样放在同一个浏览器任务里，节流时 CDP 往返可能错过短暂的退场帧。
-  const exit = await evalJs(`new Promise((resolve) => {
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
-    requestAnimationFrame(() => resolve({
-      kind: cog.state.panel.k, locked: cog.locked(), labels: cog.hots().map((h) => h.label),
-    }));
+  const exit = await clickNextFrame('×', `({
+    kind: cog.state.panel.k, locked: cog.locked(), labels: cog.hots().map((h) => h.label),
   })`);
-  if (exit.kind !== 'none' || !exit.locked || exit.labels.length) throw new Error('关闭设置后的首帧不该注册首页热区');
+  if (exit?.kind !== 'none' || !exit.locked || exit.labels.length) throw new Error('关闭设置后的首帧不该注册首页热区');
   if (!await waitFor('设置')) throw new Error('关闭后首页未交还输入');
 
   await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
@@ -768,54 +789,70 @@ await step('菜单过渡：旧热区退场、落位后可操作，减少动态�
     await nextFrames(2);
     const packClose = await S('cog.hots().find((h) => h.label === "×")');
     if (!settingsClose || !packClose
-      || settingsClose.x !== packClose.x || settingsClose.y !== packClose.y
       || settingsClose.w !== packClose.w || settingsClose.h !== packClose.h) {
-      throw new Error('题库和设置窗口尺寸不一致');
+      throw new Error('题库与设置的关闭按钮尺寸不一致');
     }
   } finally {
-    if (await S('cog.state.panel.k === "pack"')) await pressKey('Escape', 'Escape', 27);
+    if (await S('cog.state.panel.k === "pack"')) await clickLabel('×');
     await send('Emulation.setEmulatedMedia', { features: [] });
   }
   if (!await waitFor('题库')) throw new Error('关闭后未返回首页');
 }, async () => true);
 
-/**
- * 模型参数是画布里的输入框，按键必须先归它 —— 否则 Tab/空格会被当成快捷键，
- * 或者打进去的字落不到字段上。这一段用真按键驱动，断言"值确实变了"。
- */
-await step('设置 › 出题模型：能打字、Esc 退一层', async () => {
+await step('设置 › 出题模型：点击输入、保存和逐级返回', async () => {
   await clickLabel('设置');
   if (!await waitFor('玩法说明')) throw new Error('设置面板没打开');
   await clickLabel('出题模型');
   if (!await waitFor('保存')) throw new Error('模型表单没打开');
   if (await evalJs('cog.state.panel.form.connection')) throw new Error('连接设置默认没有折叠');
+  await clickField('模型名称');
   const before = await evalJs('cog.state.panel.form.model.value');
   await typeText('abc');
   const after = await evalJs('cog.state.panel.form.model.value');
   if (after !== before + 'abc') throw new Error(`输入框没收到按键：${JSON.stringify(before)} → ${JSON.stringify(after)}`);
-  await pressKey('Tab', 'Tab', 9);
-  if (await evalJs('cog.state.panel.form.field') !== 2) throw new Error('Tab 没换到密钥');
-  await pressKey('Tab', 'Tab', 9);
-  if (await evalJs('cog.state.panel.form.field') !== 1) throw new Error('Tab 没跳过隐藏的接口地址');
+  await clickField('密钥');
+  await typeText('smoke');
+  if (!await S("document.activeElement.type === 'password' && cog.state.panel.form.key.value === 'smoke'")) {
+    throw new Error('密钥未录入或未隐藏');
+  }
+  if (!await waitFor('清空密钥')) throw new Error('录入密钥后未出现清空按钮');
+  await clickLabel('清空密钥');
+  if (await S('cog.state.panel.form.key.value')) throw new Error('无法点击清空密钥');
   await clickLabel('连接设置');
-  await pressKey('Tab', 'Tab', 9);
-  await pressKey('Tab', 'Tab', 9);
-  if (await evalJs('cog.state.panel.form.field') !== 0) throw new Error('展开后无法用 Tab 到接口地址');
+  await clickField('接口地址');
   await clickLabel('连接设置');
-  if (await evalJs('cog.state.panel.form.field') !== 1) throw new Error('收起后焦点留在隐藏输入框');
-  await pressKey('Escape', 'Escape', 27);
-  if (await waitFor('保存', 800)) throw new Error('Esc 退不出模型表单');
-  if (!await waitFor('玩法说明')) throw new Error('Esc 之后没回到设置列表');
+  if (await S('!!document.querySelector(\'.game-text-field[aria-label="接口地址"]\')')) throw new Error('收起后仍显示接口地址');
+  await clickLabel('返回');
+  if (await waitFor('保存', 800)) throw new Error('返回后模型表单未关闭');
+  if (!await waitFor('玩法说明')) throw new Error('未回到设置列表');
   await clickLabel('玩法说明');
   if (!await waitFor('返回') || await waitFor('×', 150)) throw new Error('玩法说明没有唯一的返回入口');
   await clickLabel('返回');
   if (!await waitFor('出题模型')) throw new Error('从玩法说明返回后没有回到设置列表');
   await clickLabel('出题模型');
-  if (!await waitFor('返回')) throw new Error('模型表单没有返回入口');
-  await clickLabel('返回');
-  if (!await waitFor('玩法说明')) throw new Error('模型表单的返回按钮没有回到设置列表');
-  await pressKey('Escape', 'Escape', 27);
-  if (await waitFor('玩法说明', 800)) throw new Error('Esc 关不掉设置面板');
+  await clickField('模型名称');
+  await evalJs(`(() => {
+    const fetch = window.fetch;
+    window.__restoreConfigFetch = () => { window.fetch = fetch; };
+    window.__configRequests = [];
+    window.fetch = (url, init) => {
+      if (new URL(url, location.href).pathname !== '/api/config') return fetch(url, init);
+      window.__configRequests.push(JSON.parse(init.body));
+      return Promise.resolve(new Response(JSON.stringify({ ok: true })));
+    };
+  })()`);
+  try {
+    await pressKey('Enter', 'Enter', 13);
+    if (await S('window.__configRequests.length')) throw new Error('回车保存了模型表单');
+    await clickLabel('保存');
+    if (!await waitFor('玩法说明') || await S('window.__configRequests.length') !== 1) {
+      throw new Error('点击保存未提交并返回设置列表');
+    }
+  } finally {
+    await evalJs('window.__restoreConfigFetch(); delete window.__restoreConfigFetch; delete window.__configRequests; true');
+  }
+  await clickLabel('×');
+  if (await waitFor('玩法说明', 800)) throw new Error('关闭按钮未退出设置');
 }, async () => !(await evalJs('!!cog.state.panel.form')));
 
 const libraryHits = () => S('cog.hots().map((h) => h.label)');
@@ -832,7 +869,7 @@ await step('题库逐级打开：题库列表 → 主题 → 题目，逐级返�
   const hitsAtHeader = await S('cog.hots()');
   const back = hitsAtHeader.find(h => h.label === '返回');
   const firstTopic = hitsAtHeader.find(h => h.label.startsWith('topic:'));
-  if (!back || !firstTopic || back.x !== 264 || back.y + back.h >= firstTopic.y) {
+  if (!back || !firstTopic || back.x >= firstTopic.x || back.y + back.h >= firstTopic.y) {
     throw new Error('主题列表的返回按钮不在左上角');
   }
   hits = await libraryHits();
@@ -874,8 +911,8 @@ await step('题库逐级打开：题库列表 → 主题 → 题目，逐级返�
     throw new Error('题目没有平滑收起');
   }
 
-  await pressKey('Escape', 'Escape', 27);
-  if (!await waitFor(topics[0])) throw new Error('Esc 没有返回主题列表');
+  await clickLabel('返回');
+  if (!await waitFor(topics[0])) throw new Error('点击返回后没有回到主题列表');
   await clickLabel(topics[0]);
   if (!await waitFor('返回')) throw new Error('另一个主题没有返回入口');
   if ((await libraryHits()).includes(first)) throw new Error('换主题后仍显示原题目');
@@ -907,7 +944,7 @@ await step('题库逐级打开：题库列表 → 主题 → 题目，逐级返�
   if (!await waitFor(topics[0])) throw new Error('返回按钮跳过了主题列表');
   await clickLabel('返回');
   if (!await waitFor('bank:words')) throw new Error('返回按钮没有回到题库列表');
-  await pressKey('Escape', 'Escape', 27);
+  await clickLabel('×');
 }, async () => (await waitFor('开始游戏')) || (await waitFor('继续这一局')));
 
 await step('题库：超过一屏的长题目仍可展开和收起', async () => {
@@ -1122,15 +1159,15 @@ await step('出题 Agent：首次出题、混合更新、显式选用与删除',
     if (!await S(reviewShown)) throw new Error('任务详情没有更新审核进度与工作记录');
     await clickLogical(610, 130);
     if (!await waitGone('任务抽屉遮罩') || !await waitFor('审核中 · 2/3 ›')) throw new Error('关闭侧栏后未返回文档主题');
-    await pressKey('Escape', 'Escape', 27);
-    await pressKey('Escape', 'Escape', 27);
+    await clickLabel('返回');
+    await clickLabel('×');
     await clickLabel('后台任务');
     if (!await waitFor('任务:topic-job-0', 5000) || !await waitFor('任务:topic-job-2', 5000)) {
       throw new Error('后台任务缺少各主题的独立记录');
     }
     await clickLabel('任务:topic-job-0');
-    await pressKey('Escape', 'Escape', 27);
-    if (!await waitFor('任务:topic-job-0')) throw new Error('Esc 跳过了后台任务列表');
+    await clickLabel('返回');
+    if (!await waitFor('任务:topic-job-0')) throw new Error('点击返回后没有回到后台任务列表');
     await clickLabel('任务:topic-job-0');
     await evalJs('window.__finishTopicJobs(); true');
     for (let i = 0; i < 100 && !await S('window.__topicBankRead()'); i++) await sleep(60);
@@ -1181,7 +1218,7 @@ await step('出题 Agent：首次出题、混合更新、显式选用与删除',
     const select = detailHits.find(h => h.label === '选择此题库');
     const detailBack = detailHits.find(h => h.label === '返回');
     // 转场期间两个热区共用同一个纵向偏移。
-    if (!select || !detailBack || select.x + select.w !== 1312 || Math.abs(select.y - detailBack.y - 624) > 0.01) {
+    if (!select || !detailBack || select.x + select.w !== 1312 || Math.abs(select.y - detailBack.y - 616) > 0.01) {
       throw new Error('题库选择按钮不在右下角');
     }
     await clickLabel('选择此题库');
@@ -1208,7 +1245,7 @@ await step('出题 Agent：首次出题、混合更新、显式选用与删除',
     const [, update] = await S('window.__topicRequests');
     if (update?.topics.join() !== '0,1') throw new Error('混合提交未使用勾选的主题');
     await evalJs('window.__finishTopicJobs(); true');
-    await pressKey('Escape', 'Escape', 27);
+    await clickLabel('返回');
     await clickLabel('删除生成题目');
     if (!await waitFor('确认删除', 5000)) throw new Error('删除入口没有打开确认页');
     if (await S('cog.hots().some(h => h.label.startsWith("bank:") || h.label === "文档主题")')) {
@@ -1218,8 +1255,8 @@ await step('出题 Agent：首次出题、混合更新、显式选用与删除',
     await clickLabel('取消');
     if (!await waitFor('删除生成题目', 5000)) throw new Error('取消后没有回到原题库');
     await clickLabel('删除生成题目');
-    await pressKey('Escape', 'Escape', 27);
-    if (!await waitFor('删除生成题目', 5000)) throw new Error('Esc 后没有回到原题库');
+    await clickLabel('返回');
+    if (!await waitFor('删除生成题目', 5000)) throw new Error('点击返回后没有回到原题库');
     if ((await S('window.__deleteRequests')).length) throw new Error('确认前提交了删除请求');
     await clickLabel('删除生成题目');
     await clickLabel('确认删除');
@@ -1235,8 +1272,8 @@ await step('出题 Agent：首次出题、混合更新、显式选用与删除',
     if (!await waitFor('select-topic:0', 5000)) throw new Error('删除题目后无法使用文档主题');
     await clickLabel('select-topic:0');
     if (!await waitFor('生成所选主题')) throw new Error('删除题目后不能重新出题');
-    await pressKey('Escape', 'Escape', 27);
-    await pressKey('Escape', 'Escape', 27);
+    await clickLabel('返回');
+    await clickLabel('×');
   } finally {
     await evalJs('window.__restoreTopicMocks(); delete window.__restoreTopicMocks; delete window.__topicRequests; delete window.__finishTopicJobs; delete window.__setTopicReview; delete window.__setTopicDraft; delete window.__topicShown; delete window.__topicBankRead; delete window.__deleteRequests; delete window.__finishDelete; true');
   }
@@ -1337,7 +1374,7 @@ await step('题库原文：按需查询、无出处、失败重试、迟到响�
     await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: thumb.x, y: end.y, button: 'left', clickCount: 1 });
     await nextFrames(12);
     if (!await S("window.__sourceSmoke.shown.has('全文结尾正文')")) throw new Error('拖到底仍读不到原文结尾');
-    await pressKey('Escape', 'Escape', 27);
+    await clickLabel('返回');
     if (!await waitFor('阅读本节全文', 4000)) throw new Error('退出全文未回到原题的出处节选');
     await clickLabel('收起原文');
     if (!await waitFor('查看原文')) throw new Error('无法收起原文');
@@ -1442,7 +1479,7 @@ await step('上传混合 PDF：保留漏读提示，手动分章后可导入主�
     if (await waitFor('select-topic:0', 200)) throw new Error('预览期间可以选择出题主题');
     if (fallback.agenticOverlapChars !== 800) throw new Error('默认重叠量应为 800 字符');
     await clickLabel('+');
-    await clickLabel('重叠字符数');
+    await clickField('重叠字符数');
     await typeText('1375');
     await clickLabel('模型分章');
     if (!await waitFor('确认主题划分', 8000)) throw new Error('模型分章后没有恢复划分确认');
@@ -1465,9 +1502,9 @@ await step('上传混合 PDF：保留漏读提示，手动分章后可导入主�
         || await S('window.__importRequests.some((r) => r.path === "/api/generate")')) {
       throw new Error('导入没有保存主题，或意外启动了出题');
     }
-    await pressKey('Escape', 'Escape', 27);
+    await clickLabel('返回');
     if (!await waitFor('bank:new-doc-test', 5000)) throw new Error('确认主题后无法返回题库列表');
-    await pressKey('Escape', 'Escape', 27);
+    await clickLabel('×');
   } finally {
     await evalJs('window.__restoreImportMocks(); delete window.__restoreImportMocks; delete window.__importRequests; true');
   }
@@ -1494,16 +1531,16 @@ await step('划分计划：主题操作与退回', async () => {
   const back = hits.find((h) => h.label === '返回');
   if (!back || hits.some((h) => h.label === '×')) throw new Error('划分面板没有唯一的返回入口');
   // 热区跟着浮层一起位移，按返回按钮推回面板原点。
-  const listTop = back.y - 16 + 184;
+  const listTop = back.y - 24 + 184;
   const buttons = hits.filter((h) => h.label.startsWith('select-topic:'));
   if (!buttons.length || buttons.some((h) => h.y < listTop - 0.01 || h.y + h.h > listTop + 404.01)) {
     throw new Error('屏幕外主题仍注册了选择热区：' + JSON.stringify({ listTop, buttons }));
   }
-  await pressKey('Escape', 'Escape', 27);
+  await clickLabel('返回');
   let k = await evalJs('cog.state.panel.k');
   for (let i = 0; i < 40 && k !== 'pack'; i++) { await sleep(80); k = await evalJs('cog.state.panel.k'); }
-  if (k !== 'pack') throw new Error(`Esc 之后没退回题库面板：${k}`);
-  await pressKey('Escape', 'Escape', 27);
+  if (k !== 'pack') throw new Error(`点击返回后未回到题库面板：${k}`);
+  await clickLabel('×');
 }, async () => (await waitFor('开始游戏')) || (await waitFor('继续这一局')));
 
 await step('学习跳过选题进入完整塔、复习可只选一个主题', async () => {
@@ -1557,7 +1594,7 @@ await step('无尽测试：选主题、自选牌组、击杀后直接换敌、�
   await waitBoon();
   await clickLabel('mode:test');
   await openEndlessDeck();
-  await pressKey('Escape', 'Escape', 27);
+  await clickLabel('返回');
   if (!await waitFor('下一步：组牌') || !await S('cog.state.panel.picks.length === 2')) {
     throw new Error('从组牌返回丢失测试范围');
   }
@@ -1645,7 +1682,13 @@ await step('选择一张知识卡并提交 → 翻成题面，落位后可作答
     };
     requestAnimationFrame(frame);
   })`);
-  await clickCard(0);
+  await selectCard(0);
+  await pressKey('Enter', 'Enter', 13);
+  await pressKey(' ', 'Space', 32);
+  if (!await S('cog.state.selected.length === 1 && cog.state.panel.k === "none"')) {
+    throw new Error('按键提交了选中的牌');
+  }
+  await clickLabel('submit-combo');
   globalThis.__questionEntryFrames = await entryFrames;
 }, async () => {
   const p = await S('cog.state.panel');
@@ -1665,11 +1708,13 @@ await step('答题面板里没有档位按钮', async () => {
   if (n !== 0) throw new Error(`还剩 ${n} 个档位按钮`);
 }, async () => true);
 
-await step('队列锁定：Esc 不会跳过当前题', async () => {
+await step('作答只响应鼠标：Esc 和数字键不改变当前题', async () => {
   const before = await S('cog.state.panel.qid');
   await pressKey('Escape', 'Escape', 27);
+  await pressKey('1', 'Digit1', 49);
+  await pressKey('2', 'Digit2', 50);
   await nextFrames();
-  if (await S('cog.state.panel.qid') !== before) throw new Error('Esc 跳过了题目');
+  if (await S('cog.state.panel.qid') !== before) throw new Error('按键改变了当前题');
 }, async () => await S('cog.state.panel.k === "question" && !cog.hots().some(h => h.label === "×")'));
 
 // 答对才会触发打击动画，所以这里点「正确答案」而不是第一个选项
@@ -2014,10 +2059,10 @@ await step('商店：购买有金币声和入库反馈，已售商品不可重�
   await clickLogical(buy.x + buy.w / 2, buy.y + buy.h / 2);
   if (await S('cog.state.deck.length') !== before.length + 1) throw new Error('售出的牌可以重复购买');
   await expectOnlyBattleSounds(PURCHASE_MS);
-  await pressKey('Escape', 'Escape', 27);
+  await clickLabel('离开商店');
   if (!await S(`cog.state.panel.k === 'none' && cog.state.screen === 'map'
     && cog.state.pos.r === ${before.r} && cog.state.pos.i === ${before.i}`)) {
-    throw new Error('Esc 没有完成商店节点');
+    throw new Error('点击离开商店后没有完成节点');
   }
   const snap = await S(`JSON.parse(localStorage.getItem(
     Object.keys(localStorage).find(k => /^cognirogue\\.run\\.v\\d+$/.test(k))
@@ -2062,7 +2107,7 @@ await step('宝物：购买藏书票、返回原库存、离店后在宝物列�
   await clickLabel('离开商店');
   await clickLabel('查看宝物');
   if (!await S("cog.state.panel.k === 'relics' && cog.state.powers.includes('exlibris')")) throw new Error('没有打开持有宝物列表');
-  await pressKey('Escape', 'Escape', 27);
+  await clickLabel('×');
   const snap = await S(`JSON.parse(localStorage.getItem(
     Object.keys(localStorage).find(k => /^cognirogue\\.run\\.v\\d+$/.test(k))
   ))`);
@@ -2231,6 +2276,9 @@ await step('增益掉落 → 无卡牌热区、只有「知道了」、掉落即
   if (labels.includes('powerdrop')) throw new Error('掉落面板仍有可点击的能力牌');
   if (labels.some((l) => /跳过|不要/.test(l))) throw new Error('掉落面板上出现了拒绝的出口：' + labels.join(','));
   globalThis.__pwBefore = st.pw.length;
+  await pressKey('Enter', 'Enter', 13);
+  await pressKey(' ', 'Space', 32);
+  if (await S('cog.state.panel.k') !== 'powerdrop') throw new Error('按键确认了掉落');
   await clickLabel('知道了');
   await nextFrames(3);
 }, async () => {
@@ -2325,11 +2373,11 @@ await step('战斗操作区：顶栏牌组、左右牌堆和右侧回合按钮�
   if (!await waitFor('submit-combo') || !await checkControls(true)) throw new Error('选牌后提交连招热区错误');
   await clickLabel('draw-pile');
   if (!await S('cog.state.panel.k === "pile" && cog.state.panel.kind === "draw"')) throw new Error('抽牌堆按钮没有打开牌堆');
-  await pressKey('Escape', 'Escape', 27);
+  await clickLabel('×');
   if (!await waitFor('discard-pile')) throw new Error('关闭抽牌堆后未回到战斗');
   await clickLabel('discard-pile');
   if (!await S('cog.state.panel.k === "pile" && cog.state.panel.kind === "discard"')) throw new Error('右侧弃牌堆未打开');
-  await pressKey('Escape', 'Escape', 27);
+  await clickLabel('×');
   if (!await waitFor('deck')) throw new Error('关闭弃牌堆后顶栏牌组未恢复');
   await clickLabel('deck');
   if (!await S('cog.state.panel.k === "deck"')) throw new Error('顶栏牌组按钮未打开');
@@ -2639,7 +2687,7 @@ await step('战斗顶栏：重答不重复计覆盖，作答详情按最近错�
           const p = cog.toScreen(cx, 8);
           const x = Math.floor((p.x - box.left) * canvas.width / box.width);
           const y = Math.floor((p.y - box.top) * canvas.height / box.height);
-          return ctx.getImageData(x, y, 1, 1).data.slice(0, 3).join() === '25,29,25';
+          return ctx.getImageData(x, y, 1, 1).data.slice(0, 3).join() === '38,46,43';
         });
     })()`)) throw new Error('进度栏没有贴住战斗画幅顶部并延伸至两侧');
   };
@@ -2702,7 +2750,7 @@ await step('战斗顶栏：重答不重复计覆盖，作答详情按最近错�
   await waitAnswerPaint('3 / 4');
   await pressKey('Enter', 'Enter', 13);
   if (await S('cog.state.panel.k') !== 'answer-review') throw new Error('回车键穿透详情窗口');
-  await pressKey('Escape', 'Escape', 27);
+  await clickLabel('×');
   if (!await waitFor('本局已答') || before !== await S(battleState)) throw new Error('关闭窗口改变了战斗状态');
   await clickLabel('本局已答');
   await waitAnswerPaint('1 / 4');
@@ -2861,17 +2909,15 @@ await step('五牌连招：先盖完对、对、错、对、错，只保留对�
   }
 }, async () => true);
 
-await step('手牌打空 → 长按确认不推进，点击结束回合才让敌人行动', async () => {
+await step('手牌打空 → 按键不推进，点击结束回合才让敌人行动', async () => {
   const turn = await S('cog.state.turn');
   const move = await S('cog.state.enemy.mv');
   if (!await waitFor('endturn')) throw new Error('连招收尾后没有恢复结束回合');
-  await send('Input.dispatchKeyEvent', {
-    type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, autoRepeat: true,
-  });
-  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+  await pressKey('Enter', 'Enter', 13);
+  await pressKey(' ', 'Space', 32);
   await nextFrames(4);
   if (!await S(`cog.state.turn === ${turn} && cog.state.enemy.mv === ${move}`)) {
-    throw new Error('连招收尾后，确认键长按的重复事件不应结束回合');
+    throw new Error('按键结束了回合');
   }
   await clickLabel('endturn');
   if (!await waitReady()) throw new Error('敌方回合未结算完');
@@ -2939,92 +2985,253 @@ await step('战后选卡（便签四选一不贴边）→ 牌组 +1', async () =
   return inFrame && (await S('cog.state.deck.length')) === globalThis.__deckBefore + 1;
 });
 
-// ── 地图要能上下拖 ─────────────────────────────────────────
-// 玩家报的原文："关卡选择不能上下拖动，所有的图标挤到一起"。
-// 要钉住的是两件不同的事：滚轮/拖动真的能翻动地图，以及**拖动之后松手不算点击**
-//（否则拖着找路，一松手就把镜头底下那个节点点进去了）。
-//
-// 断言读 `cog.mapCam()` 而不是节点热区：镜头一离开当前层，屏幕上就一个可点节点都没有，
-// 热区列表根本读不出"翻没翻"。
+// ── 开局即可浏览整幕，只有可达节点接受点击 ───────────────────
 await boot(URL_ + '?dev=map&stage=3');
-await step('地图 → 滚轮能把镜头翻上去', async () => {
-  globalThis.__cam0 = await evalJs('cog.mapCam().cam');
-  for (let i = 0; i < 6; i++) {
-    await send('Input.dispatchMouseEvent', {
-      type: 'mouseWheel', x: 800, y: 400, deltaX: 0, deltaY: -220, button: 'none', clickCount: 0,
-    });
-    await sleep(60);
+
+async function scrollMap(deltaY) {
+  const { x, y } = await evalJs('cog.toScreen(800, 400)');
+  await send('Input.dispatchMouseEvent', {
+    type: 'mouseWheel', x, y, deltaX: 0, deltaY, button: 'none', clickCount: 0,
+  });
+  await nextFrames();
+}
+
+// 地图底板在另一张画布上，前景透明区可以用来区分连线和空白。
+function hasMapInk(x1, y1, x2, y2) {
+  return evalJs(`(() => {
+    const a = cog.toScreen(${x1}, ${y1}), b = cog.toScreen(${x2}, ${y2});
+    const dpr = Math.min(devicePixelRatio, 2);
+    const ctx = document.querySelector('#game').getContext('2d');
+    const pixels = ctx.getImageData(a.x * dpr, a.y * dpr, (b.x - a.x) * dpr, (b.y - a.y) * dpr).data;
+    let ink = 0;
+    for (let i = 3; i < pixels.length; i += 4) if (pixels[i] > 100) ink++;
+    return ink > 12;
+  })()`);
+}
+
+function mapPixel(x, y, background = false) {
+  return evalJs(`(() => {
+    const canvas = document.querySelector(${JSON.stringify(background ? '.game-backdrop' : '#game')});
+    const point = cog.toScreen(${x}, ${y}), rect = canvas.getBoundingClientRect();
+    const px = (point.x - rect.left) * canvas.width / rect.width;
+    const py = (point.y - rect.top) * canvas.height / rect.height;
+    return Array.from(canvas.getContext('2d').getImageData(px, py, 1, 1).data);
+  })()`);
+}
+
+async function hasMapSurfaceEdge(insideY, outsideY) {
+  const [inside, outside, side] = await Promise.all([
+    mapPixel(800, insideY, true), mapPixel(800, outsideY, true), mapPixel(238, outsideY, true),
+  ]);
+  // 浅米色草纸比深色外围亮，纸缘之外与侧边延续同一层背景。
+  if (!(inside[0] > 175 && inside[0] > inside[1] && inside[1] > inside[2] && outside[1] < 35
+    && Math.abs(outside[1] - side[1]) <= 12)) {
+    throw new Error('地图纸缘和外围色差不正确：' + JSON.stringify({ insideY, inside, outsideY, outside, side }));
   }
+}
+
+await step('地图 → 开局显示后续房间和路线，可滚动到顶部首领', async () => {
+  if (!await waitFor('node')) throw new Error('地图没有显示起点');
+  const visible = await evalJs(`({ ...cog.mapCam(), starts: cog.state.map[0].length,
+    targets: cog.hots().filter(h => h.label === 'node').length })`);
+  if (visible.cam !== 0 || visible.manual || visible.starts !== visible.targets) {
+    throw new Error('地图初始位置或入口不正确：' + JSON.stringify(visible));
+  }
+  if (!await hasMapInk(377, 756, 1223, 789)) throw new Error('起点与下一层之间没有连线');
+  await hasMapSurfaceEdge(842, 889);
+  const legend = (await mapPixel(1260, 305)).join();
+  const header = (await mapPixel(300, 12)).join();
+  await scrollMap(-4000);
+  if (!await hasMapInk(758, 140, 842, 224)) throw new Error('地图顶部没有显示首领');
+  await hasMapSurfaceEdge(130, 55);
+  if (await mapPixel(1260, 305).then(pixel => pixel.join()) !== legend
+    || await mapPixel(300, 12).then(pixel => pixel.join()) !== header
+    || !await hasMapInk(1281, 356, 1313, 378)) {
+    throw new Error('滚动改变了顶栏或图例的位置');
+  }
+  await clickLogical(800, 180);
 }, async () => {
-  // 等镜头滑到位；这是状态，不是固定时长
-  for (let i = 0; i < 40; i++) {
-    const c = await evalJs('cog.mapCam()');
-    if (c.manual && c.cam > globalThis.__cam0 + 1) return true;
-    await sleep(60);
-  }
-  throw new Error('滚轮没有翻动地图：' + JSON.stringify(await evalJs('cog.mapCam()')));
+  return evalJs(`cog.mapCam().manual && cog.mapCam().cam > cog.state.map.length - 8
+    && !cog.hots().some(h => h.label === 'node') && cog.state.screen === 'map' && !cog.state.node`);
 });
 
-await step('地图 → 按住拖动也能翻，而且松手不算点击', async () => {
-  // 上一把已经把镜头顶到上限，所以这一把往**下**拖（cam 变小），那里有的是空位。
-  globalThis.__cam1 = await evalJs('cog.mapCam().cam');
-  const x = 800;
-  const y0 = 700;
-  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y: y0 });
-  await sleep(40);
-  await send('Input.dispatchMouseEvent', {
-    type: 'mousePressed', x, y: y0, button: 'left', buttons: 1, clickCount: 1,
-  });
-  // 分几帧走完：一次跳到底，dragY 只有一个样本，看不出拖动
-  for (let i = 1; i <= 6; i++) {
-    await send('Input.dispatchMouseEvent', {
-      type: 'mouseMoved', x, y: y0 - i * 34, button: 'left', buttons: 1,
-    });
-    await sleep(40);
-  }
-  await send('Input.dispatchMouseEvent', {
-    type: 'mouseReleased', x, y: y0 - 204, button: 'left', buttons: 0, clickCount: 1,
-  });
-}, async () => {
-  if ((await S('cog.state.screen')) !== 'map') throw new Error('拖动被当成了点击，画面进了节点');
-  for (let i = 0; i < 40; i++) {
-    const c = await evalJs('cog.mapCam()');
-    // 把地图往上推 = 露出下面那几层 = cam 变小（cam 是"屏幕底部那一行"的层号）
-    if (c.cam < globalThis.__cam1 - 1) return true;
-    await sleep(60);
-  }
-  throw new Error('拖动没有翻动地图：' + JSON.stringify(await evalJs('cog.mapCam()')));
-});
+await step('地图 → 回到当前位置可从首领跳回起点', async () => {
+  await clickLabel('回到当前位置');
+}, async () => evalJs(`cog.mapCam().cam === 0 && !cog.mapCam().manual
+  && cog.hots().filter(h => h.label === 'node').length === cog.state.map[0].length`));
 
-// 手动翻过之后走一步：镜头必须回到当前层，否则玩家会"走到看不见的地方"。
-// 这里不动 `screen`（点了节点就进战斗，地图不再重画，也就测不到镜头）：
-// 直接把 `pos` 挪到上面几层的一格，等价于"刚走完一个节点"。
-await step('地图 → 走一步之后镜头回到当前层', async () => {
-  // 先滚回底部，让当前层的节点重新出现在屏幕上
-  for (let i = 0; i < 12; i++) {
+await step('地图 → 拖动起点能翻页，松手不会进入房间', async () => {
+  const point = await evalJs(`(() => {
+    const h = cog.hots().find(h => h.label === 'node');
+    return cog.toScreen(h.x + h.w / 2, h.y + h.h / 2);
+  })()`);
+  await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+  await send('Input.dispatchMouseEvent', {
+    type: 'mousePressed', ...point, button: 'left', buttons: 1, clickCount: 1,
+  });
+  for (let i = 1; i <= 3; i++) {
     await send('Input.dispatchMouseEvent', {
-      type: 'mouseWheel', x: 800, y: 400, deltaX: 0, deltaY: 260, button: 'none', clickCount: 0,
+      type: 'mouseMoved', x: point.x, y: point.y + i * 6, button: 'left', buttons: 1,
     });
-    await sleep(50);
+    await nextFrames();
   }
-  if (!(await evalJs('cog.mapCam().manual'))) throw new Error('滚到底之后手动标记已经没了');
-  // 往塔上走 4 层，并把这一格标成已走过 —— 这一步模拟"刚打完一个节点"
+  await send('Input.dispatchMouseEvent', {
+    type: 'mouseReleased', x: point.x, y: point.y + 18, button: 'left', buttons: 0, clickCount: 1,
+  });
+}, async () => evalJs("cog.mapCam().cam > 0 && cog.mapCam().manual && cog.state.screen === 'map' && !cog.state.node"));
+
+await step('地图 → 完成房间后跟随新出口，可回看已走过的路', async () => {
+  await scrollMap(-4000);
+  // 补齐经过的房间，模拟战斗结算返回地图。
   await evalJs(`(() => {
     const s = cog.state;
-    const nd = s.map[4][0];
-    s.seen[nd.key] = true;
-    s.pos = { r: 4, i: nd.i };
-    s.floors = 4;
+    let i = 0;
+    for (let r = 0; r <= 8; r++) {
+      const nd = s.map[r][i];
+      s.seen[nd.key] = true;
+      s.pos = { r, i };
+      i = nd.next[0];
+    }
+    s.floors = 9;
   })()`);
-}, async () => {
   for (let i = 0; i < 40; i++) {
     const c = await evalJs('cog.mapCam()');
-    // 走了一步 = 手动标记清掉，镜头自己跟到当前层（第 4 层附近）
-    if (!c.manual && c.cam >= 1 && c.cam <= 6) return true;
+    if (!c.manual && Math.abs(c.cam - 7) < 0.1) break;
+    if (i === 39) throw new Error('镜头没有跟随新出口：' + JSON.stringify(c));
     await sleep(60);
   }
-  throw new Error('走了新的一层，镜头没有跟回来：' + JSON.stringify(await evalJs('cog.mapCam()')));
-});
+  await scrollMap(4000);
+  if (!await evalJs("cog.mapCam().cam === 0 && !cog.hots().some(h => h.label === 'node')")) {
+    throw new Error('地图无法回看已走过的路');
+  }
+  await clickLabel('回到当前位置');
+}, async () => evalJs(`cog.mapCam().cam === 7 && !cog.mapCam().manual
+  && cog.hots().filter(h => h.label === 'node').length === cog.state.map[cog.state.pos.r][cog.state.pos.i].next.length`));
+
+await step('地图 → 宝物固定在顶栏下，悬停放大并显示完整效果', async () => {
+  const move = async (x, y) => {
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...await evalJs(`cog.toScreen(${x}, ${y})`) });
+    await nextFrames();
+  };
+  await evalJs(`(() => {
+    cog.state.powers = ['bookmark', 'lamp'];
+    window.__hoverText = new Set();
+    const ctx = document.querySelector('#game').getContext('2d');
+    window.__mapFillText = ctx.fillText;
+    ctx.fillText = function (value, ...args) {
+      window.__hoverText.add(value);
+      return window.__mapFillText.call(this, value, ...args);
+    };
+  })()`);
+  try {
+    await move(800, 430);
+    const normal = await mapPixel(19, 64);
+    const badge = (await mapPixel(31, 63)).join();
+    await scrollMap(-4000);
+    if (await mapPixel(31, 63).then(pixel => pixel.join()) !== badge) throw new Error('宝物随地图滚动了');
+    await move(40, 72);
+    if ((await mapPixel(19, 64))[3] <= normal[3] || !await evalJs(`['书签', '每场一次',
+      '每场战斗第一次答对，获得 2 点格挡'].every(line => __hoverText.has(line))`)) {
+      throw new Error('宝物未放大，或缺少名称、效果和触发条件');
+    }
+    await move(800, 430);
+    if ((await mapPixel(19, 64))[3] !== normal[3]) throw new Error('移开鼠标后宝物没有恢复');
+    await clickLabel('deck');
+    if (await mapPixel(31, 63).then(pixel => pixel.join()) !== badge) throw new Error('打开牌组后隐藏了已持有宝物');
+    await clickLabel('×');
+  } finally {
+    await evalJs("document.querySelector('#game').getContext('2d').fillText = window.__mapFillText");
+  }
+}, async () => waitFor('deck'));
+
+// 冒烟用实际画布采样，确认幕布顺序和顶栏的独立层次。
+async function watchRunWipe() {
+  await S(`(() => {
+    const canvas = document.querySelector('#game');
+    const ctx = canvas.getContext('2d');
+    const pixel = (x, y) => {
+      const p = cog.toScreen(x, y), r = canvas.getBoundingClientRect();
+      return ctx.getImageData((p.x - r.left) * canvas.width / r.width,
+        (p.y - r.top) * canvas.height / r.height, 1, 1).data.join();
+    };
+    const bar = [10, 800, 1590].map(x => pixel(x, 8)).join();
+    const badge = pixel(31, 63);
+    const from = cog.state.screen;
+    const trace = window.__runWipe = { covers: [], stable: true, arrival: false, done: false };
+    const { heroX, enemyX, hud } = cog.battleLayout();
+    const fillText = ctx.fillText;
+    const offsets = new Map();
+    ctx.fillText = function (value, x, y, ...args) {
+      if (y === hud.hpY + 1 && (x === heroX || x === enemyX)) {
+        offsets.set(x, this.getTransform().e);
+      }
+      return fillText.call(this, value, x, y, ...args);
+    };
+    const until = performance.now() + 5000;
+    const record = () => {
+      if (cog.state.screen !== from && cog.locked()) {
+        trace.stable &&= bar === [10, 800, 1590].map(x => pixel(x, 8)).join()
+          && badge === pixel(31, 63);
+        const mask = [110, 445, 801].map(y => Number(pixel(758, y) === '8,7,6,255')).join('');
+        if (trace.covers.at(-1) !== mask) trace.covers.push(mask);
+        const middle = (cog.toScreen(0, 0).x - canvas.getBoundingClientRect().left) * Math.min(devicePixelRatio, 2);
+        trace.arrival ||= mask !== '111' && offsets.get(heroX) < middle - 2 && offsets.get(enemyX) > middle + 2;
+      }
+      if ((cog.state.screen !== from && !cog.locked()) || performance.now() >= until) {
+        trace.done = true;
+        ctx.fillText = fillText;
+      } else requestAnimationFrame(record);
+    };
+    requestAnimationFrame(record);
+  })()`);
+}
+
+async function assertRunWipe(enteringBattle = false) {
+  const trace = await S(`new Promise(resolve => {
+    const collect = () => __runWipe.done ? resolve(__runWipe) : requestAnimationFrame(collect);
+    collect();
+  })`);
+  const fullyCovered = trace.covers.indexOf('111');
+  if (!trace.stable || fullyCovered < 1 || (enteringBattle && !trace.arrival)
+    || !trace.covers.slice(0, fullyCovered).some(mask => mask === '100' || mask === '110')
+    || !trace.covers.slice(fullyCovered + 1).some(mask => mask === '100' || mask === '110')) {
+    throw new Error('过幕方向、角色入场或常驻顶栏不正确：' + JSON.stringify(trace));
+  }
+}
+
+await boot(URL_ + '?dev=map');
+await step('地图和战斗双向过幕，顶栏宝物常驻，战斗中可打开路线图', async () => {
+  await S("cog.state.powers = ['bookmark']");
+  if (!await waitFor('node')) throw new Error('没有可进入的起点');
+  await nextFrames();
+  await watchRunWipe();
+  await clickLabel('node');
+  const turn = await S('cog.state.turn');
+  const end = await S('cog.battleLayout().hud.controls.end');
+  await clickLogical(end.x + end.w / 2, end.y + end.h / 2);
+  await assertRunWipe(true);
+  if (await S('cog.state.turn') !== turn || !await waitFor('endturn')) throw new Error('过幕期间能结束回合或战场没解锁');
+
+  await clickLabel('路线图');
+  if (!await waitFor('关闭路线图') || await S("cog.hots().some(h => ['node', 'endturn'].includes(h.label))")) {
+    throw new Error('战斗中的路线图仍可选择节点或操作战斗');
+  }
+  await pressKey('Enter', 'Enter', 13);
+  await clickLabel('关闭路线图');
+  if (!await waitFor('endturn') || await S('cog.state.turn') !== turn) throw new Error('关闭路线图改变了战斗回合');
+
+  await S("import('/src/core/journey/index.ts').then(m => m.openReward(0))");
+  if (!await waitFor('rewardcard')) throw new Error('没有打开奖励面板');
+  await clickLabel('路线图');
+  if (!await waitFor('关闭路线图') || await S("cog.hots().some(h => h.label === 'rewardcard')")) {
+    throw new Error('奖励热区穿透了路线图');
+  }
+  await clickLabel('关闭路线图');
+  if (!await waitFor('rewardcard')) throw new Error('退出路线图后奖励没有恢复');
+  await watchRunWipe();
+  await clickLabel('跳过，不要卡');
+  await assertRunWipe();
+}, async () => waitFor('node'));
 
 // ── 精炼：只改挑中的那一张，而且看得见效果 ──────────────────
 // 两条都是玩家报过的：
@@ -3427,18 +3634,6 @@ await step('事件选牌 → 取消回到事件，代价一起清掉', async () 
   return true;
 });
 
-// 同一个面板再走一次键盘出口：Esc 和左上角的返回必须等价。
-await step('事件选牌 → Esc 也能取消，回到事件', async () => {
-  await clickLabel('eventopt', 0);
-  if ((await S('cog.state.panel.k')) !== 'cardpick') throw new Error('第二次没打开选牌面板');
-  await pressKey('Escape', 'Escape', 27);
-}, async () => {
-  const st = await S(`({ panel: cog.state.panel.k, cost: cog.state.pendingCost, hp: cog.state.hp })`);
-  const ok = st.panel === 'event' && st.cost === 0 && st.hp === globalThis.__hpBefore;
-  if (!ok) throw new Error('实际状态：' + JSON.stringify(st));
-  return true;
-});
-
 // ── 断点 ───────────────────────────────────────────────────
 // 100 层的一局接近一小时，存档不是附加功能，是"这局能不能玩完"的一部分。
 // 这里走完整条路：写一份断点 → 真的刷新一次 → 首页出现「继续这一局」
@@ -3804,8 +3999,8 @@ await step('首页答题记录：无需手动归档，旧归档仍可查看', as
   if (!await waitGone('下一题')) throw new Error('最后一题不应还能往后翻');
   await clickLabel('上一题');
   verifyAnswerOption(await waitPaint('2 / 3'), '正确答案 · 你的选择', '接受');
-  await pressKey('Escape', 'Escape', 27);
-  if (!await waitFor(row) || !await waitGone('作答详情窗口')) throw new Error('Esc 没有返回对局列表');
+  await clickLabel('×');
+  if (!await waitFor(row) || !await waitGone('作答详情窗口')) throw new Error('点击关闭后没有返回对局列表');
   await clickLabel(otherRow);
   verifyAnswerOption(await waitPaint('1 / 101'), '你的选择', '相信');
   await clickLabel('×');
@@ -3815,10 +4010,10 @@ await step('首页答题记录：无需手动归档，旧归档仍可查看', as
   if (await evalJs(`cog.hots().some(h => h.label === ${JSON.stringify(row)})`)) throw new Error('新记录被意外归档');
   await clickLabel(legacyRow);
   verifyAnswerOption(await waitPaint('1 / 1'), '正确答案 · 你的选择', '放弃');
-  await pressKey('Escape', 'Escape', 27);
+  await clickLabel('×');
   if (!await waitFor(legacyRow)) throw new Error('归档详情关闭后没有返回已归档列表');
-  await pressKey('Escape', 'Escape', 27);
-  if (!await waitFor('已归档')) throw new Error('Esc 跳过了未归档列表');
+  await clickLabel('返回');
+  if (!await waitFor('已归档')) throw new Error('点击返回后没有回到未归档列表');
   await clickLabel('已归档');
   await clickLabel('返回');
   if (!await waitFor('已归档')) throw new Error('返回按钮跳过了未归档列表');
@@ -3847,7 +4042,7 @@ await step('首页答题记录：无需手动归档，旧归档仍可查看', as
   })()`);
   try {
     const sourceRow = `答题局:${source.bank}:${source.runId}`;
-    await pressKey('Escape', 'Escape', 27);
+    await clickLabel('×');
     if (!await waitGone('答题记录遮罩')) throw new Error('未关闭答题记录抽屉');
     const syncUntil = Date.now() + 10000;
     let ready = false;
@@ -3872,8 +4067,8 @@ await step('首页答题记录：无需手动归档，旧归档仍可查看', as
     verifyAnswerOption(original, '正确答案', '原题库正确项');
     verifyAnswerOption(original, '你的选择', '原题库所选项');
     if (!original.some(row => row.value === '原题库题干')) throw new Error('没有按原题库查看题目');
-    await pressKey('Escape', 'Escape', 27);
-    await pressKey('Escape', 'Escape', 27);
+    await clickLabel('×');
+    await clickLabel('×');
     if (!await waitGone('答题记录遮罩')) throw new Error('未关闭答题记录抽屉');
     await evalJs('window.__reviewSourceAvailable = false');
     await clickLabel('答题记录');
@@ -3942,7 +4137,7 @@ await step('击败敌人 → 最后一击与退场播完后才显示奖励', asy
   return true;
 });
 
-await step('五幕战场 → 按幕换景，答题保留所在幕背景', async () => {
+await step('五幕战场 → 按幕换景，答题保留幕景，返回首页换成前厅', async () => {
   // 取队列、立绘和面板之外的布景像素；不把手牌随机性算进场景签名。
   const sample = (xs) => evalJs(`(async () => {
     const {captureFrame, VW, VH} = await import('/src/gfx/canvas.ts');
@@ -3990,8 +4185,21 @@ await step('五幕战场 → 按幕换景，答题保留所在幕背景', async 
   await nextFrames(3);
   if (!await aligned()) throw new Error('缩放窗口后背景没有跟随战斗画幅');
   await evalJs(`Object.assign(cog.state, { screen: 'title', panel: { k: 'none' } }); true`);
-  await nextFrames(3);
-  if (await evalJs("document.querySelector('.game-backdrop') !== null")) throw new Error('标题页残留战场背景');
+  if (!await evalJs(`(async () => {
+    const { titleBackdrop } = await import('/src/gfx/stage-backdrop.ts');
+    const title = titleBackdrop();
+    // Vite may load a timestamped copy of the module after an edit. Compare the image it draws.
+    const sample = (canvas) => canvas.getContext('2d').getImageData(700, 270, 32, 32).data;
+    const expected = sample(title);
+    const deadline = performance.now() + 3000;
+    while (performance.now() < deadline) {
+      const backdrop = document.querySelector('.game-backdrop');
+      if (backdrop && sample(backdrop).every((value, i) => value === expected[i])) return true;
+      await new Promise(requestAnimationFrame);
+    }
+    return false;
+  })()`)) throw new Error('返回首页后没有切换到前厅背景');
+  if (!await aligned()) throw new Error('前厅背景没有跟随首页画幅');
 }, async () => true);
 
 ws.close();

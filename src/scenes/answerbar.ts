@@ -3,14 +3,14 @@ import {
   type RemoteAnswerRecord, type RemoteAnswerRun,
 } from '../core/library';
 import type { Question } from '../core/model';
-import { g, VH, VW } from '../gfx/canvas';
-import { C, FONT_TITLE } from '../gfx/theme';
-import { action, text } from '../gfx/ui';
+import { VH, VW } from '../gfx/canvas';
+import { ARCHIVE, C } from '../gfx/theme';
+import { iconAction, action, text } from '../gfx/ui';
 import { consumeModalWheel, onBlock, onDismiss } from '../input';
 import { DrawerMotion } from '../gfx/motion';
 import type { ExitAction } from './exit-control';
 import {
-  box, menuRow, overflowAffordance, resetScroll, scrollArea, MENU_GAP, MENU_RADIUS, MENU_ROW_RADIUS,
+  menuFrame, menuRow, overflowAffordance, resetScroll, scrollArea, MENU_GAP,
 } from './overlay/common';
 import { drawAnswerReview, resetAnswerReviewScroll, selectReviewEntry, type AnswerReview } from './overlay/answer-review';
 
@@ -19,7 +19,7 @@ let opened = false;
 let archived = false;
 let review: RunReview | undefined;
 const LIST = 'answers:pending';
-const ARCHIVE = 'answers:archive';
+const ARCHIVE_SCROLL = 'answers:archive';
 let remoteRecords: RemoteAnswerRun[] | null = null;
 const bankLookups = new Map<string, { questions?: Map<string, Question> | null }>();
 let refreshAt = 0;
@@ -34,7 +34,7 @@ export function closeAnswerbar(immediate = false) {
   archived = false;
   closeReview();
   resetScroll(LIST);
-  resetScroll(ARCHIVE);
+  resetScroll(ARCHIVE_SCROLL);
   remoteRecords = null;
   bankLookups.clear();
   request++;
@@ -56,7 +56,7 @@ function showArchive(next: boolean) {
   refreshRecords();
 }
 
-export function answerbarExit(): ExitAction | null {
+function answerbarExit(): ExitAction | null {
   if (!opened) return null;
   if (review) return { kind: 'close', run: closeReview };
   return archived ? { kind: 'back', run: () => showArchive(false) } : { kind: 'close', run: closeAnswerbar };
@@ -165,11 +165,7 @@ function drawPanel() {
   const { x, y, w, h } = PANEL;
   // 空白处仍属于抽屉；后注册的按钮热区会覆盖这层拦截。
   onBlock(x, y, w, h, '答题记录面板');
-  const exit = answerbarExit();
-  box(x, y, w, h, C.gold, exit, MENU_RADIUS);
   const left = x + 24, width = w - 48;
-  const titleX = exit?.kind === 'back' ? x + 72 : left;
-  text(archived ? '已归档' : '答题记录', titleX, y + 32, { size: 22, weight: 600, family: FONT_TITLE });
   const pending = answerHistory().filter((record) => record.archived === archived).reverse();
   const groupsByKey = new Map(groupRecords(pending).map((group) => [group.key, group]));
   for (const summary of remoteRecords ?? []) {
@@ -180,10 +176,10 @@ function drawPanel() {
   }
   const groups = [...groupsByKey.values()].sort((a, b) => groupTime(b) - groupTime(a)).slice(0, ANSWER_RUN_LIMIT);
   const count = groups.reduce((sum, group) => sum + (group.summary?.total ?? group.records.length), 0);
-  text(`${groups.length} 局 · ${count} 题`, titleX, y + 60, { size: 13, color: C.dim });
-  if (!archived) action(x + w - 148, y + 16, 88, 32, '已归档', () => showArchive(true), 'ghost', { size: 13, r: MENU_ROW_RADIUS });
-  g.fillStyle = C.line;
-  g.fillRect(left, y + 80, width, 1);
+  menuFrame(x, y, w, h, archived ? '已归档' : '答题记录', {
+    sub: `${groups.length} 局 · ${count} 题`, exit: answerbarExit(), pad: 24, compact: true,
+  });
+  if (!archived) action(x + w - 160, y + 24, 88, 40, '已归档', () => showArchive(true), 'ghost', { size: 14 });
   const wheel = consumeModalWheel();
   if (!groups.length) {
     text(archived ? '暂无归档记录' : '答题后，记录会显示在这里', left, y + 120, { size: 14, color: C.dim });
@@ -191,7 +187,7 @@ function drawPanel() {
   }
   const top = y + 96, viewH = h - 120, rowH = 56;
   const total = groups.length * (rowH + MENU_GAP) - MENU_GAP;
-  const view = scrollArea(left, top, width, viewH, total, archived ? ARCHIVE : LIST, wheel);
+  const view = scrollArea(left, top, width, viewH, total, archived ? ARCHIVE_SCROLL : LIST, wheel);
   const bottom = top + viewH;
   const banks = new Map(listBanks().map((bank) => [bank.id, bank.name]));
   for (const doc of listDocuments()) banks.set(doc.docId, doc.name);
@@ -215,7 +211,7 @@ function drawPanel() {
     cy += rowH + MENU_GAP;
   }
   view.restore();
-  overflowAffordance(view, left, width);
+  overflowAffordance(view, left, width, { fill: ARCHIVE.panel });
 }
 
 export function drawAnswerbar(dt: number, onOpen: () => void) {
@@ -224,9 +220,9 @@ export function drawAnswerbar(dt: number, onOpen: () => void) {
   const x = 22;
   const y = 22;
   if (answerbarOpen()) onDismiss(0, 0, VW, VH, () => closeAnswerbar(), '答题记录遮罩');
-  action(x, y, 152, 42, '答题记录', () => {
+  iconAction(x, y, 48, 44, 'records', '答题记录', () => {
     if (opened) answerbarExit()?.run();
     else { onOpen(); opened = true; refreshRecords(); }
-  }, 'ghost', { size: 13, mark: 'records' });
+  });
   motion.draw(opened, dt, -1, drawPanel);
 }

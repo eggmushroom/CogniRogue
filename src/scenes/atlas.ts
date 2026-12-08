@@ -3,6 +3,8 @@ import { C, FONT_UI, withAlpha } from '../gfx/theme';
 import { panel, text, icon } from '../gfx/ui';
 import { EFFS } from '../core/model';
 import { drawArtIcon, type ArtIconName } from '../gfx/art/icons';
+import { G } from '../core/infra';
+import { drawExitControl } from './exit-control';
 
 /**
  * scenes/atlas：素材图集（开发用，?dev=atlas）。
@@ -16,7 +18,7 @@ export function drawAtlas(_t: number) {
 
   text('素材图集', 64, 78, { size: 34, weight: 700, family: FONT_UI, color: C.ink });
   text('自建矢量图标 · 24×24 · 颜色全部来自 theme.ts', 64, 108, { size: 15, color: C.dim });
-  text('ESC 返回标题', VW - 64, 78, { size: 14, color: C.faint, align: 'right' });
+  drawExitControl(VW - 104, 46, 56, { kind: 'close', run: () => { G.screen = 'title'; } });
 
   /* ── 效果原型：八枚 ───────────────────────────────────── */
   const defs: { name: ArtIconName; label: string; color: string; note: string }[] = [

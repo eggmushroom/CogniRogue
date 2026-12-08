@@ -1,37 +1,11 @@
-import shardUrl from '../../assets/shard.jpg';
-import examinerUrl from '../../assets/examiner.jpg';
-import oblivionUrl from '../../assets/oblivion.jpg';
-import mothUrl from '../../assets/moth.jpg';
-import grubUrl from '../../assets/grub.jpg';
-import inquisitorUrl from '../../assets/inquisitor.jpg';
-import tideUrl from '../../assets/tide.jpg';
-import letheUrl from '../../assets/lethe.jpg';
-import cataloguerUrl from '../../assets/cataloguer.jpg';
-import devourerUrl from '../../assets/devourer.jpg';
-import imprinterUrl from '../../assets/imprinter.jpg';
-import boundUrl from '../../assets/bound.jpg';
 import arenaUrl from '../../assets/arena.jpg';
-import heroUrl from '../../assets/hero.jpg';
 
 /**
- * 立绘都是"纯黑底 + 发光主体"。直接画会有方形色差，
- * 所以统一用 screen 混合：黑即透明，光留下。省掉抠图。
+ * 资源表。立绘已经全部改为 `creatures.ts` 里的矢量造型，
+ * 这里只剩场景背景图 `arena`，由 `backdrop.ts` 载入后做版画化处理。
  */
 export interface Art {
-  shard: HTMLImageElement;
-  examiner: HTMLImageElement;
-  oblivion: HTMLImageElement;
-  moth: HTMLImageElement;
-  grub: HTMLImageElement;
-  inquisitor: HTMLImageElement;
-  tide: HTMLImageElement;
-  lethe: HTMLImageElement;
-  cataloguer: HTMLImageElement;
-  devourer: HTMLImageElement;
-  imprinter: HTMLImageElement;
-  bound: HTMLImageElement;
   arena: HTMLImageElement;
-  hero: HTMLImageElement;
 }
 
 const mk = (src: string) => {
@@ -41,20 +15,7 @@ const mk = (src: string) => {
 };
 
 export const ART: Art = {
-  shard: mk(shardUrl),
-  examiner: mk(examinerUrl),
-  oblivion: mk(oblivionUrl),
-  moth: mk(mothUrl),
-  grub: mk(grubUrl),
-  inquisitor: mk(inquisitorUrl),
-  tide: mk(tideUrl),
-  lethe: mk(letheUrl),
-  cataloguer: mk(cataloguerUrl),
-  devourer: mk(devourerUrl),
-  imprinter: mk(imprinterUrl),
-  bound: mk(boundUrl),
   arena: mk(arenaUrl),
-  hero: mk(heroUrl),
 };
 
 export const ready = () =>

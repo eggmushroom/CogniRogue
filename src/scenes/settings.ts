@@ -1,7 +1,6 @@
 import { G } from '../core/infra';
 import { refreshServiceInfo, serviceModelBase, serviceModelName, serviceReady, setGenConfig } from '../core/library';
 import type { ModelForm } from '../core/model';
-import { editField, fieldOf, pasteInto, type KeyIn } from './textfield';
 
 /**
  * 设置面板的动作。和题库面板一样，失败就写在面板底部那行，不弹窗、不 toast。
@@ -18,7 +17,7 @@ export function say(msg: string, ok = true) {
 }
 
 /** 三个字段的长度上限：URL 和 key 够长，模型名短得多。 */
-const MAX = [220, 80, 220];
+export const MODEL_FIELD_LIMITS = [220, 80, 220] as const;
 export const modelFields = (f: ModelForm) => [f.base, f.model, f.key];
 
 export function openModelForm() {
@@ -26,10 +25,9 @@ export function openModelForm() {
   if (!p) return;
   // 地址和模型名拿服务报上来的当前值当默认值；密钥永远是空的 —— 服务从不下发它
   p.form = {
-    base: fieldOf(serviceModelBase()),
-    model: fieldOf(serviceModelName()),
-    key: fieldOf(''),
-    field: 1,
+    base: { value: serviceModelBase() },
+    model: { value: serviceModelName() },
+    key: { value: '' },
     reveal: false,
     connection: false,
   };
@@ -46,14 +44,6 @@ export function closeModelForm() {
 export function toggleReveal() {
   const f = pane()?.form;
   if (f) f.reveal = !f.reveal;
-}
-
-export function focusModelField(i: number) {
-  const f = pane()?.form;
-  if (!f) return;
-  f.field = i;
-  const cur = modelFields(f)[i];
-  cur.caret = cur.value.length;
 }
 
 export async function saveModelForm() {
@@ -78,28 +68,4 @@ export async function saveModelForm() {
   say(ready
     ? '已保存'
     : '已保存，请填写模型密钥', ready);
-}
-
-/**
- * 输入框有焦点时，按键先过这里。返回 true = 这一下归输入框，别再去当快捷键。
- */
-export function settingsKey(k: KeyIn): boolean {
-  const f = pane()?.form;
-  if (!f) return false;
-  const cur = modelFields(f)[f.field];
-  if (k.ctrl && (k.key === 'v' || k.key === 'V')) {
-    void pasteInto(cur, MAX[f.field]);
-    return true;
-  }
-  if (editField(cur, k, MAX[f.field])) return true;
-  if (k.key === 'Tab') {
-    const order = f.connection ? [1, 2, 0] : [1, 2];
-    focusModelField(order[(order.indexOf(f.field) + 1) % order.length]);
-    return true;
-  }
-  if (k.key === 'Enter') {
-    void saveModelForm();
-    return true;
-  }
-  return false;
 }

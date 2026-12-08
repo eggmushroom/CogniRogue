@@ -48,7 +48,7 @@ export const FOES: FoeTpl[] = [
     key: 'grub', name: '书蛀', type: 'fight', art: 'grub', stage: 1, tag: '普通', hp: 31, hpStep: 4, dmg: 9, moves: [{ k: 'atk', add: -2 }, { k: 'atk' }], mech: 'leech',
   },
   {
-    key: 'drift', name: '走神', type: 'fight', art: 'moth', stage: 1, tag: '普通', hp: 25, hpStep: 3, dmg: 7, moves: [{ k: 'jam', n: 1 }, { k: 'jam', n: 1 }, { k: 'atk' }],
+    key: 'drift', name: '走神', type: 'fight', art: 'drift', stage: 1, tag: '普通', hp: 25, hpStep: 3, dmg: 7, moves: [{ k: 'jam', n: 1 }, { k: 'jam', n: 1 }, { k: 'atk' }],
   },
   {
     key: 'indexkite', name: '索引纸鸢', type: 'fight', art: 'indexkite', stage: 1, tag: '普通', hp: 27, hpStep: 3, dmg: 9, moves: [{ k: 'atk', add: -4, times: 2 }, { k: 'def', v: 6 }],
@@ -60,7 +60,7 @@ export const FOES: FoeTpl[] = [
     key: 'inquisitor', name: '主考官', type: 'elite', art: 'inquisitor', stage: 1, tag: '精英', hp: 58, hpStep: 7, dmg: 14, moves: [{ k: 'atk', add: 4 }, { k: 'def', v: 14 }, { k: 'atk', add: -4, times: 2 }], mech: 'reviewer',
   },
   {
-    key: 'rereader', name: '复读者', type: 'elite', art: 'examiner', stage: 1, tag: '精英', hp: 53, hpStep: 6, dmg: 11, moves: [{ k: 'atk', add: 1 }, { k: 'atk', add: -5, times: 3 }, { k: 'jam', n: 2 }],
+    key: 'rereader', name: '复读者', type: 'elite', art: 'rereader', stage: 1, tag: '精英', hp: 53, hpStep: 6, dmg: 11, moves: [{ k: 'atk', add: 1 }, { k: 'atk', add: -5, times: 3 }, { k: 'jam', n: 2 }],
   },
   {
     key: 'bellwarden', name: '铜铃门卫', type: 'elite', art: 'bellwarden', stage: 1, tag: '精英', hp: 56, hpStep: 6, dmg: 13, moves: [{ k: 'atk' }, { k: 'def', v: 12 }, { k: 'atk', add: 5 }],
@@ -71,16 +71,16 @@ export const FOES: FoeTpl[] = [
 
   /* ── 第 2 幕 · 虫蛀的借阅区 ── */
   {
-    key: 'bookmoth', name: '蠹蛾', type: 'fight', art: 'moth', stage: 2, tag: '普通', hp: 49, hpStep: 2, dmg: 10, moves: [{ k: 'jam', n: 1 }, { k: 'atk' }], mech: 'fog',
+    key: 'bookmoth', name: '蠹蛾', type: 'fight', art: 'bookmoth', stage: 2, tag: '普通', hp: 49, hpStep: 2, dmg: 10, moves: [{ k: 'jam', n: 1 }, { k: 'atk' }], mech: 'fog',
   },
   {
-    key: 'damp', name: '湿页', type: 'fight', art: 'shard', stage: 2, tag: '普通', hp: 54, hpStep: 2, dmg: 10, moves: [{ k: 'def', v: 12 }, { k: 'atk', add: 1 }],
+    key: 'damp', name: '湿页', type: 'fight', art: 'damp', stage: 2, tag: '普通', hp: 54, hpStep: 2, dmg: 10, moves: [{ k: 'def', v: 12 }, { k: 'atk', add: 1 }],
   },
   {
-    key: 'grubqueen', name: '书蛀母', type: 'fight', art: 'grub', stage: 2, tag: '普通', hp: 58, hpStep: 2, dmg: 12, moves: [{ k: 'atk', add: -2 }, { k: 'atk' }], mech: 'leech',
+    key: 'grubqueen', name: '书蛀母', type: 'fight', art: 'grubqueen', stage: 2, tag: '普通', hp: 58, hpStep: 2, dmg: 12, moves: [{ k: 'atk', add: -2 }, { k: 'atk' }], mech: 'leech',
   },
   {
-    key: 'stitchworm', name: '线虫', type: 'fight', art: 'grub', stage: 2, tag: '普通', hp: 52, hpStep: 2, dmg: 10, moves: [{ k: 'atk', add: -4, times: 2 }, { k: 'atk' }], hue: 100,
+    key: 'stitchworm', name: '线虫', type: 'fight', art: 'stitchworm', stage: 2, tag: '普通', hp: 52, hpStep: 2, dmg: 10, moves: [{ k: 'atk', add: -4, times: 2 }, { k: 'atk' }], hue: 100,
   },
   {
     key: 'shelfspider', name: '架角蛛', type: 'fight', art: 'shelfspider', stage: 2, tag: '普通', hp: 51, hpStep: 2, dmg: 11, moves: [{ k: 'atk', add: -5, times: 2 }, { k: 'def', v: 9 }, { k: 'atk' }],
@@ -89,10 +89,10 @@ export const FOES: FoeTpl[] = [
     key: 'moldcap', name: '霉帽', type: 'fight', art: 'moldcap', stage: 2, tag: '普通', hp: 55, hpStep: 2, dmg: 11, moves: [{ k: 'jam', n: 1 }, { k: 'def', v: 9 }, { k: 'atk', add: 3 }],
   },
   {
-    key: 'wormking', name: '蠹王', type: 'elite', art: 'grub', stage: 2, tag: '精英', hp: 99, hpStep: 3, dmg: 14, moves: [{ k: 'jam', n: 1 }, { k: 'atk', add: 3 }, { k: 'atk', add: -6, times: 2 }], mech: 'fog', hue: 150,
+    key: 'wormking', name: '蠹王', type: 'elite', art: 'wormking', stage: 2, tag: '精英', hp: 99, hpStep: 3, dmg: 14, moves: [{ k: 'jam', n: 1 }, { k: 'atk', add: 3 }, { k: 'atk', add: -6, times: 2 }], mech: 'fog', hue: 150,
   },
   {
-    key: 'copyist', name: '抄书吏', type: 'elite', art: 'examiner', stage: 2, tag: '精英', hp: 92, hpStep: 3, dmg: 13, moves: [{ k: 'atk', add: 2 }, { k: 'def', v: 14 }], mech: 'bulwark', mechV: 8, hue: 130,
+    key: 'copyist', name: '抄书吏', type: 'elite', art: 'copyist', stage: 2, tag: '精英', hp: 92, hpStep: 3, dmg: 13, moves: [{ k: 'atk', add: 2 }, { k: 'def', v: 14 }], mech: 'bulwark', mechV: 8, hue: 130,
   },
   {
     key: 'shelfmantis', name: '书架螳', type: 'elite', art: 'shelfmantis', stage: 2, tag: '精英', hp: 96, hpStep: 3, dmg: 14, moves: [{ k: 'atk', add: -6, times: 2 }, { k: 'def', v: 12 }, { k: 'atk', add: 5 }],
@@ -103,16 +103,16 @@ export const FOES: FoeTpl[] = [
 
   /* ── 第 3 幕 · 报刊与副本 ── */
   {
-    key: 'ghostprint', name: '影印', type: 'fight', art: 'shard', stage: 3, tag: '普通', hp: 85, hpStep: 1, dmg: 16, moves: [{ k: 'atk', add: -6, times: 3 }], mech: 'thorns', mechV: 1, hue: 205,
+    key: 'ghostprint', name: '影印', type: 'fight', art: 'ghostprint', stage: 3, tag: '普通', hp: 85, hpStep: 1, dmg: 16, moves: [{ k: 'atk', add: -6, times: 3 }], mech: 'thorns', mechV: 1, hue: 205,
   },
   {
     key: 'typeblock', name: '铅字块', type: 'fight', art: 'typeblock', stage: 3, tag: '普通', hp: 96, hpStep: 2, dmg: 16, moves: [{ k: 'def', v: 14 }, { k: 'atk', add: 1 }],
   },
   {
-    key: 'compositor', name: '排字工', type: 'fight', art: 'examiner', stage: 3, tag: '普通', hp: 90, hpStep: 2, dmg: 17, moves: [{ k: 'atk' }, { k: 'jam', n: 2 }], mech: 'pierce', hue: 205,
+    key: 'compositor', name: '排字工', type: 'fight', art: 'compositor', stage: 3, tag: '普通', hp: 90, hpStep: 2, dmg: 17, moves: [{ k: 'atk' }, { k: 'jam', n: 2 }], mech: 'pierce', hue: 205,
   },
   {
-    key: 'carbon', name: '复写纸', type: 'fight', art: 'moth', stage: 3, tag: '普通', hp: 83, hpStep: 2, dmg: 16, moves: [{ k: 'atk', add: 1 }, { k: 'atk', add: 1 }], hue: 205,
+    key: 'carbon', name: '复写纸', type: 'fight', art: 'carbon', stage: 3, tag: '普通', hp: 83, hpStep: 2, dmg: 16, moves: [{ k: 'atk', add: 1 }, { k: 'atk', add: 1 }], hue: 205,
   },
   {
     key: 'inkroller', name: '滚墨兽', type: 'fight', art: 'inkroller', stage: 3, tag: '普通', hp: 91, hpStep: 2, dmg: 16, moves: [{ k: 'def', v: 11 }, { k: 'atk', add: 4 }],
@@ -121,10 +121,10 @@ export const FOES: FoeTpl[] = [
     key: 'typeswarm', name: '游字群', type: 'fight', art: 'typeswarm', stage: 3, tag: '普通', hp: 86, hpStep: 2, dmg: 16, moves: [{ k: 'atk', add: -7, times: 3 }, { k: 'def', v: 9 }, { k: 'jam', n: 1 }],
   },
   {
-    key: 'duplex', name: '双面印刷机', type: 'elite', art: 'examiner', stage: 3, tag: '精英', hp: 143, hpStep: 3, dmg: 19, moves: [{ k: 'atk', add: -7, times: 3 }, { k: 'def', v: 16 }], mech: 'thorns', mechV: 3, hue: 210,
+    key: 'duplex', name: '双面印刷机', type: 'elite', art: 'duplex', stage: 3, tag: '精英', hp: 143, hpStep: 3, dmg: 19, moves: [{ k: 'atk', add: -7, times: 3 }, { k: 'def', v: 16 }], mech: 'thorns', mechV: 3, hue: 210,
   },
   {
-    key: 'stereotype', name: '铅版巨人', type: 'elite', art: 'inquisitor', stage: 3, tag: '精英', hp: 152, hpStep: 3, dmg: 20, moves: [{ k: 'atk', add: 4 }, { k: 'buff', v: 2 }], mech: 'haste', hue: 205,
+    key: 'stereotype', name: '铅版巨人', type: 'elite', art: 'stereotype', stage: 3, tag: '精英', hp: 152, hpStep: 3, dmg: 20, moves: [{ k: 'atk', add: 4 }, { k: 'buff', v: 2 }], mech: 'haste', hue: 205,
   },
   {
     key: 'rotary', name: '轮转机', type: 'elite', art: 'rotary', stage: 3, tag: '精英', hp: 148, hpStep: 3, dmg: 19, moves: [{ k: 'def', v: 15 }, { k: 'atk', add: -6, times: 2 }, { k: 'atk', add: 5 }],
@@ -135,13 +135,13 @@ export const FOES: FoeTpl[] = [
 
   /* ── 第 4 幕 · 修复室 ── */
   {
-    key: 'gluebeast', name: '胶合兽', type: 'fight', art: 'grub', stage: 4, tag: '普通', hp: 126, hpStep: 2, dmg: 22, moves: [{ k: 'atk' }, { k: 'def', v: 16 }], hue: 20,
+    key: 'gluebeast', name: '胶合兽', type: 'fight', art: 'gluebeast', stage: 4, tag: '普通', hp: 126, hpStep: 2, dmg: 22, moves: [{ k: 'atk' }, { k: 'def', v: 16 }], hue: 20,
   },
   {
-    key: 'stitchdoll', name: '缝线傀儡', type: 'fight', art: 'moth', stage: 4, tag: '普通', hp: 131, hpStep: 2, dmg: 22, moves: [{ k: 'atk', add: -6, times: 2 }, { k: 'buff', v: 2 }], mech: 'haste', hue: 25,
+    key: 'stitchdoll', name: '缝线傀儡', type: 'fight', art: 'stitchdoll', stage: 4, tag: '普通', hp: 131, hpStep: 2, dmg: 22, moves: [{ k: 'atk', add: -6, times: 2 }, { k: 'buff', v: 2 }], mech: 'haste', hue: 25,
   },
   {
-    key: 'leathercover', name: '皮革封面', type: 'fight', art: 'shard', stage: 4, tag: '普通', hp: 140, hpStep: 2, dmg: 22, moves: [{ k: 'def', v: 18 }, { k: 'atk', add: 3 }], mech: 'bulwark', mechV: 10, hue: 25,
+    key: 'leathercover', name: '皮革封面', type: 'fight', art: 'leathercover', stage: 4, tag: '普通', hp: 140, hpStep: 2, dmg: 22, moves: [{ k: 'def', v: 18 }, { k: 'atk', add: 3 }], mech: 'bulwark', mechV: 10, hue: 25,
   },
   {
     key: 'gluepot', name: '熔胶炉', type: 'fight', art: 'gluepot', stage: 4, tag: '普通', hp: 120, hpStep: 2, dmg: 23, moves: [{ k: 'atk', add: 3 }, { k: 'atk', add: 3 }],
@@ -153,10 +153,10 @@ export const FOES: FoeTpl[] = [
     key: 'needlejack', name: '针线人偶', type: 'fight', art: 'needlejack', stage: 4, tag: '普通', hp: 124, hpStep: 2, dmg: 22, moves: [{ k: 'atk', add: 2 }, { k: 'def', v: 12 }, { k: 'atk', add: -8, times: 3 }],
   },
   {
-    key: 'binder', name: '装订师', type: 'elite', art: 'examiner', stage: 4, tag: '精英', hp: 187, hpStep: 3, dmg: 25, moves: [{ k: 'atk', add: 3 }, { k: 'def', v: 18 }, { k: 'atk', add: -7, times: 2 }], mech: 'bulwark', mechV: 12, hue: 25,
+    key: 'binder', name: '装订师', type: 'elite', art: 'binder', stage: 4, tag: '精英', hp: 187, hpStep: 3, dmg: 25, moves: [{ k: 'atk', add: 3 }, { k: 'def', v: 18 }, { k: 'atk', add: -7, times: 2 }], mech: 'bulwark', mechV: 12, hue: 25,
   },
   {
-    key: 'press', name: '压书机', type: 'elite', art: 'inquisitor', stage: 4, tag: '精英', hp: 197, hpStep: 3, dmg: 26, moves: [{ k: 'atk', add: 5 }, { k: 'buff', v: 3 }], mech: 'haste', hue: 20,
+    key: 'press', name: '压书机', type: 'elite', art: 'press', stage: 4, tag: '精英', hp: 197, hpStep: 3, dmg: 26, moves: [{ k: 'atk', add: 5 }, { k: 'buff', v: 3 }], mech: 'haste', hue: 20,
   },
   {
     key: 'seamcutter', name: '裁书剪', type: 'elite', art: 'seamcutter', stage: 4, tag: '精英', hp: 192, hpStep: 3, dmg: 25, moves: [{ k: 'atk', add: 6 }, { k: 'def', v: 15 }, { k: 'atk', add: -6, times: 2 }],
@@ -167,16 +167,16 @@ export const FOES: FoeTpl[] = [
 
   /* ── 第 5 幕 · 禁书区 ── */
   {
-    key: 'whisperer', name: '低语者', type: 'fight', art: 'examiner', stage: 5, tag: '普通', hp: 164, hpStep: 2, dmg: 28, moves: [{ k: 'jam', n: 2 }, { k: 'atk', add: 2 }], hue: 320,
+    key: 'whisperer', name: '低语者', type: 'fight', art: 'whisperer', stage: 5, tag: '普通', hp: 164, hpStep: 2, dmg: 28, moves: [{ k: 'jam', n: 2 }, { k: 'atk', add: 2 }], hue: 320,
   },
   {
-    key: 'blankleaf', name: '空页', type: 'fight', art: 'shard', stage: 5, tag: '普通', hp: 172, hpStep: 2, dmg: 28, moves: [{ k: 'atk', add: 1 }, { k: 'def', v: 20 }], hue: 320,
+    key: 'blankleaf', name: '空页', type: 'fight', art: 'blankleaf', stage: 5, tag: '普通', hp: 172, hpStep: 2, dmg: 28, moves: [{ k: 'atk', add: 1 }, { k: 'def', v: 20 }], hue: 320,
   },
   {
-    key: 'ashencopy', name: '灰烬的抄本', type: 'fight', art: 'grub', stage: 5, tag: '普通', hp: 159, hpStep: 2, dmg: 28, moves: [{ k: 'atk', add: -6, times: 3 }], mech: 'pierce', hue: 300,
+    key: 'ashencopy', name: '灰烬的抄本', type: 'fight', art: 'ashencopy', stage: 5, tag: '普通', hp: 159, hpStep: 2, dmg: 28, moves: [{ k: 'atk', add: -6, times: 3 }], mech: 'pierce', hue: 300,
   },
   {
-    key: 'fgotten', name: '遗忘的读者', type: 'fight', art: 'moth', stage: 5, tag: '普通', hp: 155, hpStep: 1, dmg: 28, moves: [{ k: 'atk' }, { k: 'jam', n: 2 }, { k: 'atk' }], mech: 'lethe', hue: 320,
+    key: 'fgotten', name: '遗忘的读者', type: 'fight', art: 'fgotten', stage: 5, tag: '普通', hp: 155, hpStep: 1, dmg: 28, moves: [{ k: 'atk' }, { k: 'jam', n: 2 }, { k: 'atk' }], mech: 'lethe', hue: 320,
   },
   {
     key: 'lockbox', name: '锁链书匣', type: 'fight', art: 'lockbox', stage: 5, tag: '普通', hp: 168, hpStep: 2, dmg: 28, moves: [{ k: 'def', v: 18 }, { k: 'atk', add: 5 }, { k: 'jam', n: 1 }],
@@ -185,7 +185,7 @@ export const FOES: FoeTpl[] = [
     key: 'redactor', name: '遮字抄本', type: 'fight', art: 'redactor', stage: 5, tag: '普通', hp: 161, hpStep: 2, dmg: 28, moves: [{ k: 'jam', n: 1 }, { k: 'atk', add: -6, times: 2 }, { k: 'def', v: 14 }],
   },
   {
-    key: 'silencer', name: '缄默者', type: 'elite', art: 'inquisitor', stage: 5, tag: '精英', hp: 232, hpStep: 3, dmg: 31, moves: [{ k: 'atk', add: 3 }, { k: 'atk', add: -6, times: 2 }], hue: 320,
+    key: 'silencer', name: '缄默者', type: 'elite', art: 'silencer', stage: 5, tag: '精英', hp: 232, hpStep: 3, dmg: 31, moves: [{ k: 'atk', add: 3 }, { k: 'atk', add: -6, times: 2 }], hue: 320,
   },
   {
     key: 'lethe', name: '忘川', type: 'elite', art: 'lethe', stage: 5, tag: '精英', hp: 242, hpStep: 3, dmg: 31, moves: [{ k: 'atk' }, { k: 'jam', n: 2 }, { k: 'atk', add: -7, times: 2 }, { k: 'buff', v: 2 }], mech: 'lethe',

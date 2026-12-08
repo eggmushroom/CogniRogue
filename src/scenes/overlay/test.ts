@@ -5,10 +5,10 @@ import { bankTopicTitle, runLabel, sourceBank } from '../../core/library';
 import { confirmEndTest, startEndlessTest } from '../../core/journey';
 import type { Panel } from '../../core/model';
 import { VH, VW } from '../../gfx/canvas';
-import { C, withAlpha } from '../../gfx/theme';
-import { action, drawCard, panel, text } from '../../gfx/ui';
+import { ARCHIVE, C } from '../../gfx/theme';
+import { drawCard, action, text } from '../../gfx/ui';
 import { hover, onClick } from '../../input';
-import { box, heading, overflowAffordance, scrollArea } from './common';
+import { box, heading, menuFace, menuFrame, overflowAffordance, scrollArea } from './common';
 
 export const TEST_CATALOG_SCROLL = 'test-catalog';
 
@@ -18,8 +18,7 @@ export function drawTestDeck(p: Extract<Panel, { k: 'test-deck' }>) {
   const left = x + 40, right = x + 812;
   const bank = sourceBank();
   const title = runLabel(p.picks.map(topic => bankTopicTitle(bank, topic)));
-  box(x, y, w, h, C.gold);
-  heading('组建测试牌组', left, y + 61, '点击卡面加入牌组；点击右侧的 − 移除。只可使用已解锁的卡。');
+  menuFrame(x, y, w, h, '组建测试牌组', { sub: '点击卡面加入牌组，点击右侧的 − 移除。' });
 
   const catalog = testCardPool();
   const counts = new Map<string, number>();
@@ -46,9 +45,9 @@ export function drawTestDeck(p: Extract<Panel, { k: 'test-deck' }>) {
     if (addable) onClick(cx, cy, cw, ch, () => { p.deck.push(card.id); p.msg = undefined; }, `test-add:${card.id}`);
   });
   view.restore();
-  overflowAffordance(view, left, width);
+  overflowAffordance(view, left, width, { fill: ARCHIVE.panel });
 
-  panel(right, y + 122, 288, 488, { fill: withAlpha(C.void, 0.38), stroke: C.line });
+  menuFace(right, y + 122, 288, 488);
   text('本局牌组', right + 18, y + 152, { size: 19, weight: 700, color: C.ink });
   text(`${p.deck.length} / ${TEST_DECK_SIZE}`, right + 270, y + 152, {
     size: 18, weight: 700, color: p.deck.length === TEST_DECK_SIZE ? C.gold : C.dim, align: 'right',
@@ -56,10 +55,10 @@ export function drawTestDeck(p: Extract<Panel, { k: 'test-deck' }>) {
   if (!counts.size) text('从左侧选卡', right + 18, y + 205, { size: 14, color: C.dim });
   [...counts].forEach(([id, n], i) => {
     const yy = y + 176 + i * 39;
-    panel(right + 12, yy, 264, 34, { fill: C.panelHi, stroke: 'none' });
+    const lit = hover(right + 232, yy, 44, 34);
+    menuFace(right + 12, yy, 264, 34, lit, true);
     text(defOf(id).name, right + 22, yy + 17, { size: 15, color: C.ink2, maxW: 166 });
     text(`×${n}`, right + 221, yy + 17, { size: 14, color: C.gold, align: 'right' });
-    const lit = hover(right + 232, yy, 44, 34);
     text('−', right + 254, yy + 17, { align: 'center', size: 23, color: lit ? C.gold : C.ink2 });
     onClick(right + 232, yy, 44, 34, () => { p.deck.splice(p.deck.lastIndexOf(id), 1); p.msg = undefined; }, `test-remove:${id}`);
   });

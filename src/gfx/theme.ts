@@ -22,15 +22,8 @@ export const C = {
   cyan: '#98c5b4',
   orange: '#e6a979',
 
-  // 卡面数值专用：类别色提亮一档。
-  // 牌面底色是从类别色浸下来的，橙色数字叠在橙色卡面上几乎融进背景：
-  // 数字比正文大了 3px 却读不出来，等于白放大。数值要压得住自己那张卡。
-  numDmg: '#ffc684',
+  // 战斗护盾叠在深色舞台上，使用独立的浅色。
   numBlk: '#a6dcff',
-  numHeal: '#c3e6a8',
-  numDraw: '#ddcdfa',
-  numCost: '#ffab9a',
-  numRule: '#ffe3a8',
 
   // 血量条专用：旧纸 / 铜 / 朱砂 / 灰紫，都是降过饱和的档案色。
   // 原先直接拿 green / gold / red 填胶囊，荧光色在深蓝黑底上比立绘还亮：
@@ -57,12 +50,37 @@ export const PRINT = {
 /** 界面印色比立绘更平，给密集规则文字留足对比度。 */
 export const PRESS = {
   sheet: '#191d19',
-  card: '#242923',
-  vermilion: '#804536',
-  vermilionHi: '#9a5141',
   cut: '#d1af77',
   groove: '#131613',
   stock: '#c8ae7c',
+} as const;
+
+export const UI_EDGE = {
+  foreground: 'rgba(246,235,210,.48)',
+  control: 'rgba(246,235,210,.20)',
+  hover: 'rgba(246,235,210,.48)',
+  divider: 'rgba(246,235,210,.12)',
+} as const;
+
+/** 档案封面、纸签和阅读区域的印色。 */
+export const ARCHIVE = {
+  panel: '#24231e',
+  inset: '#1e1c18',
+  row: '#2b2821',
+  hover: '#353024',
+  edge: withAlpha(PRINT.paper[3], 0.42),
+  backing: '#80664e',
+  label: '#d9bd8d',
+  labelHover: '#edcfa1',
+  labelEdge: '#e9ce9e',
+} as const;
+
+/** 卡纸沿用旧铜边，浅纸上的印色用深色，叠成手牌后也能分清字和印记。 */
+export const CARD_PAPER = {
+  face: '#d8c198', lit: '#ecd6ac', junk: '#c8bba3', edge: '#826646',
+  ink: '#2a2119', body: '#44372a', brass: '#795023',
+  attack: '#823c31', defense: '#2d5158', skill: '#544261', muted: '#5d5145', heal: '#3c5938',
+  back: '#413729', backInk: '#dfc295',
 } as const;
 
 /**
@@ -70,7 +88,7 @@ export const PRESS = {
  * 在只留背景的面板下根本不画世界层，所以底层没有文字可透出来。
  * 答题面板走 `dimQuestion()` 的渐变，让周围的战场退到背景。
  */
-export const SCRIM = 0.34;
+export const SCRIM = 0.27;
 
 export const FONT_UI =
   '"Noto Sans SC","PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif';
