@@ -37,7 +37,7 @@ export function drawGrowth(p: Extract<Panel, { k: 'growth' }>) {
   const unlocked = progress.level >= selected;
   menuFrame(x, y, w, MENU_H, '成长档案', { sub: '败北也能获得经验。已解锁的卡牌会进入后续牌局的奖励池。' });
   drawGrowthMeter(left, y + 168, contentW, progress);
-  cutRule(left, y + 208, contentW, C.goldDim, 0.45);
+  cutRule(left, y + 208, contentW, C.lineHi, 0.6);
 
   const tabGap = 12;
   const tabW = (contentW - (tiers.length - 1) * tabGap) / tiers.length;

@@ -9,7 +9,6 @@ import playUrl from '../../assets/sfx/play.wav';
 import discardUrl from '../../assets/sfx/discard.wav';
 import guardUrl from '../../assets/sfx/guard.wav';
 import healUrl from '../../assets/sfx/heal.wav';
-import fizzleUrl from '../../assets/sfx/fizzle.wav';
 import verdictRightUrl from '../../assets/sfx/verdict-right.wav';
 import verdictWrongUrl from '../../assets/sfx/verdict-wrong.wav';
 import victoryUrl from '../../assets/sfx/victory.wav';
@@ -30,7 +29,6 @@ const clips = {
   discard: { url: discardUrl, gain: 0.34 },
   guard: { url: guardUrl, gain: 0.26 },
   heal: { url: healUrl, gain: 0.50 },
-  fizzle: { url: fizzleUrl, gain: 0.55 },
   verdictRight: { url: verdictRightUrl, gain: 0.37 },
   verdictWrong: { url: verdictWrongUrl, gain: 0.41 },
   victory: { url: victoryUrl, gain: 0.53 },
@@ -162,9 +160,9 @@ export function playBattleSound(kind: Cue, force?: number, segment = 0) {
 }
 
 /** 按整手选主音，不按抽牌、飘字等事件的先后抢播。 */
-function cardCue(card: CardCommit): Cue {
+function cardCue(card: CardCommit): Cue | undefined {
   if (card.attack) return 'thrust';
-  if (card.wrong) return 'fizzle';
+  if (card.wrong) return undefined; // 答错提示由判定印章播放。
   if (card.hurt > 0) return 'hurt';
   if (card.block > 0) return 'guard';
   if (card.heal > 0) return 'heal';
@@ -174,8 +172,8 @@ function cardCue(card: CardCommit): Cue {
 
 export function playCardSound(card: CardCommit) {
   const kind = cardCue(card);
-  // 穿刺、焰灭、护盾亮起在实际开始演出时播放，不在出牌瞬间抢播。
-  if (kind === 'thrust' || kind === 'fizzle' || kind === 'guard') return;
+  // 光弧与护盾亮起在实际开始演出时播放。
+  if (!kind || kind === 'thrust' || kind === 'guard') return;
   playBattleSound(kind, kind === 'hurt' ? card.hurt : undefined);
 }
 

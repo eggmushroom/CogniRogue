@@ -1,16 +1,16 @@
-import { jobState, refreshBank, serviceJobs, type JobState } from '../core/library';
+import { refreshBank, serviceJobs, type JobState } from '../core/library';
 
 interface Watcher {
-  onProgress: (job: JobState) => void;
-  promise: Promise<JobState | null>;
-  resolve: (job: JobState | null) => void;
+  id: string;
+  update: (job: JobState | null) => boolean | Promise<boolean>;
+  busy: boolean;
 }
 
 let jobs: JobState[] = [];
 let nextPoll = 0;
 let polling = false;
 let revision = 0;
-const watchers = new Map<string, Watcher>();
+const watchers = new Set<Watcher>();
 const bankRefreshes = new Map<string, { version: number; running: boolean; due: number; failures: number }>();
 let bankRefreshNow = 0;
 
@@ -105,25 +105,8 @@ export function jobFailureReason({ failure, tail }: JobState): string {
     };
     if (stage && hints[failure.code]) return `${stage}失败：${hints[failure.code]}`;
   }
-  if (/模型拒绝 0 道，待审 0 道/.test(tail)) {
-    return /JIT 取数超过/.test(tail)
-      ? '已读取原文，但模型连续取数后没有生成候选题，可以重新生成。'
-      : '本轮没有生成可审核的候选题，可以重新生成。';
-  }
   const lines = tail.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   const message = lines.filter((line) => line.startsWith('✗')).at(-1) ?? lines.at(-1) ?? '任务失败';
-  if (/^✗?\s*The operation was aborted due to timeout\.?$/i.test(message)) {
-    return '模型请求超时，本轮任务已结束，可以重新生成。';
-  }
-  if (/调用失败.*timeout/i.test(message)) {
-    return '模型请求超时，系统已自动重试仍未成功；本轮未入库，可以稍后重新生成。';
-  }
-  if (/调用失败.*HTTP 429|rate.?limit|too many requests/i.test(message)) {
-    return '模型服务当前请求过多，系统已重试仍未成功；请稍后重新生成。';
-  }
-  if (/调用失败.*HTTP 5\d\d|模型工具调用失败（HTTP 5\d\d）/i.test(message)) {
-    return '模型服务暂时不可用，系统已重试仍未成功；请稍后重新生成。';
-  }
   return message.replace(/^✗\s*/, '').slice(0, 220);
 }
 
@@ -135,46 +118,56 @@ export function registerJobs(accepted: JobState[]) {
   nextPoll = 0;
 }
 
-export function watchJob(id: string, onProgress: (job: JobState) => void): Promise<JobState | null> {
-  const existing = watchers.get(id);
-  if (existing) { existing.onProgress = onProgress; return existing.promise; }
+export function refreshJobsSoon() { nextPoll = 0; }
 
-  let resolve!: Watcher['resolve'];
-  const promise = new Promise<JobState | null>((done) => { resolve = done; });
-  watchers.set(id, { onProgress, promise, resolve });
+/** 观察者在完成自身同步后退出。读取结果可以跨轮询重试，且不阻塞其他任务。 */
+export function observeJob(id: string, update: Watcher['update']) {
+  const watcher = { id, update, busy: false };
+  watchers.add(watcher);
   nextPoll = 0;
-  return promise;
+  return () => watchers.delete(watcher);
+}
+
+export function watchJob(id: string, onProgress: (job: JobState) => void): Promise<JobState | null> {
+  return new Promise(resolve => observeJob(id, job => {
+    if (job?.state === 'running' || job?.state === 'queued') {
+      onProgress(job);
+      return false;
+    }
+    resolve(job);
+    return true;
+  }));
+}
+
+async function updateWatcher(watcher: Watcher, job: JobState | null) {
+  watcher.busy = true;
+  try {
+    if (await watcher.update(job)) watchers.delete(watcher);
+  } finally {
+    watcher.busy = false;
+  }
 }
 
 /** 同一轮轮询同时供任务侧栏与等待结果的流程使用。 */
-export function tickJobs(now: number) {
+export function tickJobs(now: number, watching = true) {
   tickBankRefreshes(now);
   if (polling || now < nextPoll) return;
   const active = jobs.some((job) => job.state === 'running' || job.state === 'queued');
-  nextPoll = now + (watchers.size || active ? 1000 : 2200);
+  nextPoll = now + (watchers.size || active ? 1000 : watching ? 2200 : 15000);
   polling = true;
 
   const polledRevision = revision;
-  const ids = [...watchers.keys()];
-  return serviceJobs().then(async (rows) => {
+  const observed = [...watchers];
+  return serviceJobs().then((rows) => {
     if (!rows || polledRevision !== revision) return;
     refreshFinishedBanks(rows);
     jobs = rows.slice().reverse();
     tickBankRefreshes(now);
 
-    for (const id of ids) {
-      const watcher = watchers.get(id);
-      if (!watcher) continue;
-      const job = rows.find((row) => row.id === id);
-      if (job?.state === 'running' || job?.state === 'queued') {
-        watcher.onProgress(job);
-        continue;
+    for (const watcher of observed) {
+      if (!watcher.busy && watchers.has(watcher)) {
+        void updateWatcher(watcher, rows.find(row => row.id === watcher.id) ?? null);
       }
-      // 分章结果只在任务详情中返回。详情请求失败时，下轮继续取。
-      const result = job?.state === 'done' && job.taskType === 'plan' ? await jobState(id) : job;
-      if (result === null) continue;
-      watchers.delete(id);
-      watcher.resolve(result ?? null);
     }
   }).finally(() => { polling = false; });
 }

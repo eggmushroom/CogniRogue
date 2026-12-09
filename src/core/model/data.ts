@@ -9,23 +9,23 @@ export const STAGE_ROWS = 20;
 export const STAGES: StageDef[] = [
   {
     i: 1, key: 'catalogue', name: '目录厅', sub: '明亮、整齐，纸还是新的',
-    color: '#4fd6cf', hue: 0,
+    color: '#62c3be', hue: 0,
   },
   {
     i: 2, key: 'stacks', name: '虫蛀的借阅区', sub: '潮气、木屑，书脊里有东西在动',
-    color: '#7fc26a', hue: 130,
+    color: '#85b676', hue: 130,
   },
   {
     i: 3, key: 'periodicals', name: '报刊与副本', sub: '冷白的灯，铅字的味道，同一页在无限复制',
-    color: '#6f9ee8', hue: 205,
+    color: '#80a2d7', hue: 205,
   },
   {
     i: 4, key: 'bindery', name: '修复室', sub: '胶、线、皮革，还有一台从不熄火的熔炉',
-    color: '#e08048', hue: 25,
+    color: '#cb865d', hue: 25,
   },
   {
     i: 5, key: 'forbidden', name: '禁书区', sub: '灯照不到的地方，书页自己在翻',
-    color: '#a78bfa', hue: 320,
+    color: '#9378e3', hue: 320,
   },
 ];
 
@@ -204,40 +204,40 @@ export const LINK_POWER = { drawBlock: 2, selfHpCut: 2, guardAdd: 2, extraHits: 
 /** 宝物是独立藏品，不进牌组；scope 决定兑现时机。 */
 export const POWERS: PowerDef[] = [
   {
-    id: 'index', name: '索引卡', color: '#6f9ee8',
+    id: 'index', name: '索引卡', color: '#80a2d7',
     scope: 'always',
     card: '手牌少于 3 张时，每回合多抽 2 张',
     desc: '打空之后，下一回合补回来。',
   },
   {
-    id: 'mirrorcard', name: '双面镜', color: '#a78bfa',
+    id: 'mirrorcard', name: '双面镜', color: '#9378e3',
     scope: 'always',
     card: '每回合第一次答对，抽 1 张',
     desc: '抽到的牌当回合就能打。',
   },
   {
-    id: 'lamp', name: '长明灯', color: '#e8c86c',
+    id: 'lamp', name: '长明灯', color: '#d7c07d',
     scope: 'always',
     card: '每回合开始获得 1 点格挡',
     desc: '和卡牌给的格挡叠加。',
   },
   {
-    id: 'paperweight', name: '镇纸', color: '#8fb0c8',
+    id: 'paperweight', name: '镇纸', color: '#97afc0',
     scope: 'always',
     card: '每场战斗开局多 2 点格挡',
   },
   {
-    id: 'dogear', name: '折角', color: '#d8a24c',
+    id: 'dogear', name: '折角', color: '#c49e60',
     scope: 'always',
     card: '每场战斗第一回合多抽 2 张',
   },
   {
-    id: 'bookmark', name: '书签', color: '#7fc4a8',
+    id: 'bookmark', name: '书签', color: '#89baa6',
     scope: 'fight',
     card: '每场战斗第一次答对，获得 2 点格挡',
   },
   {
-    id: 'eraser', name: '橡皮', color: '#d98b8b',
+    id: 'eraser', name: '橡皮', color: '#cb9090',
     scope: 'fight',
     card: '每场战斗第一次答错，补 3 点格挡',
     // 「补的格挡挡不了这一下」会被读成"挡不了敌人这一下"—— 正好相反，
@@ -245,31 +245,31 @@ export const POWERS: PowerDef[] = [
     desc: '作废的这一手救不回来，这 3 点是给敌人回合的。',
   },
   {
-    id: 'syllabus', name: '课表', color: '#9aa7d8',
+    id: 'syllabus', name: '课表', color: '#939ec7',
     scope: 'always',
     card: `卡牌自身效果每抽到 1 张牌，获得 ${LINK_POWER.drawBlock} 点格挡`,
     desc: '不计回合起手、双面镜等宝物额外抽到的牌。',
   },
   {
-    id: 'sticky', name: '便签', color: '#e6d05a',
+    id: 'sticky', name: '便签', color: '#d2c36e',
     scope: 'always',
     card: '战后选卡从三张变四张',
     desc: '也可以跳过。',
   },
   /* ── 第二批：拆答错线（书套 / 草稿纸 / 放大镜），另补答对与硬仗 ── */
   {
-    id: 'slipcase', name: '书套', color: '#b58fb8',
+    id: 'slipcase', name: '书套', color: '#b095b2',
     scope: 'fight',
     card: '每场首次答错时，「遗忘」忽略这次错答',
     desc: '答题结果仍会写入学习记录。',
   },
   {
-    id: 'scratch', name: '草稿纸', color: '#c8b08f',
+    id: 'scratch', name: '草稿纸', color: '#c0af97',
     scope: 'fight',
     card: '每场战斗第一次答错，补抽 1 张',
   },
   {
-    id: 'loupe', name: '放大镜', color: '#6fc4d8',
+    id: 'loupe', name: '放大镜', color: '#7ebbc9',
     scope: 'fight',
     card: '每场战斗第一次答题，去掉一个错误选项',
     // 内置题库全是四选一，但导入的题库可以只有两个选项 —— 那种题不动它，
@@ -277,19 +277,19 @@ export const POWERS: PowerDef[] = [
     desc: '划掉的是错误选项。两个选项的题跳过，名额留给下一道。',
   },
   {
-    id: 'margin', name: '批注', color: '#e08a5c',
+    id: 'margin', name: '批注', color: '#ce906e',
     scope: 'fight',
     card: '每场战斗第一次答对，额外抽 1 张牌',
     desc: '与卡牌本身的抽牌效果叠加。',
   },
   {
-    id: 'corner', name: '护角', color: '#9d8fb8',
+    id: 'corner', name: '护角', color: '#9f95b2',
     scope: 'always',
     card: '精英 / 首领战开局多 4 点格挡',
     desc: '和镇纸、开局那 4 点叠加。',
   },
   {
-    id: 'mend', name: '修书胶', color: '#c49a6c',
+    id: 'mend', name: '修书胶', color: '#b89978',
     scope: 'always',
     // 复习点是固定 45 点，这一张加到 55。是加 10 点，不是乘 1.18。
     card: '复习点多回 10 点生命',
@@ -297,19 +297,19 @@ export const POWERS: PowerDef[] = [
 
   /* ── 常驻：每张牌、每一击 ── */
   {
-    id: 'press', name: '压书石', color: '#a89078',
+    id: 'press', name: '压书石', color: '#a1907f',
     scope: 'always',
     card: '每张牌的伤害 +1',
     desc: '多段伤害的每一段都算，基础牌也算。',
   },
   {
-    id: 'code', name: '校规', color: '#8fa8c0',
+    id: 'code', name: '校规', color: '#96a8b9',
     scope: 'always',
     card: '每张牌的格挡 +1',
     desc: '纯攻击牌不加。',
   },
   {
-    id: 'nightlight', name: '夜灯', color: '#c8b46c',
+    id: 'nightlight', name: '夜灯', color: '#bbad79',
     scope: 'always',
     card: '每次受到攻击，伤害 -1',
     // 原来写着"多段攻击的每一下都减"，代码从来只减一次 —— 一句补出来的解释
@@ -317,25 +317,25 @@ export const POWERS: PowerDef[] = [
     desc: '先减伤，再算格挡。',
   },
   {
-    id: 'board', name: '板书', color: '#7f9e88',
+    id: 'board', name: '板书', color: '#839a8a',
     scope: 'always',
     card: '每回合多抽 1 张',
   },
   {
-    id: 'tab', name: '索引贴', color: '#c8a0b8',
+    id: 'tab', name: '索引贴', color: '#bd9eb1',
     scope: 'always',
     card: '敌人行动后，最多保留 2 点剩余格挡',
     desc: '格挡只在这一处跨回合。',
   },
   {
-    id: 'stamp', name: '藏书印', color: '#b08c6c',
+    id: 'stamp', name: '藏书印', color: '#a68d76',
     scope: 'always',
     // 一场只有一个敌人，"每击杀一个"是在承诺一件不会发生的事；而 desc 又写
     // "一场最多触发一次"，两句话互相否认。说清一次就够。
     card: '击杀敌人时，回复 3 点生命',
   },
   {
-    id: 'tea', name: '茶', color: '#c0a878',
+    id: 'tea', name: '茶', color: '#b6a582',
     scope: 'always',
     card: '过幕时最大生命额外 +10',
     // 原来写「和过幕的 +14 叠加」—— 14 是 `BAL.stageMaxHp` 的手抄副本，改数值就骗人。
@@ -343,13 +343,13 @@ export const POWERS: PowerDef[] = [
     desc: '加上限的同时回满，这 10 点当场就是血。',
   },
   {
-    id: 'shelf', name: '书挡', color: '#8c9ea8',
+    id: 'shelf', name: '书挡', color: '#909da4',
     scope: 'always',
     // 上限只管知识卡：基础牌本来就有 4 张同名的，那是牌组底座不是收集品。
     card: '同一种知识卡的上限 +1',
   },
   {
-    id: 'polish', name: '抛光布', color: '#c8c09a',
+    id: 'polish', name: '抛光布', color: '#bfb99c',
     scope: 'instant',
     card: '精炼提高的伤害和格挡各再 +2',
     desc: '立即惠及已精炼的牌，也适用于后来精炼的牌。',
@@ -357,31 +357,31 @@ export const POWERS: PowerDef[] = [
 
   /* ── 每场一次：答对 / 答错之外的时机 ── */
   {
-    id: 'gluepot', name: '胶水壶', color: '#a8b090',
+    id: 'gluepot', name: '胶水壶', color: '#a6ac94',
     scope: 'fight',
     card: '每场战斗第一次答错，那张牌留在手里',
     desc: '这一回合还能再打；回合结束进弃牌堆。',
   },
   {
-    id: 'seal', name: '封蜡', color: '#b87878',
+    id: 'seal', name: '封蜡', color: '#af8181',
     scope: 'fight',
     card: '每场战斗第一次受到攻击，伤害 -8',
     desc: '多段攻击按这次的总伤害减 8，不是每段各减一次。',
   },
   {
-    id: 'whistle', name: '口哨', color: '#c8b880',
+    id: 'whistle', name: '口哨', color: '#beb28a',
     scope: 'fight',
     card: '每场战斗第一回合，敌人的第一次攻击落空',
     desc: '首动不是攻击则不触发。',
   },
   {
-    id: 'felt', name: '毡垫', color: '#a09a88',
+    id: 'felt', name: '毡垫', color: '#9d988b',
     scope: 'fight',
     card: '每场战斗第一次洗牌时，清掉弃牌堆里的 2 张杂念',
     desc: '弃牌堆里没有杂念就不算用过。',
   },
   {
-    id: 'brush', name: '毛笔', color: '#b89070',
+    id: 'brush', name: '毛笔', color: '#ae917a',
     scope: 'fight',
     card: '每场战斗第一次答对，这张牌额外结算一次',
     desc: '锋芒和蓄势也会重复，自伤只扣一次。',
@@ -389,12 +389,12 @@ export const POWERS: PowerDef[] = [
 
   /* ── 每幕一次 ── */
   {
-    id: 'ledger', name: '账本', color: '#a89478',
+    id: 'ledger', name: '账本', color: '#a1937f',
     scope: 'stage',
     card: '每幕第一次战后奖励多一个选项，并让选中的牌直接精炼',
   },
   {
-    id: 'atlas', name: '地图册', color: '#8898a8',
+    id: 'atlas', name: '地图册', color: '#8c98a4',
     scope: 'stage',
     card: '每幕第一次复习，额外回复 15 点生命',
     // 它和复习本身的回复合成一个总量再一次给出，不是"另给 15 点血"。
@@ -403,60 +403,60 @@ export const POWERS: PowerDef[] = [
 
   /* ── 整局一次 ── */
   {
-    id: 'wish', name: '许愿条', color: '#d8b8d0',
+    id: 'wish', name: '许愿条', color: '#be9cb6',
     scope: 'run',
     card: '整局一次：致死时以 30 点生命活下来',
   },
 
   /* ── 拾取即结算：不挂时机，直接改这一局的底盘 ── */
   {
-    id: 'spine', name: '书脊', color: '#a08c78',
+    id: 'spine', name: '书脊', color: '#9a8c7e',
     scope: 'instant',
     card: '最大生命 +18，并立即回复 18 点',
   },
   {
-    id: 'exlibris', name: '藏书票', color: '#c8a888',
+    id: 'exlibris', name: '藏书票', color: '#bfa891',
     scope: 'instant',
     card: '立即获得 2 张随机知识卡',
     desc: '每种卡有上限，牌池挑不满时给到的会少于 2 张。',
   },
   {
-    id: 'slim', name: '裁纸刀', color: '#a8b0b8',
+    id: 'slim', name: '裁纸刀', color: '#a7adb3',
     scope: 'instant',
     card: '立即移除 2 张基础牌',
     desc: '牌组不会删到 5 张以下。',
   },
   {
-    id: 'resin', name: '树脂', color: '#b8a070',
+    id: 'resin', name: '树脂', color: '#ae9d7a',
     scope: 'instant',
     card: '立即精炼当前牌组的所有牌',
   },
 
   /* ── 局内节奏：结束回合、洗牌、效果放大 ── */
   {
-    id: 'feather', name: '羽毛', color: '#d8c8a8',
+    id: 'feather', name: '羽毛', color: '#c4b597',
     scope: 'always',
     card: '回合结束时若没有格挡，获得 2 点格挡',
     // 玩家容易把「回合结束」读成"敌人已经打完了" —— 这 2 点是在敌人出招前补的。
     desc: '在敌人出招之前补上，挡得住这一下。',
   },
   {
-    id: 'ink', name: '墨水瓶', color: '#7f8fa8',
+    id: 'ink', name: '墨水瓶', color: '#8590a2',
     scope: 'always',
     card: `卡牌造成的自伤减少 ${LINK_POWER.selfHpCut} 点`,
   },
   {
-    id: 'archive', name: '档案盒', color: '#a89a78',
+    id: 'archive', name: '档案盒', color: '#a1977f',
     scope: 'always',
     card: '每次洗牌，获得 2 点格挡',
   },
   {
-    id: 'seed', name: '种纸', color: '#8fb08a',
+    id: 'seed', name: '种纸', color: '#93ab8f',
     scope: 'always',
     card: `卡牌自身提供格挡后，为下一张伤害牌蓄势：每段 +${LINK_POWER.guardAdd} 伤`,
   },
   {
-    id: 'ribbon', name: '缎带', color: '#c39d83',
+    id: 'ribbon', name: '缎带', color: '#ba9f8c',
     scope: 'always',
     card: `卡牌蓄势增加打击段数时，额外 +${LINK_POWER.extraHits} 次`,
   },
@@ -479,17 +479,17 @@ export interface ModeDef {
  */
 export const MODES: ModeDef[] = [
   {
-    id: 'study', icon: '学', name: '学习', color: '#8fc8b0',
+    id: 'study', icon: '学', name: '学习', color: '#97c0af',
     desc: `固定 ${STAGE_ROWS * STAGES.length} 层，按题库顺序逐章掌握。`,
     powers: ['syllabus', 'paperweight'],
   },
   {
-    id: 'review', icon: '复', name: '复习', color: '#e8c86c',
+    id: 'review', icon: '复', name: '复习', color: '#d7c07d',
     desc: '自行选择主题，打一轮短关，优先复习错题。',
     powers: ['syllabus'],
   },
   {
-    id: 'test', icon: '测', name: '测试', color: '#d98b8b',
+    id: 'test', icon: '测', name: '测试', color: '#cb9090',
     desc: '自选主题和牌组，连续应战，直到主动结束或阵亡。',
     powers: [],
   },
@@ -679,10 +679,10 @@ export function mechNote(e: Foe): string | null {
  * "改这里的字符就能换图标"，实际改了没有任何反应。
  */
 export const NODE_META: Record<NodeType, { k: string; color: string }> = {
-  fight: { k: '战斗', color: '#c9744a' },
-  elite: { k: '精英', color: '#d9534f' },
-  rest: { k: '复习', color: '#4fd6cf' },
-  event: { k: '事件', color: '#a78bfa' },
-  shop: { k: '商店', color: '#8fca8a' },
-  boss: { k: '首领', color: '#e8b64c' },
+  fight: { k: '战斗', color: '#b77a5c' },
+  elite: { k: '精英', color: '#c66562' },
+  rest: { k: '复习', color: '#62c3be' },
+  event: { k: '事件', color: '#9378e3' },
+  shop: { k: '商店', color: '#97c193' },
+  boss: { k: '首领', color: '#d2ae62' },
 };

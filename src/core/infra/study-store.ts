@@ -35,10 +35,16 @@ export interface AnswerRecordBase {
 }
 
 export type AnswerRecord = AnswerRecordBase & (
-  | { type: 'answer'; right: boolean; choice: number; completedTopicSize?: number; review?: boolean; answeredAt?: number; cycleAt?: number }
+  | { type: 'answer'; right: boolean; choice: number; refill?: boolean; review?: boolean; answeredAt?: number; cycleAt?: number }
   | { type: 'reset' }
   | { type: 'archive' }
 );
+
+export function restoreAnswerRecord(event: AnswerRecord): AnswerRecord {
+  if (event.type !== 'answer' || !('completedTopicSize' in event)) return event;
+  const { completedTopicSize, ...record } = event;
+  return { ...record, refill: record.refill ?? (typeof completedTopicSize === 'number' && completedTopicSize > 0 || undefined) };
+}
 
 export interface StudyState {
   pending: AnswerRecord[];
@@ -166,14 +172,21 @@ export async function openStudyStore(loadLegacy: () => StudyState, recovery: Stu
         const rows = memoryRead.result;
         if (recovery?.fromDb || !rows.includes(true)) {
           usedRecovery = recovery !== null;
-          saved = recovery ?? loadLegacy();
+          const source = recovery ?? loadLegacy();
+          saved = { ...source, pending: source.pending.map(restoreAnswerRecord) };
           pending.clear();
           for (const event of saved.pending) pending.put({ seq: sequence(event.id), event }, event.id);
           replaceMemory(memory, saved);
         } else {
           const sorted = pendingRead.result.sort((a, b) => a.seq - b.seq);
-          for (const { event, seq } of sorted) { order.set(event.id, seq); lastSeq = seq; }
-          saved = { pending: sorted.map((r) => r.event), ...restoreMemory(rows) };
+          const events = sorted.map(({ event, seq }) => {
+            order.set(event.id, seq);
+            lastSeq = seq;
+            const restored = restoreAnswerRecord(event);
+            if (restored !== event) pending.put({ seq, event: restored }, event.id);
+            return restored;
+          });
+          saved = { pending: events, ...restoreMemory(rows) };
         }
       } catch {
         tx.abort();

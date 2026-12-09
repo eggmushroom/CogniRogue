@@ -34,3 +34,8 @@ export function writeStore(key: string, value: string): boolean {
 export function removeStore(key: string): void {
   try { localStorage.removeItem(key); } catch { /* 存储不可用 */ }
 }
+
+/** 给还没完成的存储写入留一个同步收尾的机会。 */
+export function onStoragePageHide(callback: () => void): void {
+  if (typeof window !== 'undefined') window.addEventListener('pagehide', callback);
+}

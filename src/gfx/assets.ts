@@ -18,9 +18,6 @@ export const ART: Art = {
   arena: mk(arenaUrl),
 };
 
-export const ready = () =>
-  Object.values(ART).every((im) => im.complete && im.naturalWidth > 0);
-
 export function loadArt(): Promise<void> {
   const imgs = Object.values(ART);
   return Promise.all(

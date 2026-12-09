@@ -16,7 +16,7 @@ export function cardType(card: CardDef | null | undefined): CardType {
 
 /** 三类的中文名与配色。卡面徽章、牌组画廊、奖励池的筛选用同一份。 */
 export const CARD_TYPE_META: Record<CardType, { name: string; color: string }> = {
-  attack: { name: '攻击', color: '#e08048' },
-  defense: { name: '防御', color: '#6f9ee8' },
-  skill: { name: '技能', color: '#a78bfa' },
+  attack: { name: '攻击', color: '#cb865d' },
+  defense: { name: '防御', color: '#80a2d7' },
+  skill: { name: '技能', color: '#9378e3' },
 };

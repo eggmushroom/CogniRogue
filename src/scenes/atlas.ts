@@ -76,7 +76,7 @@ export function drawAtlas(_t: number) {
   text('调色板', gx, py, { size: 16, weight: 700, color: C.ink2 });
   const palette: [string, string][] = [
     [C.gold, 'gold'], [C.red, 'red'], [C.blue, 'blue'], [C.purple, 'purple'],
-    [C.cyan, 'cyan'], [C.orange, 'orange'], [C.green, 'green'], ['#ef8bb0', 'pink'],
+    [C.cyan, 'cyan'], [C.orange, 'orange'], [C.green, 'green'], ['#da81a2', 'pink'],
   ];
   palette.forEach(([c, n], i) => {
     const x = gx + 100 + i * 150;

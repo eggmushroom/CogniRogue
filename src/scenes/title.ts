@@ -1,4 +1,4 @@
-import { VH, VW } from '../gfx/canvas';
+import { viewport, VW } from '../gfx/canvas';
 import { ARCHIVE, C, FONT_NUM, FONT_TITLE } from '../gfx/theme';
 import { bar, iconAction, paperLabel, text } from '../gfx/ui';
 import { paperFace, paperSurface } from '../gfx/foreground';
@@ -28,8 +28,9 @@ export function drawTitle(openSettings: () => void, openPack?: () => void) {
   }
 
   drawArchive(cx, 528, openPack);
-  iconAction(VW - 72, 22, 48, 44, 'settings', '设置', openSettings);
-  text('v0.3.0 · MIT License', VW - 40, VH - 28, { size: 12, color: C.faint, align: 'right' });
+  const right = viewport.x + viewport.w;
+  iconAction(right - 72, viewport.y + 22, 48, 44, 'settings', '设置', openSettings);
+  text('v0.3.0 · MIT License', right - 40, viewport.y + viewport.h - 28, { size: 12, color: C.faint, align: 'right' });
 }
 
 function drawNewRunLink(cx: number, y: number, run: () => void) {

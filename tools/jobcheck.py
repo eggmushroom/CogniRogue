@@ -77,11 +77,11 @@ class Gateway(BaseHTTPRequestHandler):
         if self.mode == 'refresh':
             user = json.loads(messages[1]['content'])
             if 'candidates' in user:
-                assert 'questionLimit' not in user and user['candidateLimit'] == 5, user
+                assert 'questionLimit' not in user and user['candidateLimit'] == 30, user
                 assert '分配更新题量' in system and '首次建库' not in system
                 assert '建议上限' in system and '实际入库上限' not in system
                 candidate, = user['candidates']
-                assert candidate['covered'] and candidate['availableQuestions'] == 0, candidate
+                assert candidate['covered'] and candidate['availableQuestions'] == 1, candidate
                 assert 'mastery' not in candidate and 'sampleSize' not in candidate, candidate
                 evidence = next(row for row in candidate['recentAnswers'] if row['stem'] == RETIRED_STEM)
                 assert evidence['stem'] == RETIRED_STEM and evidence['passedPending']
@@ -198,7 +198,7 @@ def main():
         paths = dict(STORE=root, DOCS=root / "docs", PLANS=root / "plans", GEN_BANKS=root / "banks",
                      JOBS=root / "jobs", ANSWERS=root / "answers", CONFIG_FILE=root / "gen.json")
         try:
-            with patch.dict(os.environ, env), patch.multiple(service, **paths, jobs={}, active_docs=set()):
+            with patch.dict(os.environ, env), patch.multiple(service, **paths, jobs={}, document_mutations=set()):
                 doc_id = asyncio.run(upload())["docId"]
                 bank = root / "banks" / f"{doc_id}.md"
                 Gateway.mode = "plan"
@@ -209,6 +209,9 @@ def main():
                 plan = service.start_plan(service.PlanInput(docId=doc_id, mode="toc", summaries=False))
                 planned = wait(plan["job"])
                 assert planned["state"] == "done", planned
+                saved_job = json.loads((service.JOBS / f"{plan['job']}.json").read_text(encoding="utf-8"))
+                assert not {"kind", "bankId", "plan"}.intersection(saved_job)
+                assert planned["plan"] == service.get_document(doc_id)["plan"]
                 service.import_topics(doc_id, service.ImportTopicsInput(plan=plan["planId"]))
                 request = service.GenerateInput(docId=doc_id, plan=plan["planId"], topics=[0], per=1)
                 Gateway.mode = "generate-fail"
@@ -246,7 +249,7 @@ def main():
                 assert trace["model"]["completedRequests"] == 5 and trace["model"]["reportedInputTokens"] == 15, trace
                 assert trace["review"]["outcomes"] == {"pass": 3}, trace
                 _, _, report = service.review_report(final["id"])
-                assert [row["selected"] for row in report["reviewed"]] == [True, True, True], report
+                assert [row["verdict"] for row in report["reviewed"]] == ["pass", "pass", "pass"], report
                 failed_trace = summarize(service.job_trace.path_for(service.JOBS, second["traceId"]))
                 assert failed_trace["review"]["failureCodes"] == {"balance": 3}, failed_trace
                 topic_id = planned['plan']['topics'][0]['id']
@@ -264,22 +267,19 @@ def main():
                       for i in range(4)],
                     service.AnswerEventInput(id='due-review', type='answer', runId='run-study', topic=topic_id,
                                              qid=retired_qid, right=False, choice=2, review=True, answeredAt=1000),
-                    service.AnswerEventInput(id='reserve-first', type='answer', runId='run-study', topic=topic_id,
-                                             qid=reserve_qid, right=True, choice=1, completedTopicSize=3),
                 ])
-                completion = service.AnswersInput(v=2, bankId=doc_id, events=[
-                    service.AnswerEventInput(id=f'reserve-pass-{i}', type='answer', runId='run-study', topic=topic_id,
-                                             qid=reserve_qid, right=True, choice=1, completedTopicSize=3)
-                    for i in range(3)
+                trigger = service.AnswersInput(v=3, bankId=doc_id, events=[
+                    service.AnswerEventInput(id='reserve-first', type='answer', runId='run-study', topic=topic_id,
+                                             qid=reserve_qid, right=False, choice=2, refill=True),
                 ])
                 Gateway.mode = 'refresh'
                 since = len(Gateway.exchanges)
                 assert service.save_answers(partial)['written'] == len(partial.events)
-                assert not any(job.get('trigger') == 'topic-complete' for job in service.list_jobs())
-                assert service.start_generate(request)['jobs'] == []
+                assert not any(job.get('trigger') for job in service.list_jobs())
                 with patch.dict(os.environ, {'GEN_API_KEY': ''}), patch.object(service, 'study_refill_wakeup', threading.Event()):
-                    assert service.save_answers(completion)['written'] == len(completion.events)
-                    assert not any(job.get('trigger') == 'topic-complete' for job in service.list_jobs())
+                    assert service.save_answers(trigger)['written'] == 1
+                    service.recover_study_refills()
+                    assert not any(job.get('trigger') for job in service.list_jobs())
                     stop = threading.Event()
                     recovery = threading.Thread(target=service.run_study_refill_recovery, args=(stop,), daemon=True)
                     recovery.start()
@@ -288,7 +288,7 @@ def main():
                         deadline = time.monotonic() + 15
                         automatic = []
                         while time.monotonic() < deadline:
-                            automatic = [job for job in service.list_jobs() if job.get('trigger') == 'topic-complete']
+                            automatic = [job for job in service.list_jobs() if job.get('trigger') == 'study-refill']
                             if automatic:
                                 break
                             time.sleep(0.025)
@@ -307,7 +307,6 @@ def main():
                 assert STEM in updated and REFRESH_STEM in updated
                 assert REJECTED_STEM not in updated
                 catalog = json.loads((root / 'memory' / doc_id / f'{topic_id}.questions.json').read_text(encoding='utf-8'))
-                assert catalog['refillBase'] == 3
                 (target_id, target_record), = catalog['knowledge'].items()
                 chapter, section, knowledge = target_id.split(':')
                 assert chapter == topic_id and knowledge == 'section'
@@ -315,6 +314,9 @@ def main():
                                                    'sourceId': section, 'level': 'section'}
                 question_ids = re.findall(r'^\^ (\S+)$', updated, re.M)
                 assert len(question_ids) == 7 and question_ids[:3] == [qid, retired_qid, reserve_qid]
+                batch_file = root / 'memory' / doc_id / f'{topic_id}.batch.json'
+                batch = json.loads(batch_file.read_text(encoding='utf-8'))
+                assert batch == {'after': len(partial.events) + 1, 'qids': question_ids[3:]}, batch
                 assert re.findall(r'^~ (\S+)$', updated, re.M) == [target_id] * len(question_ids)
                 assert set(target_record['questions']) == set(question_ids)
                 assert all(question['sectionIds'] == [section] for question in target_record['questions'].values())
@@ -333,22 +335,35 @@ def main():
                 assert retired_stats['attempts'] == [row['choice'] for row in retired_answers]
                 assert retired_stats['lastAnswerSeq'] == retired_answers[-1]['seq']
                 assert 'recent' not in retired_stats and 'windowReady' not in progress, progress
-                assert service.save_answers(completion)['written'] == 0
-                assert len([job for job in service.list_jobs() if job.get('trigger') == 'topic-complete']) == 1
+                assert service.save_answers(trigger)['written'] == 0
+                old_attempt = trigger.events[0].model_copy(update={'id': 'old-after-publish'})
+                assert service.save_answers(trigger.model_copy(update={'events': [old_attempt]}))['written'] == 1
+                service.recover_study_refills()
+                assert len([job for job in service.list_jobs() if job.get('trigger') == 'study-refill']) == 1
                 assert service.start_generate(request)['jobs'] == []
+
+                exercise = service.QuestionDraft(stem='Edited ownership question?', options=['Ownership', 'Randomness'], answer=0)
+                latest = batch['qids'][0]
+                latest_edit = service.edit_question(doc_id, topic_id, latest, service.QuestionChange(draft=exercise))
+                revised = json.loads(batch_file.read_text(encoding='utf-8'))
+                assert revised == {**batch, 'qids': [*batch['qids'], latest_edit['qid']]}, revised
+                new_attempt = trigger.events[0].model_copy(update={
+                    'id': 'new-after-publish', 'qid': latest_edit['qid'], 'refill': False,
+                })
+                assert service.save_answers(trigger.model_copy(update={'events': [new_attempt]}))['written'] == 1
+                assert service.refill_batch_answered(doc_id, topic_id)
                 status = service.edit_question(doc_id, topic_id, qid, service.QuestionChange(disabled=True))
                 assert status['qid'] == qid and status['disabled'] and '! 停用' in bank.read_text(encoding='utf-8')
-                assert qid not in service.bank_topic_question_ids(bank, [topic_id])[topic_id]
                 assert service.edit_question(doc_id, topic_id, qid, service.QuestionChange(disabled=False))['disabled'] is False
-                exercise = service.QuestionDraft(stem='Edited ownership question?', options=['Ownership', 'Randomness'], answer=0)
-                edit = service.edit_question(doc_id, topic_id, qid, service.QuestionChange(draft=exercise))
+                edited_original = exercise.model_copy(update={'stem': 'Revised original ownership question?'})
+                edit = service.edit_question(doc_id, topic_id, qid, service.QuestionChange(draft=edited_original))
                 assert edit['qid'] != qid and not edit['disabled']
-                assert edit['qid'] in service.bank_topic_question_ids(bank, [topic_id])[topic_id]
-                assert qid not in service.bank_topic_question_ids(bank, [topic_id])[topic_id]
+                assert f"^ {edit['qid']}\n" in bank.read_text(encoding='utf-8')
                 assert service.get_question_source(doc_id, topic_id, edit['qid'])['source']['sections']
                 assert service.get_question_source(doc_id, topic_id, qid)['source']['sections']
-                assert service.answer_store.topic_question_progress(service.ANSWERS, doc_id, topic_id, [qid]) == (1, 1)
-                assert service.answer_store.topic_question_progress(service.ANSWERS, doc_id, topic_id, [edit['qid']]) == (0, 0)
+                attempts = service.answer_store.feedback(service.ANSWERS, doc_id, topic_id, 0)['records']
+                assert any(row['qid'] == qid for row in attempts)
+                assert all(row['qid'] != edit['qid'] for row in attempts)
 
                 candidates = service.review_candidates(second['id'])['candidates']
                 assert len(candidates) == 3 and all(row['verdict'] == 'pending' and row['sources'] for row in candidates)

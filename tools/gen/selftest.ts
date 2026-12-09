@@ -429,9 +429,10 @@ const wrongQuestion = { stem: '二分题', options: ['左移', '右移', '不移
   const bank = parseQuestionBank(emitPack('测试题库', [{ topic: answerMem.topic, topicId: answerMem.topicId,
     questions: [{ ...learned.questions.qB, knowledgeId: answerKnowledgeId, qid: 'qB' }] }])).byTopic[answerMem.topicId]!;
   const allocation = { knowledgeId: answerKnowledgeId, count: 3, previousQuestionId: 'qB' };
-  const run = (ask: Llm['ask']) => generateRefill({ ask }, answerMem, bank, new Set(['qB']),
+  const run = (ask: Llm['ask'], triggered = false) => generateRefill({ ask }, answerMem, bank, new Set(['qB']),
     2, new Set(['qB']),
-    id => id === sectionId ? '二分查找的正文。' : null);
+    id => id === sectionId || indexed.sections?.some(section => section.id === id) ? '二分查找的正文。' : null,
+    undefined, undefined, triggered);
   const calls: Record<string, unknown>[] = [];
   const prompts: string[] = [];
   const result = await run(async (system, user) => {
@@ -472,6 +473,13 @@ const wrongQuestion = { stem: '二分题', options: ['左移', '右移', '不移
   const declined = await run(async () => '{"allocations":[]}');
   ok(declined.declined === true && declined.questions.length === 0 && declined.reads.length === 0,
     '允许模型不分配，拒绝无效题量或外部旧题');
+  const triggered = await run(async (_, user) => {
+    const context = JSON.parse(user);
+    return context.candidates ? '{"allocations":[]}'
+      : '{"questions":[{"stem":"触发后的新题","options":["甲","乙"],"answer":0}]}';
+  }, true);
+  ok(triggered.questions.length === 1 && triggered.reads.length === 1,
+    '补题已触发时，分配模型返回空计划仍会从可考目标出题');
 
   const usedAt = 1000;
   const day = 86_400_000;
@@ -1173,8 +1181,7 @@ try {
       return phase === 'offline' ? new Response(null, { status: 503 }) : Response.json([{ ...job, state: phase }]);
     }
     detailRequests++;
-    return detailRequests === 1 ? new Response(null, { status: 503 })
-      : Response.json({ ...job, state: phase, plan: { name: '测试计划' } });
+    return new Response(null, { status: 404 });
   };
   let progressed = false;
   let settled = false;
@@ -1187,9 +1194,7 @@ try {
   ok(progressed && !detailRequests, '运行中的分章进度只从任务列表读取');
   phase = 'done';
   await tickJobs(2000);
-  ok(!settled, '完成的分章遇到详情请求失败时继续等待');
-  await tickJobs(3000);
-  ok(settled && (await watched)?.plan?.name === '测试计划', '恢复连接后从详情取得分章结果');
+  ok(settled && (await watched)?.state === 'done' && !detailRequests, '分章从任务列表确认完成，无需请求任务详情');
 
 } finally {
   globalThis.fetch = originalFetch;

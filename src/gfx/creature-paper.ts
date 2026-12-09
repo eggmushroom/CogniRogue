@@ -28,6 +28,7 @@ let paperPass: PaperPass | null = null;
 
 type Box = { x0: number; y0: number; x1: number; y1: number };
 const boxes = new Map<string, Box>();
+const hatchPaths = new Map<string, { shade: Path2D; lines: Path2D }>();
 /**
  * 用路径的包围盒确定排线覆盖范围。控制点也计入，以免漏掉曲线的边角。
  */
@@ -57,6 +58,32 @@ function boxOf(d: string): Box {
   return b;
 }
 
+function hatchPath(d: string, box: Box, span: number, shade: number, gap: number) {
+  const key = d + ":" + shade + ":" + gap;
+  let cached = hatchPaths.get(key);
+  if (cached) return cached;
+  const { x: lx, y: ly } = PRINT_DIR;
+  const cx = (box.x0 + box.x1) / 2, cy = (box.y0 + box.y1) / 2;
+  const reach = span * 1.2, px = -ly, py = lx;
+  const off = (0.5 - shade) * span;
+  const bx = cx - lx * off, by = cy - ly * off;
+  const shadeArea = new Path2D();
+  shadeArea.moveTo(bx + px * reach, by + py * reach);
+  shadeArea.lineTo(bx - px * reach, by - py * reach);
+  shadeArea.lineTo(bx - px * reach - lx * reach, by - py * reach - ly * reach);
+  shadeArea.lineTo(bx + px * reach - lx * reach, by + py * reach - ly * reach);
+  shadeArea.closePath();
+  const lines = new Path2D();
+  for (let t = -reach; t <= reach; t += gap) {
+    const x = cx + px * t, y = cy + py * t;
+    lines.moveTo(x - lx * reach, y - ly * reach);
+    lines.lineTo(x + lx * reach, y + ly * reach);
+  }
+  cached = { shade: shadeArea, lines };
+  hatchPaths.set(key, cached);
+  return cached;
+}
+
 /**
  * 一个体块，版画做法。
  *
@@ -75,7 +102,6 @@ export function cut(d: string, fill: string, edge: string = P.ink, weight = 1.4,
   const shape = path(d);
   const b = boxOf(d);
   const span = Math.max(b.x1 - b.x0, b.y1 - b.y0) || 1;
-  const cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2;
   const { x: lx, y: ly } = PRINT_DIR;
   const pass = paperPass;
   const print = pass?.hatching ?? DEFAULT_HATCHING;
@@ -103,38 +129,18 @@ export function cut(d: string, fill: string, edge: string = P.ink, weight = 1.4,
 
   g.save();
   g.clip(shape);
-  const reach = span * 1.2;
-  const px = -ly, py = lx;
-
-  // 背光半边：过形体中心、垂直于光向的一条分界线，往背光方向铺开。
-  // shade 小于 0.5 时这条线往背光方向挪，排线只吃最深的那一片。
-  const off = (0.5 - shade) * span;
-  const bx = cx - lx * off, by = cy - ly * off;
-  g.beginPath();
-  g.moveTo(bx + px * reach, by + py * reach);
-  g.lineTo(bx - px * reach, by - py * reach);
-  g.lineTo(bx - px * reach - lx * reach, by - py * reach - ly * reach);
-  g.lineTo(bx + px * reach - lx * reach, by + py * reach - ly * reach);
-  g.closePath();
-  g.clip();
-  // 排线：小细节不排（一个带扣上排三道线只是噪点）。
-  if (span > print.minSpan && hatch) {
-    g.beginPath();
-    for (let t = -reach; t <= reach; t += print.gap) {
-      const ox = cx + px * t, oy = cy + py * t;
-      g.moveTo(ox - lx * reach, oy - ly * reach);
-      g.lineTo(ox + lx * reach, oy + ly * reach);
-    }
+  if (hatch && span > print.minSpan) {
+    const pattern = hatchPath(d, b, span, shade, print.gap);
+    g.save();
+    g.clip(pattern.shade);
     g.strokeStyle = HATCH_INK;
     g.lineWidth = HATCH_WEIGHT;
     g.globalAlpha *= print.ink;
-    g.stroke();
+    g.stroke(pattern.lines);
+    g.restore();
   }
-  g.restore();
 
   // 受光侧留白：整条边往背光方向挪，裁在形体内，露出来的就是纸色。
-  g.save();
-  g.clip(shape);
   g.lineWidth = weight * 1.5;
   g.translate(-lx * weight * 0.75, -ly * weight * 0.75);
   g.strokeStyle = edge === P.ink ? PAPER : edge;

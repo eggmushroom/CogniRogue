@@ -9,9 +9,8 @@ import { correctExtras, onceThisFight, rulesOf } from '../cards/powers';
 import { loseStamina } from '../infra/write';
 import { nextComboQuestion } from './play';
 import { refreshStudyTurnAvailability } from './questions';
-import { questionProgress, recordAnswer } from '../library/stagemem';
-import { regularMargin } from '../library/draw';
-import { completedStudyTopicSize, isRetired, neverAnswered, studyTopicLabel } from '../library/stage';
+import { recordAnswer } from '../library/stagemem';
+import { isRetired, neverAnswered, studyRefillTrigger, studyTopicLabel } from '../library/stage';
 import {
   addNote, appliedCardFace, buildSettlement, emptySettlement, planThorns, settle, viewOf,
 } from './settlement';
@@ -154,9 +153,8 @@ export function answer(choice: number) {
   // 题库可能回退到其他主题；按原题主题和洗牌前的选项序号记账。
   if (!G.endless || firstAttempt) {
     const firstStudyAnswer = G.practice?.study && neverAnswered(q);
-    const reachesPass = right && regularMargin(questionProgress(q.topic, qid)) === BAL.retireAt - 1;
-    const completedTopicSize = G.practice?.study && (firstStudyAnswer || reachesPass) ? completedStudyTopicSize(q) : undefined;
-    recordAnswer({ stageTopic: q.topic, qid, right, choice: originalChoice, completedTopicSize });
+    const refill = firstStudyAnswer && studyRefillTrigger(q);
+    recordAnswer({ stageTopic: q.topic, qid, right, choice: originalChoice, refill });
     if (G.practice?.study) {
       if (firstStudyAnswer || isRetired(q)) G.stageTopic = studyTopicLabel();
       refreshStudyTurnAvailability();

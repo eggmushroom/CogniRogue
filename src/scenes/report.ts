@@ -125,7 +125,7 @@ function drawRunGrowth(d: ReportData, x: number, y: number, w: number) {
     ['作答', attempts], ['答对加成', accuracy], ['推进', exploration], ['通关', victory],
   ] as const;
 
-  paperFace(x, y, w, 208, ARCHIVE.row, withAlpha(C.gold, 0.28));
+  paperFace(x, y, w, 208, ARCHIVE.row, withAlpha(C.lineHi, 0.5));
   const left = x + 24;
   const right = x + w - 24;
   text('本局经验', left, y + 30, { size: 19, color: C.ink2 });

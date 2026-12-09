@@ -5,7 +5,7 @@ import { curFloor } from '../core/map';
 import { stageOf } from '../core/model';
 import { drawArtIcon, type ArtIconName } from '../gfx/art/icons';
 import { battleFigure } from '../gfx/battle-ui';
-import { g, VW } from '../gfx/canvas';
+import { g, viewport, VW } from '../gfx/canvas';
 import { paperFace } from '../gfx/foreground';
 import { ARCHIVE, C, FONT_TITLE, UI_EDGE } from '../gfx/theme';
 import { drawHoverDetail, hoverLabel, text, type HoverDetail } from '../gfx/ui';
@@ -13,20 +13,16 @@ import { hover, onClick } from '../input';
 import { resetAnswerReviewScroll } from './overlay/answer-review';
 import { drawRelicStrip } from './relic-strip';
 
-export const RUN_HUD = { x: 0, y: 0, w: VW, h: 48 };
+export const RUN_HUD_HEIGHT = 48;
 const RELIC_LEFT = 24;
-const RELIC_TOP = RUN_HUD.h + 8;
-export const RUN_RELIC = { x: RELIC_LEFT + 16, y: RELIC_TOP + 16 };
+export const runTopbar = () => ({ x: viewport.x, y: viewport.y, w: viewport.w, h: RUN_HUD_HEIGHT });
+const hudBottom = () => viewport.y + RUN_HUD_HEIGHT;
+export const runRelic = () => ({ x: viewport.x + RELIC_LEFT + 16, y: hudBottom() + 24 });
 let relicDetail: HoverDetail | undefined;
 export const runRelicDetail = () => relicDetail;
-const CY = RUN_HUD.h / 2;
-const button = (x: number, w: number) => ({ x, y: 4, w, h: RUN_HUD.h - 8 });
-const RECORDS = button(1054, 70);
-const UNANSWERED = button(1126, 70);
-const MAP = button(1248, 46);
-const RELICS = button(1302, 68);
-export const RUN_DECK = button(1378, 88);
-const HOME = button(1530, 48);
+const button = (x: number, w: number) => ({ x, y: viewport.y + 4, w, h: RUN_HUD_HEIGHT - 8 });
+const rightButton = (x: number, w: number) => button(viewport.x + viewport.w - (VW - x), w);
+export const runDeck = () => rightButton(1378, 88);
 
 export function runHudProgress() {
   return { floor: G.endless ? G.endless.kills + 1 : curFloor(), ...runQuestionProgress() };
@@ -35,13 +31,14 @@ export function runHudProgress() {
 function control(box: ReturnType<typeof button>, icon: ArtIconName, label: string,
   available: boolean, run: () => void, count?: number, active = false, key = label) {
   const { x, y, w, h } = box;
+  const cy = y + h / 2;
   const lit = available && hover(x, y, w, h);
   paperFace(x, y, w, h,
     lit || active ? ARCHIVE.hover : ARCHIVE.inset, lit || active ? ARCHIVE.edge : UI_EDGE.divider, 1);
-  drawArtIcon(icon, x + (count === undefined ? w / 2 : 19), CY, 24, lit || active ? C.gold : C.ink2);
-  if (count !== undefined) battleFigure(count, x + w - 9, CY, { align: 'right', size: 19 });
+  drawArtIcon(icon, x + (count === undefined ? w / 2 : 19), cy, 24, lit || active ? C.gold : C.ink2);
+  if (count !== undefined) battleFigure(count, x + w - 9, cy, { align: 'right', size: 19 });
   if (available) onClick(x, y, w, h, run, key);
-  if (lit) hoverLabel(label, x + w / 2, RUN_HUD.h + 5);
+  if (lit) hoverLabel(label, x + w / 2, hudBottom() + 5);
 }
 
 function reviewAnswers() {
@@ -57,46 +54,50 @@ export function drawRunHud(interactive: boolean, mapVisible: boolean, showMap: (
   const chapter = G.practice?.study ? currentStudyChapter() : undefined;
   const title = G.endless ? '无尽测试' : G.practice && !G.practice.study ? '复习挑战' : stageOf(G.stage).name;
   const topic = chapter?.title ?? G.stageTopic;
+  const { x: left, y: top, w, h } = runTopbar();
+  const end = left + w;
+  const cy = top + h / 2;
 
   g.save();
   g.fillStyle = ARCHIVE.panel;
-  g.fillRect(0, 0, VW, RUN_HUD.h);
+  g.fillRect(left, top, w, h);
   g.fillStyle = ARCHIVE.edge;
-  g.fillRect(0, RUN_HUD.h - 3, VW, 1);
+  g.fillRect(left, top + h - 3, w, 1);
   g.fillStyle = ARCHIVE.backing;
-  g.fillRect(0, RUN_HUD.h - 2, VW, 2);
+  g.fillRect(left, top + h - 2, w, 2);
   g.fillStyle = UI_EDGE.divider;
-  for (const x of [208, 500, 1224, 1497]) g.fillRect(x, 11, 1, 25);
+  for (const x of [left + 208, left + 500, end - 376, end - 103]) g.fillRect(x, top + 11, 1, 25);
 
-  text(title, 24, topic ? 16 : CY, { size: 20, family: FONT_TITLE, weight: 700, maxW: 169 });
-  if (topic) text(topic, 24, 34, { size: 13, color: C.dim, maxW: 169 });
-  drawArtIcon('heart', 235, CY, 22, C.red);
-  battleFigure(`${Math.max(0, G.hp)}/${G.maxHp}`, 252, CY, { color: C.red, size: 20 });
-  drawArtIcon('coin', 350, CY, 22, C.gold);
-  battleFigure(G.gold, 368, CY, { color: C.gold, size: 20 });
-  drawArtIcon(G.endless ? 'turn' : 'floor', 443, CY, 20, C.ink2);
-  battleFigure(floor, 458, CY, { size: 19 });
-  if (ready && hover(428, 4, 65, 40)) hoverLabel(G.endless ? '场次' : '当前层', 459, RUN_HUD.h + 5);
+  text(title, left + 24, topic ? top + 16 : cy, { size: 20, family: FONT_TITLE, weight: 700, maxW: 169 });
+  if (topic) text(topic, left + 24, top + 34, { size: 13, color: C.dim, maxW: 169 });
+  drawArtIcon('heart', left + 235, cy, 22, C.red);
+  battleFigure(`${Math.max(0, G.hp)}/${G.maxHp}`, left + 252, cy, { color: C.red, size: 20 });
+  drawArtIcon('coin', left + 350, cy, 22, C.gold);
+  battleFigure(G.gold, left + 368, cy, { color: C.gold, size: 20 });
+  drawArtIcon(G.endless ? 'turn' : 'floor', left + 443, cy, 20, C.ink2);
+  battleFigure(floor, left + 458, cy, { size: 19 });
+  if (ready && hover(left + 428, top + 4, 65, 40)) hoverLabel(G.endless ? '场次' : '当前层', left + 459, hudBottom() + 5);
   if (G.endless) {
-    control(button(513, 44), 'close', '结束测试', interactive && canEndTest(), requestEndTest);
+    control(button(left + 513, 44), 'close', '结束测试', interactive && canEndTest(), requestEndTest);
   }
 
-  control(RECORDS, 'records', '本局已答', ready && (answered > 0 || G.runAnswers.length > 0), reviewAnswers, answered);
-  drawArtIcon('ask', UNANSWERED.x + 19, CY, 21, C.dim);
-  battleFigure(unanswered, UNANSWERED.x + UNANSWERED.w - 9, CY, { align: 'right', size: 19, color: C.dim });
-  if (ready && hover(UNANSWERED.x, UNANSWERED.y, UNANSWERED.w, UNANSWERED.h)) {
-    hoverLabel('尚未作答', UNANSWERED.x + UNANSWERED.w / 2, RUN_HUD.h + 5);
+  control(rightButton(1054, 70), 'records', '本局已答', ready && (answered > 0 || G.runAnswers.length > 0), reviewAnswers, answered);
+  const unansweredBox = rightButton(1126, 70);
+  drawArtIcon('ask', unansweredBox.x + 19, cy, 21, C.dim);
+  battleFigure(unanswered, unansweredBox.x + unansweredBox.w - 9, cy, { align: 'right', size: 19, color: C.dim });
+  if (ready && hover(unansweredBox.x, unansweredBox.y, unansweredBox.w, unansweredBox.h)) {
+    hoverLabel('尚未作答', unansweredBox.x + unansweredBox.w / 2, hudBottom() + 5);
   }
   if (G.map.length) {
     const preview = mapVisible && G.screen === 'battle';
     const canView = ready || (interactive && G.screen === 'battle' && G.panel.k === 'reward' && !G.busy);
-    control(MAP, 'map', preview ? '关闭路线图' : '路线图', canView, showMap, undefined, preview, preview ? '收起地图' : '路线图');
+    control(rightButton(1248, 46), 'map', preview ? '关闭路线图' : '路线图', canView, showMap, undefined, preview, preview ? '收起地图' : '路线图');
   }
-  control(RELICS, 'bag', '查看宝物', ready, () => { G.panel = { k: 'relics' }; }, G.powers.length);
-  control(RUN_DECK, 'cards', '查看牌组', ready, () => { G.panel = { k: 'deck' }; }, G.deck.length, false, 'deck');
-  control(HOME, 'home', '回到首页', interactive && canReturnHome(), requestReturnHome);
+  control(rightButton(1302, 68), 'bag', '查看宝物', ready, () => { G.panel = { k: 'relics' }; }, G.powers.length);
+  control(runDeck(), 'cards', '查看牌组', ready, () => { G.panel = { k: 'deck' }; }, G.deck.length, false, 'deck');
+  control(rightButton(1530, 48), 'home', '回到首页', interactive && canReturnHome(), requestReturnHome);
   g.restore();
 
-  relicDetail = drawRelicStrip(G.powers, RELIC_LEFT, RELIC_TOP, VW - RELIC_LEFT * 2, ready);
+  relicDetail = drawRelicStrip(G.powers, left + RELIC_LEFT, hudBottom() + 8, w - RELIC_LEFT * 2, ready);
   if (relicDetail) drawHoverDetail(relicDetail);
 }

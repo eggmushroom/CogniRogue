@@ -51,19 +51,27 @@ export const canAsk = (id: CardId | null | undefined): boolean =>
 
 function canPlan() {
   return G.screen === 'battle' && !!G.enemy && G.panel.k === 'none'
-    && !G.busy && !G.pending && !G.combo && G.stamina > 0;
+    && !G.busy && !G.pending && !G.combo;
 }
 
 export function toggleCard(idx: number): boolean {
-  if (!canPlan() || !canAsk(G.hand[idx])) return false;
+  if (!canPlan()) return false;
   const at = G.selected.indexOf(idx);
-  if (at >= 0) G.selected.splice(at, 1);
-  else G.selected.push(idx);
+  if (at >= 0) {
+    G.selected.splice(at, 1);
+    return true;
+  }
+  if (G.stamina <= 0 || !canAsk(G.hand[idx])) return false;
+  G.selected.push(idx);
   return true;
 }
 
+export function canSubmitCombo(): boolean {
+  return canPlan() && G.stamina > 0 && G.selected.length > 0 && G.selected.every((idx) => canAsk(G.hand[idx]));
+}
+
 export function submitCombo(): boolean {
-  if (!canPlan() || !G.selected.length || !G.selected.every((idx) => canAsk(G.hand[idx]))) return false;
+  if (!canSubmitCombo()) return false;
   G.combo = {
     slots: G.selected.slice(),
     cards: G.selected.map((idx) => ({ id: G.hand[idx], result: 'pending' })),
@@ -78,7 +86,7 @@ export function submitCombo(): boolean {
 
 /** 单张也是同一条队列；供调试、模拟与规则探针使用。 */
 export function askCard(idx: number): boolean {
-  if (!canPlan() || !canAsk(G.hand[idx])) return false;
+  if (!canPlan() || G.stamina <= 0 || !canAsk(G.hand[idx])) return false;
   G.selected = [idx];
   return submitCombo();
 }

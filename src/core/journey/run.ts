@@ -201,7 +201,7 @@ export function enterNode(key: string): boolean {
   const [r, i] = key.split(':').map(Number);
   const nd = G.map[r][i];
   G.node = nd;
-  G.seen[key] = true;
+  G.seen = { ...G.seen, [key]: true };
   if (nd.type === 'rest') G.panel = { k: 'rest' };
   else if (nd.type === 'event') G.panel = { k: 'event', ev: drawEvent() };
   else if (nd.type === 'shop') openShop();

@@ -19,7 +19,6 @@
 | `discard.wav` | `card-place-4.ogg` + `card-place-3.ogg` | 回合末弃牌落堆：牌叠的闷落与纸边收尾，每批一次 |
 | `guard.wav` | 项目原创合成 | 随盾牌变色徐徐展开、淡出的暖色闪光，无钟鸣或碰撞 |
 | `heal.wav` | `magic1.wav` | 玩家回血 |
-| `fizzle.wav` | `match-light-01.wav` | 焰灭效果 |
 | `verdict-right.wav` | 项目原创合成 | 对勾盖章：两下轻柔上扬的木质音 |
 | `verdict-wrong.wav` | 项目原创合成 | 错叉盖章：一下短而低的闷声 |
 | `victory.wav` | `metal-ringing.wav` | 战斗胜利 |

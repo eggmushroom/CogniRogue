@@ -1,5 +1,5 @@
 import type { Question } from '../../core/model';
-import { VH, VW } from '../../gfx/canvas';
+import { viewport } from '../../gfx/canvas';
 import { drawMarkdown, layoutMarkdown } from '../../gfx/markdown';
 import { ARCHIVE, C, FONT_NUM, UI_EDGE, withAlpha } from '../../gfx/theme';
 import { paperFace } from '../../gfx/foreground';
@@ -73,7 +73,7 @@ function drawQuestionDetail(record: ReviewEntry, { question, missing, retry }: Q
   for (const opt of options) {
     paperFace(left, cy, width, opt.h, ARCHIVE.inset, opt.mark ? withAlpha(opt.color, 0.58) : UI_EDGE.control);
     const mid = cy + opt.h / 2;
-    if (opt.letter) text(opt.letter, left + optionPad, mid, { size: 19, color: C.gold, family: FONT_NUM });
+    if (opt.letter) text(opt.letter, left + optionPad, mid, { size: 19, color: C.ink2, family: FONT_NUM });
     drawMarkdown(opt.md, left + optionPad + letterW, mid - opt.md.h / 2);
     if (opt.mark) text(opt.mark, left + width - optionPad, mid, { size: 18, weight: 600, color: opt.color, align: 'right' });
     cy += opt.h + 10;
@@ -83,7 +83,7 @@ function drawQuestionDetail(record: ReviewEntry, { question, missing, retry }: Q
     cy += 34;
   }
   if (explain.h) {
-    text('解析', left, cy + 20, { size: 20, weight: 600, color: C.gold });
+    text('解析', left, cy + 20, { size: 20, weight: 600, color: C.ink });
     drawMarkdown(explain, left, cy + 42, C.ink2);
   }
   view.restore();
@@ -96,7 +96,7 @@ export function drawAnswerReview<T extends ReviewEntry>(
 ) {
   const x = MENU_X, y = MENU_Y, w = MENU_W, h = MENU_H;
   const left = x + MENU_PAD, width = w - 2 * MENU_PAD;
-  onDismiss(0, 0, VW, VH, close, '作答详情遮罩');
+  onDismiss(viewport.x, viewport.y, viewport.w, viewport.h, close, '作答详情遮罩');
   onBlock(x, y, w, h, '作答详情窗口');
   menuFrame(x, y, w, h, '作答详情', { sub: subtitle, exit: { kind: 'close', run: close } });
 
@@ -117,7 +117,7 @@ export function drawAnswerReview<T extends ReviewEntry>(
   }
   const top = y + (run.retry ? 230 : 184), footer = y + h - 76;
   drawQuestionDetail(record, lookup(record), left, top, width, footer - 26 - top, wheel);
-  cutRule(left, footer - 16, width, C.gold, 0.18);
+  cutRule(left, footer - 16, width, C.lineHi, 0.4);
   const mid = x + w / 2;
   action(mid - 176, footer, 112, MENU_BUTTON_H, '上一题', () => selectReviewEntry(run, run.index - 1),
     'ghost', { size: 18, disabled: run.index === 0 });

@@ -59,7 +59,8 @@ function refillCandidates(mem: TopicMem, questions: readonly Question[], retired
 export async function generateRefill(llm: Llm, mem: TopicMem, questions: readonly Question[], retired: ReadonlySet<string>,
   candidateLimit: number, existingQuestionIds: ReadonlySet<string>, read: (sectionId: string) => string | null,
   onModelRequest?: (hasSource: boolean) => void,
-  lifecycle: { passed: ReadonlyMap<string, PassedQuestionCycle>; cooling: ReadonlySet<string> } = { passed: new Map(), cooling: new Set() }): Promise<TopicResult> {
+  lifecycle: { passed: ReadonlyMap<string, PassedQuestionCycle>; cooling: ReadonlySet<string> } = { passed: new Map(), cooling: new Set() },
+  triggered = false): Promise<TopicResult> {
   const { passed, cooling } = lifecycle;
   const candidates = refillCandidates(mem, questions, retired, passed, cooling);
   const result: TopicResult = { questions: [], sources: new Map(), dropped: [], duplicates: 0, rounds: 0, reads: [] };
@@ -71,7 +72,8 @@ export async function generateRefill(llm: Llm, mem: TopicMem, questions: readonl
       candidates: candidates.map(({ knowledgeId, label, covered, availableQuestions, recentAnswers }) => ({
         knowledgeId, label, covered, availableQuestions, recentAnswers,
       })) });
-    const parsed = parseJsonReply(await llm.ask(ALLOCATION_RULES, user)) as { allocations?: unknown[] };
+    const rules = triggered ? ALLOCATION_RULES + '\n本轮已触发补题，请至少分配一个知识点。' : ALLOCATION_RULES;
+    const parsed = parseJsonReply(await llm.ask(rules, user)) as { allocations?: unknown[] };
     if (!Array.isArray(parsed?.allocations)) throw new Error('补题模型未返回有效的 allocations 数组');
     const seen = new Set<string>();
     const rows = parsed.allocations.map((item) => {
@@ -89,6 +91,10 @@ export async function generateRefill(llm: Llm, mem: TopicMem, questions: readonl
       seen.add(id);
       return { candidate, count, previousQuestionId: example?.questionId };
     });
+    if (triggered && !rows.length) {
+      const candidate = candidates.find(row => !row.covered) ?? candidates[0]!;
+      rows.push({ candidate, count: candidateLimit, previousQuestionId: undefined });
+    }
     finish('ok', { allocated: rows.reduce((total, row) => total + row.count, 0), groups: rows.length });
     return rows;
   });

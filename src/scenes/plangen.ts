@@ -4,9 +4,11 @@ import { AGENTIC_OVERLAP_CHARS, AGENTIC_WINDOW, MAX_AGENTIC_WINDOW, MIN_AGENTIC_
 import {
   importDocumentTopics, readBank, refreshDocuments, refreshRemoteBanks, serviceInfo, remoteDocument, resetRemoteDocument, deleteRemoteDocument, startGenerate, startPlan, uploadDoc,
 } from '../core/library';
-import type { PdfExtraction, PlanRemote } from '../core/library';
+import type { DocumentSnapshot, PdfExtraction } from '../core/library';
 import { pickFile } from './filepick';
-import { jobFailureReason, jobsSnapshot, registerJobs, watchJob } from './jobstate';
+import { jobFailureReason, observeJob, refreshJobsSoon, registerJobs } from './jobstate';
+
+let stopFollowingPlan: (() => void) | undefined;
 
 const fresh = (docId: string, name: string): PlanView => ({
   docId, name, tier: '', chars: 0, topics: [], notes: [],
@@ -16,6 +18,7 @@ const fresh = (docId: string, name: string): PlanView => ({
 
 /** 面板上的数据一直是同一份对象：界面每帧重画，改它就是刷新。 */
 function show(v: PlanView) {
+  stopFollowingPlan?.();
   G.panel = { k: 'plan', data: v, returnPage: panelOf('pack')?.page };
 }
 
@@ -38,6 +41,8 @@ function pdfWarning(report?: PdfExtraction): string {
 export function closePlan() {
   const p = panelOf('plan');
   if (!p) return;
+  stopFollowingPlan?.();
+  stopFollowingPlan = undefined;
   const page = p.returnPage;
   const parent = G.panel = { k: 'pack', msg: '', ok: true, page };
   if (page && p.data.docId === page.bankId) {
@@ -58,27 +63,13 @@ export async function openSavedDocument(docId: string) {
 
 async function loadDocument(v: PlanView) {
   const [saved, info] = await Promise.all([remoteDocument(v.docId), serviceInfo()]);
-  if (!saved) { fail(v, '文档暂时无法读取，请重试'); return; }
-  v.name = saved.name;
-  v.chars = saved.chars;
-  v.pdfWarning = pdfWarning(saved.pdfExtraction);
+  if (panelOf('plan')?.data !== v) return;
+  if (!saved) { fail(v, saved === null ? '文档已删除' : '文档暂时无法读取，请重试'); return; }
+  applyDocument(v, saved);
   v.canAgentic = !!info?.canGenerate;
-  if (saved.plan) {
-    apply(v, saved.plan, saved.planId);
-    v.imported = !!saved.planId && saved.importedPlanId === saved.planId;
-  }
   if (saved.job) {
-    v.busy = 'plan';
-    v.msg = saved.job.title;
-    const result = await watchJob(saved.job.id, (job) => { v.msg = job.progress?.label ?? job.title; });
-    v.busy = '';
-    if (!result) { fail(v, '任务未完成，可从已保存的文档重试'); return; }
-    if (result.state === 'fail') { fail(v, jobFailureReason(result)); return; }
-    await loadDocument(v);
-    return;
+    followPlan(v, saved.job.id, saved.job.title);
   }
-  v.busy = '';
-  if (!saved.plan) v.msg = '尚未划分主题';
 }
 
 /** 换一种切法。`agentic` 会调模型，所以只有玩家点它才会走到这儿。 */
@@ -125,10 +116,6 @@ export async function approvePlan(v: PlanView) {
   void refreshDocuments();
 }
 
-export function documentJobs(v: PlanView) {
-  return jobsSnapshot().filter((job) => job.bankId === v.docId);
-}
-
 export function requestDocumentAction(action: 'reset' | 'delete') {
   if (G.panel.k !== 'plan' || G.panel.data.busy || !G.panel.data.docId) return;
   G.panel.data.confirmAction = action;
@@ -152,13 +139,12 @@ export async function confirmDocumentAction() {
     view.msg = result.error ?? '操作失败';
     return;
   }
+  refreshJobsSoon();
   if (action === 'reset') {
-    view.confirmAction = undefined;
-    view.busy = '';
-    view.ok = true;
-    view.msg = '已重置；原文件仍保留';
+    Object.assign(view, fresh(view.docId, view.name), { confirmAction: undefined, busy: 'plan' });
     await refreshRemoteBanks();
     await loadDocument(view);
+    if (view.ok && !view.planId) view.msg = '已重置，可重新划分原文档';
     return;
   }
   await Promise.all([refreshDocuments(), refreshRemoteBanks()]);
@@ -169,12 +155,13 @@ export async function generateSelectedTopics(v: PlanView, selected: number[]) {
   if (v.busy || !v.imported || !v.canAgentic || !selected.length) return;
   v.busy = 'submit';
   v.msg = '提交出题任务…';
-  const result = await startGenerate(v.docId, v.planId, selected);
+  const topics = selected.map(index => v.topics[index].id);
+  const result = await startGenerate(v.docId, v.planId, topics);
   if (!result.ok) { fail(v, result.error ?? '无法提交出题任务'); return; }
   if (!result.jobs?.length) {
     v.busy = '';
     v.ok = true;
-    v.msg = '所选主题当前没有补题名额';
+    v.msg = '请先作答上一批新题中的至少一道';
     return;
   }
   registerJobs(result.jobs);
@@ -204,7 +191,7 @@ export async function startDocFlow() {
   v.pdfWarning = pdfWarning(up.pdfExtraction);
   void refreshDocuments();
   await loadDocument(v);
-  if (v.planId || !v.ok || G.panel.k !== 'plan' || G.panel.data !== v) return;
+  if (v.busy || v.planId || !v.ok || panelOf('plan')?.data !== v) return;
   await runPlan(v, 'auto');
 }
 
@@ -213,53 +200,64 @@ async function runPlan(v: PlanView, mode: 'auto' | 'fixed' | 'agentic') {
   v.ok = true;
   const label = mode === 'agentic' ? '模型分章' : '解析文档主题';
   v.msg = `${label}…`;
-  const started = await startPlan(v.docId, mode, v.name, v.agenticWindow, v.agenticOverlapChars);
+  const started = await startPlan(v.docId, mode, v.agenticWindow, v.agenticOverlapChars);
   if (!started.ok || !started.job) {
     fail(v, started.error ?? '划分任务起不来。');
     return;
   }
 
-  const st = await watchJob(started.job, (job) => {
-    v.msg = `${job.progress?.label ?? label}… ${Math.round(job.ms / 1000)} 秒`;
-  });
-  if (!st) {
-    fail(v, '暂时无法获取进度，请稍后查看任务');
-    return;
-  }
-  if (st.state === 'fail') { fail(v, jobFailureReason(st)); return; }
-  if (!st.plan) {
-    fail(v, `${label}失败，请重试或更换文档`);
-    return;
-  }
-  apply(v, st.plan, started.planId ?? '');
-  if (st.plan.tier === 'fixed' && mode === 'auto') v.msg = '未识别到目录主题，已按段落划分';
-  void refreshDocuments();
+  if (panelOf('plan')?.data === v) followPlan(v, started.job, label, mode === 'auto');
 }
 
-function apply(v: PlanView, plan: PlanRemote, planId: string) {
-  v.tier = plan.tier;
-  if (plan.agenticWindow) v.agenticWindow = plan.agenticWindow;
-  if (plan.tier === 'agentic') {
+function followPlan(v: PlanView, id: string, label: string, automatic = false) {
+  v.busy = 'plan';
+  v.msg = `${label}…`;
+  stopFollowingPlan?.();
+  stopFollowingPlan = observeJob(id, async job => {
+    if (panelOf('plan')?.data !== v) return true;
+    if (!job || job.state === 'fail') {
+      fail(v, job ? jobFailureReason(job) : '任务已移除，请查看文档状态');
+      return true;
+    }
+    if (job.state !== 'done') {
+      v.msg = `${job.progress?.label ?? label}… ${Math.round(job.ms / 1000)} 秒`;
+      return false;
+    }
+
+    v.msg = '分章已完成，正在读取结果…';
+    const saved = await remoteDocument(v.docId);
+    if (panelOf('plan')?.data !== v) return true;
+    if (saved === undefined) return false;
+    if (saved === null) fail(v, '文档已删除');
+    else if (saved.job) followPlan(v, saved.job.id, saved.job.title);
+    else {
+      applyDocument(v, saved);
+      if (automatic && v.tier === 'fixed' && (!job.planId || job.planId === saved.planId)) {
+        v.msg = '未识别到目录主题，已按段落划分';
+      }
+    }
+    void refreshDocuments();
+    return true;
+  });
+}
+
+function applyDocument(v: PlanView, saved: DocumentSnapshot) {
+  const { plan } = saved;
+  v.name = saved.name;
+  v.chars = plan?.chars || saved.chars;
+  v.pdfWarning = pdfWarning(saved.pdfExtraction);
+  v.tier = plan?.tier ?? '';
+  if (plan?.agenticWindow) v.agenticWindow = plan.agenticWindow;
+  if (plan?.tier === 'agentic') {
     // 旧分章计划按窗口的 10% 重叠，当时没有单独保存这个值。
     v.agenticOverlapChars = plan.agenticOverlapChars ?? Math.floor(v.agenticWindow / 10);
   }
-  v.chars = plan.chars || v.chars;
-  v.topics = plan.topics.map((t) => ({
-    id: t.id,
-    title: t.title,
-    chars: t.chars,
-    ...(t.pageFrom ? { pageFrom: t.pageFrom, pageTo: t.pageTo } : {}),
-    summary: t.summary,
-    summarized: t.summarized,
-    ...(t.subtopics?.length ? { subtopics: t.subtopics.map((sub) => ({
-      title: sub.title, summary: sub.summary, ...(sub.pageFrom ? { pageFrom: sub.pageFrom, pageTo: sub.pageTo } : {}),
-    })) } : {}),
-    ...(t.merged && t.merged > 1 ? { merged: t.merged } : {}),
-    ...(t.sim !== undefined ? { sim: t.sim } : {}),
-  }));
-  v.notes = plan.notes.slice();
-  v.planId = planId;
+  v.topics = plan?.topics ?? [];
+  v.notes = plan?.notes ?? [];
+  v.planId = plan ? saved.planId : '';
+  v.imported = !!v.planId && saved.importedPlanId === v.planId;
+  v.selected.clear();
   v.busy = '';
   v.ok = true;
-  v.msg = '';
+  v.msg = plan ? '' : '尚未划分主题';
 }

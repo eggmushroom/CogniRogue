@@ -6,8 +6,7 @@
  * 玩家仍可用随程序的英语题库。所以这里的每个函数失败都返回空值，不抛。
  */
 import { AGENTIC_OVERLAP_CHARS, AGENTIC_WINDOW } from '../model/plan';
-import type { QuestionBank, QuestionSource, QuestionSourceSection } from '../model/types';
-import type { StudyRefillCandidate } from './prefetch';
+import type { PlanTopicView, QuestionBank, QuestionSource, QuestionSourceSection } from '../model/types';
 
 /**
  * 服务地址由 `main.ts` 按页面来源设置：
@@ -230,10 +229,6 @@ export async function remoteAnswerRun(bankId: string, runId: string): Promise<Re
   } catch { return null; }
 }
 
-export function requestStudyRefill(bankId: string, topics: readonly StudyRefillCandidate[]) {
-  return postJson<{ ok: boolean; jobs?: JobState[]; deferred?: boolean; reason?: 'model' }>('/api/study/refill', { bankId, topics }, 8000, '预补题服务没有响应');
-}
-
 export async function importRemoteBank(text: string): Promise<{ ok: boolean; id?: string; name?: string; error?: string }> {
   return postJson('/api/banks/import', { text }, 20_000,
     '题库没有保存，请先启动本机服务。');
@@ -304,9 +299,16 @@ export async function remoteDocuments(): Promise<RemoteDocument[]> {
   } catch { return []; }
 }
 
-export async function remoteDocument(id: string): Promise<(RemoteDocument & { plan?: PlanRemote; job?: JobState }) | null> {
-  const r = await get('/api/docs/' + encodeURIComponent(id), 5000);
-  return r ? await r.json() : null;
+export type DocumentSnapshot = RemoteDocument & { plan?: PlanRemote | null; job?: JobState | null };
+
+/** null 表示文档已不存在，undefined 表示本次未读到。 */
+export async function remoteDocument(id: string): Promise<DocumentSnapshot | null | undefined> {
+  const r = await get('/api/docs/' + encodeURIComponent(id), 5000, true);
+  if (r?.status === 404) return null;
+  try {
+    const snapshot = await r?.json() as DocumentSnapshot | undefined;
+    return snapshot?.docId === id ? snapshot : undefined;
+  } catch { return undefined; }
 }
 
 
@@ -314,7 +316,7 @@ async function mutateDocument(id: string, method: 'POST' | 'DELETE'): Promise<Su
   if (!await serviceCompatible()) return { ok: false, error: '本机服务没有响应' };
   try {
     const r = await fetch(serviceBase() + '/api/docs/' + encodeURIComponent(id) + (method === 'POST' ? '/reset' : ''), {
-      method, signal: AbortSignal.timeout(10_000),
+      method, signal: AbortSignal.timeout(45_000),
     });
     const data = await r.json().catch(() => null) as { detail?: string } | null;
     return r.ok ? { ok: true } : { ok: false, error: data?.detail ?? `请求失败（${r.status}）` };
@@ -423,7 +425,7 @@ export async function importDocumentTopics(docId: string, plan: string): Promise
   return postJson<SubmitResult>(`/api/docs/${encodeURIComponent(docId)}/topics`, { plan }, 5000, '本机服务没有响应');
 }
 
-export async function startGenerate(docId: string, plan: string, topics: number[]) {
+export async function startGenerate(docId: string, plan: string, topics: string[]) {
   return postJson<SubmitResult & { jobs?: JobState[] }>('/api/generate', { docId, plan, topics }, 15_000,
     '本机服务没有响应');
 }
@@ -434,39 +436,18 @@ export function retryGeneration(id: string) {
     '本机服务没有响应，请稍后再试。');
 }
 
-/** 一份划分计划：和 `tools/gen/plan.ts` 的 `Plan` 同形，只取界面要用的字段。 */
-export interface PlanTopicRemote {
-  id: string;
-  title: string;
-  from: number;
-  to: number;
-  chars: number;
-  pageFrom?: number;
-  pageTo?: number;
-  summary: string;
-  subtopics?: Array<{ title: string; from: number; to: number; chars: number; pageFrom?: number; pageTo?: number; summary: string }>;
-  summarized: 'model' | 'none';
-  merged?: number;
-  sim?: number;
-}
-
 export interface PlanRemote {
-  v: number;
-  name: string;
   tier: 'toc' | 'agentic' | 'fixed';
-  size: number;
-  depth: number;
   agenticWindow?: number;
   agenticOverlapChars?: number;
   chars: number;
-  topics: PlanTopicRemote[];
+  topics: PlanTopicView[];
   notes: string[];
 }
 
 export interface PlanStart {
   ok: boolean;
   job?: string;
-  planId?: string;
   error?: string;
 }
 
@@ -475,10 +456,10 @@ export interface PlanStart {
  * `agentic` 要玩家先授权（它会调模型），`fixed` 是永远可用的兜底。
  */
 export async function startPlan(
-  docId: string, mode: 'auto' | 'toc' | 'fixed' | 'agentic', name: string,
+  docId: string, mode: 'auto' | 'toc' | 'fixed' | 'agentic',
   agenticWindow = AGENTIC_WINDOW, agenticOverlapChars = AGENTIC_OVERLAP_CHARS,
 ): Promise<PlanStart> {
-  return postJson<PlanStart>('/api/plan', { docId, mode, name, agenticWindow, agenticOverlapChars }, 15_000,
+  return postJson<PlanStart>('/api/plan', { docId, mode, agenticWindow, agenticOverlapChars }, 15_000,
     '服务没有回答 —— 先跑 npm run serve。');
 }
 
@@ -498,7 +479,7 @@ export interface JobFailure {
 export interface JobState {
   id: string;
   state: 'queued' | 'running' | 'done' | 'fail';
-  taskType: 'plan' | 'generate' | 'update' | 'review';
+  taskType: 'plan' | 'generate' | 'review';
   title: string;
   bankId?: string | null;
   planId?: string | null;
@@ -509,12 +490,10 @@ export interface JobState {
   tail: string;
   traceId?: string;
   retryOfJobId?: string;
-  trigger?: 'topic-complete' | 'topic-low-water';
+  trigger?: 'study-refill';
   failure?: JobFailure;
   progress?: { phase: string; completed: number; total: number; label?: string; written?: number };
   activity?: JobActivity[];
-  /** 计划任务跑完时带回来的一份计划。 */
-  plan?: PlanRemote;
 }
 
 export function jobTraceUrl(traceId: string): string {
@@ -527,16 +506,6 @@ export async function serviceJobs(ms = 3000): Promise<JobState[] | null> {
   try {
     const rows = (await r.json()) as unknown;
     return Array.isArray(rows) ? rows as JobState[] : null;
-  } catch {
-    return null;
-  }
-}
-
-export async function jobState(id: string, ms = 8000): Promise<JobState | null> {
-  const r = await get('/api/jobs/' + encodeURIComponent(id), ms);
-  if (!r) return null;
-  try {
-    return (await r.json()) as JobState;
   } catch {
     return null;
   }

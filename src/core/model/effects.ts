@@ -4,12 +4,12 @@ interface EffDef { key: Eff; name: string; color: string }
 
 /** 视觉风格，不参与任何数值或卡牌类别的判定。 */
 export const EFFS: Record<Eff, EffDef> = {
-  strike: { key: 'strike', name: '猛击', color: '#e08048' },
-  pierce: { key: 'pierce', name: '洞察', color: '#4fd6cf' },
-  guard: { key: 'guard', name: '巩固', color: '#6f9ee8' },
-  drain: { key: 'drain', name: '内化', color: '#d06fa8' },
-  chain: { key: 'chain', name: '串联', color: '#e0a84c' },
-  focus: { key: 'focus', name: '专注', color: '#a78bfa' },
+  strike: { key: 'strike', name: '猛击', color: '#cb865d' },
+  pierce: { key: 'pierce', name: '洞察', color: '#62c3be' },
+  guard: { key: 'guard', name: '巩固', color: '#80a2d7' },
+  drain: { key: 'drain', name: '内化', color: '#c27da6' },
+  chain: { key: 'chain', name: '串联', color: '#cba361' },
+  focus: { key: 'focus', name: '专注', color: '#9378e3' },
 };
 
 export const baseAmount = (amount?: CardAmount): number =>

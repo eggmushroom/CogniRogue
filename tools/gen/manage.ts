@@ -67,8 +67,6 @@ export async function retryCandidate(requestFile: string, complete: string) {
   report.reviewed[index] = { ...verdict!, question, knowledge: entry.knowledge, candidateId: request.candidateId };
   const files = [];
   if (verdict?.verdict === 'pass') {
-    const activeBefore = (parseQuestionBank(existing).byTopic[request.topicId] ?? []).filter(q => !q.disabled).length;
-    mem.refillBase ??= activeBefore || 1;
     recordApprovedQuestions(mem, [question]);
     files.push({ target: request.bank, content: pack }, ...changedTopicMemFiles(request.memory, mem));
   }
@@ -82,13 +80,24 @@ export async function retryCandidate(requestFile: string, complete: string) {
 
 export function commitQuestionEdit(bank: string, memory: string, topicId: string, oldId: string, draft: GenQuestion, text: string) {
   const mem = readTopicMem(memory, '', '', topicId);
-  const files = [{ target: bank, content: text }];
-  const knowledge = mem.knowledge[draft.knowledgeId];
-  const previous = knowledge?.questions[oldId];
-  if (previous && draft.qid !== oldId) {
-    knowledge.questions[draft.qid] = { ...previous, stem: draft.stem, options: draft.options, answer: draft.answer };
-    if (knowledge.stem === previous.stem) knowledge.stem = draft.stem;
-    files.push(...changedTopicMemFiles(memory, mem).filter(file => file.target === join(memory, `${topicId}.questions.json`)));
+  const files: Array<{ target: string; content: string }> = [];
+  if (draft.qid !== oldId) {
+    const knowledge = mem.knowledge[draft.knowledgeId];
+    const previous = knowledge?.questions[oldId];
+    if (previous) {
+      knowledge.questions[draft.qid] = { ...previous, stem: draft.stem, options: draft.options, answer: draft.answer };
+      if (knowledge.stem === previous.stem) knowledge.stem = draft.stem;
+      files.push(...changedTopicMemFiles(memory, mem).filter(file => file.target === join(memory, `${topicId}.questions.json`)));
+    }
+    const batchFile = join(memory, `${topicId}.batch.json`);
+    if (existsSync(batchFile)) {
+      const batch = JSON.parse(readFileSync(batchFile, 'utf8')) as { after: number; qids: string[] };
+      if (batch.qids.includes(oldId) && !batch.qids.includes(draft.qid)) {
+        // An edited question can satisfy the same batch. Keep attempts on its archived version valid.
+        batch.qids.push(draft.qid);
+        files.push({ target: batchFile, content: JSON.stringify(batch) + '\n' });
+      }
+    }
   }
-  commitFiles(bank, files);
+  commitFiles(bank, [...files, { target: bank, content: text }]);
 }

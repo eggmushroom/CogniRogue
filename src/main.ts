@@ -1,8 +1,10 @@
 import './style.css';
 import { SHIPPED_PACK } from './core/builtin';
 import { EFFS } from './core/model';
-import { beginFrame, g, initCanvas, toLogic, VH, VW } from './gfx/canvas';
+import { beginFrame, g, initCanvas, toLogic, viewport } from './gfx/canvas';
 import { loadArt } from './gfx/assets';
+import { archiveBackdrop, drawMotes } from './gfx/backdrop';
+import { mapDesk } from './gfx/map-backdrop';
 import { battleBackdrop, titleBackdrop } from './gfx/stage-backdrop';
 import * as FX from './gfx/fx';
 import { bindBattleAudio, playBattleSound, playCardSound, playGuardGlow } from './gfx/battle-audio';
@@ -15,19 +17,18 @@ import { after } from './core/infra/schedule';
 import { finishAnswerUpload, initBank, initStudyMemory, refreshDocuments, refreshRemoteBanks, sendAnswers, serviceOnline, setServiceBase, takeAnswerUpload } from './core/library';
 import { setSettleHandler } from './core/combat';
 import { settlePending, syncStudyQuestions } from './core/journey';
-import { prefetchStudyTopics } from './core/journey/prefetch';
 import {
-  DISCARD_TO, ENEMY, enemyAttackStyle, enemyHand, enemyTarget, heroHand, heroHitTarget, heroTarget, heroWardTarget,
+  discardTarget, enemyAttackStyle, enemyGround, enemyHand, enemyTarget, heroHand, heroHitTarget, heroTarget, heroWardTarget,
   animateQuestion, drawBattleForeground, drawBattleTooltip,
-  markCardHandChange, resetBattleView, syncBattle,
+  markCardHandChange, resetBattleView,
 } from './scenes/battle';
 import { drawOverlay } from './scenes/overlay';
-import { drawSceneBackdrop, drawSceneScrim, drawSceneWorld, worldLayer } from './scenes/layers';
+import { drawSceneScrim, drawSceneWorld, worldLayer } from './scenes/layers';
 import { resetMapScroll, updateMapBackdrop } from './scenes/map';
-import { drawRunHud, RUN_HUD } from './scenes/run-hud';
+import { drawRunHud, RUN_HUD_HEIGHT } from './scenes/run-hud';
 import { beginTextFields, endTextFields } from './scenes/textfield';
 import { closeTaskbar, drawTaskbar, taskbarOpen } from './scenes/taskbar';
-import { queueBankRefresh, registerJobs, tickJobs } from './scenes/jobstate';
+import { queueBankRefresh, refreshJobsSoon, tickJobs } from './scenes/jobstate';
 import { answerbarOpen, answerbarReviewOpen, closeAnswerbar, drawAnswerbar } from './scenes/answerbar';
 
 const canvas = document.querySelector<HTMLCanvasElement>('#game');
@@ -153,7 +154,7 @@ onFx((e) => {
         k: e.k, n: e.n,
         from: enemyTarget(),
         to: heroTarget(),
-        discard: DISCARD_TO,
+        discard: discardTarget(),
       });
       enemyHold = Math.max(enemyHold, dur);
       break;
@@ -171,7 +172,8 @@ onFx((e) => {
     }
     case 'foeHeal':
       // 敌人回血落在它自己身上，不压在血条文字上。
-      if (!modalOpen()) FX.heal(ENEMY.x, ENEMY.y + 180, e.n);
+      const ground = enemyGround();
+      if (!modalOpen()) FX.heal(ground.x, ground.y + 15, e.n);
       break;
     case 'power': {
       // 掉落面板已展示名称与效果，不再用飘字重复提示。
@@ -205,7 +207,7 @@ function showMap() {
 let t = 0;
 let last = performance.now();
 let nextAnswerSync = 0;
-let lastPrefetchRun = '';
+let lastStudyRun = '';
 let nextServiceProbe = 0;
 
 function probeLibraryService(now: number) {
@@ -220,7 +222,7 @@ function frame(now: number) {
 
   beginInput();
   if (!standalone) {
-    tickJobs(now);
+    tickJobs(now, taskbarOpen() || !!G.practice?.study);
     syncStudyQuestions();
   }
   const showHomeTools = homeToolsVisible();
@@ -233,17 +235,17 @@ function frame(now: number) {
   if (syncDue) {
     nextAnswerSync = now + 2000;
     const upload = takeAnswerUpload();
-    if (upload) void sendAnswers(upload).then((ok) => finishAnswerUpload(upload, ok));
+    if (upload) void sendAnswers(upload).then((ok) => {
+      finishAnswerUpload(upload, ok);
+      if (ok && upload.events.some(event => event.refill)) refreshJobsSoon();
+    });
   }
   if (!standalone) {
     const studyRun = G.practice?.study ? G.runId : '';
-    const enteredStudy = !!studyRun && studyRun !== lastPrefetchRun;
-    lastPrefetchRun = studyRun;
+    const enteredStudy = !!studyRun && studyRun !== lastStudyRun;
+    lastStudyRun = studyRun;
     // 续档时主动读一次原题库，即使补题任务已经不在后台任务列表里。
     if (enteredStudy && G.runBankId !== SHIPPED_PACK.id) queueBankRefresh(G.runBankId);
-    if (studyRun && (syncDue || enteredStudy)) {
-      void prefetchStudyTopics(now).then(jobs => { if (jobs.length) registerJobs(jobs); });
-    }
   }
 
   // 面板刚关掉：把面板期间攒下的滚轮增量丢掉
@@ -262,7 +264,7 @@ function frame(now: number) {
   const panel = G.panel;
   const age = t - panelOpenedAt;
   const sheet = panel.k === 'none' ? ''
-    : panel.k === 'settings' ? `settings:${!!panel.form}:${!!panel.form?.connection}`
+    : panel.k === 'settings' ? (panel.display ? 'settings:display' : `settings:${!!panel.form}:${!!panel.form?.connection}`)
     : panel.k === 'pack' ? `pack:${panel.deletion ? 'delete' : panel.page?.topic ? 'questions' : panel.page ? 'topics' : 'list'}`
     : panel.k === 'cardpick' ? `cardpick:${panel.mode}:${panel.pick !== undefined}`
     : panel.k;
@@ -281,28 +283,27 @@ function frame(now: number) {
   const closing = runWipeClosing();
   const backdrop = closing ? undefined : battle ? battleBackdrop(G.stage)
     : screen === 'title' ? titleBackdrop()
-      : map ? updateMapBackdrop(dt, mapPreview) : undefined;
-  beginFrame(backdrop);
+      : map ? mapDesk()
+      : screen === 'report' ? archiveBackdrop() : undefined;
+  beginFrame(backdrop, map && !closing ? updateMapBackdrop(dt, mapPreview) : undefined);
   beginTextFields(navigationReady && !sidePanelOpen());
 
   const sh = FX.shakeOffset();
   const mapOverReward = mapPreview && panel.k === 'reward';
   const layer = mapOverReward ? 'full' : reviewingAnswers ? 'backdrop' : worldLayer(panel.k);
-  // 背景固定在画幅内；答题保留战场，其余浮层只留背景，不靠重遮罩挡字。
   // 旧画面由过幕快照呈现，等幕布盖住后才准备新场景。
   if (!closing) {
+    if (screen === 'title' || screen === 'report') drawMotes(t);
     if (battle) {
-      // 底部扇形牌组可以探出场景，不应画进等比留黑的区域。
+      // 手牌扇形的底部收进战场画幅。
       g.save();
       g.beginPath();
-      g.rect(0, 0, VW, VH);
+      g.rect(viewport.x, viewport.y, viewport.w, viewport.h);
       g.clip();
     }
-    drawSceneBackdrop(screen, t);
     g.save();
     if (!mapPreview) g.translate(sh.x, sh.y);
     if (layer === 'full') {
-      if (battle) syncBattle();
       inputScope(0, 0, navigationReady && !exitLocked,
         () => drawSceneWorld(screen, t, dt, SCENE_HOOKS, showLibraryTools, victoryProgress() ?? 0,
           mapPreview ? closeMapPreview : undefined));
@@ -311,8 +312,9 @@ function frame(now: number) {
     }
     g.restore();
 
-    if (battle && layer === 'full') {
-      inputScope(0, 0, navigationReady && !exitLocked, () => drawBattleForeground(dt));
+    if (battle) {
+      if (layer === 'full') inputScope(0, 0, navigationReady && !exitLocked, () => drawBattleForeground(dt));
+      g.restore();
     }
     if (!mapPreview) FX.drawFlash();
     if (layer === 'backdrop') drawSceneScrim();
@@ -324,13 +326,12 @@ function frame(now: number) {
       }
       if (showHomeTools) drawAnswerbar(dt, () => closeTaskbar(true));
     }));
-    if (battle) {
-      if (layer === 'full') drawBattleTooltip();
-      g.restore();
-    }
+    if (battle && layer === 'full') drawBattleTooltip();
   }
-  drawRunWipe(RUN_HUD.h);
-  if (battle || map) drawRunHud(navigationReady && !exitLocked && !combatHold, map, showMap);
+  drawRunWipe(RUN_HUD_HEIGHT);
+  if (battle || map) {
+    drawRunHud(navigationReady && !exitLocked && !combatHold, map, showMap);
+  }
   // 只留背景时不画残留特效，但按 4 倍速散掉：关掉面板时画面已经是干净的。
   FX.update(dt * (layer === 'backdrop' ? 4 : 1));
 

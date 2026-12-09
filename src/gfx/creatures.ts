@@ -461,15 +461,14 @@ function heroBodyLayer(r: Rig, { rise, shift, lean }: ReturnType<typeof heroJoin
   }, r.scale, r.scale);
 }
 
-export function drawHero(o: HeroPose & { dim: number }) {
+export function drawHero(o: HeroPose) {
   const r = heroRig(o);
   const j = heroJoints(o);
   const farLeg = heroLegPose(o, r, j, true);
   const nearLeg = heroLegPose(o, r, j, false);
   // 答错时发射器和目镜暂时变暗。
-  const dimmed = 1 - clamp01(o.dim) * 0.75;
-  const strike = clamp01(0.25 + o.charge * 0.72 + o.sweep * 0.44) * dimmed * (1 - o.flash * 0.65);
-  const eye = (0.35 + 0.65 * dimmed) * (1 - o.flash * 0.65);
+  const eye = 1 - o.flash * 0.65;
+  const strike = clamp01(0.25 + o.charge * 0.72 + o.sweep * 0.44) * eye;
   const bronze = MAT.bronze;
   const steel = MAT.steel;
   const ceramic = MAT.paper;
@@ -483,7 +482,7 @@ export function drawHero(o: HeroPose & { dim: number }) {
   drawPaperCutout(o, r, () => {
     layer(r.x, r.y, 0, () => drawHeroLeg(farLeg, true), r.scale, r.scale);
     heroBodyLayer(r, j, () => {
-      heroArm(j.guardArm, true, (0.12 + o.guard * 0.55) * dimmed);
+      heroArm(j.guardArm, true, 0.12 + o.guard * 0.55);
 
       drawHeroEngine(o.t, j.idleMotion);
 

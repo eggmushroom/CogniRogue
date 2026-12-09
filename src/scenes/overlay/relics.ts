@@ -39,9 +39,9 @@ export function drawRelicItem(
 export function drawRelicList(ids: readonly PowerId[]) {
   const w = 1152, h = 722, pad = 40, gap = 14, cols = 3;
   const x = (VW - w) / 2, y = (VH - h) / 2;
-  box(x, y, w, h, C.gold);
+  box(x, y, w, h);
   heading('本局宝物', x + pad, y + 57, `已收集 ${ids.length} 件，不占牌组位置。`);
-  cutRule(x + pad, y + 111, w - pad * 2, C.gold);
+  cutRule(x + pad, y + 111, w - pad * 2, C.lineHi, 0.6);
   if (!ids.length) {
     text('还没有宝物。击败精英、过幕首领，或在商店购买。', VW / 2, y + 220,
       { size: 17, color: C.dim, align: 'center' });

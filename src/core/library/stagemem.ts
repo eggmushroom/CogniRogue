@@ -1,5 +1,5 @@
-import { readStore, removeStore, storeAvailable, writeStore } from '../infra/storage';
-import { openStudyStore } from '../infra/study-store';
+import { onStoragePageHide, readStore, removeStore, storeAvailable, writeStore } from '../infra/storage';
+import { openStudyStore, restoreAnswerRecord } from '../infra/study-store';
 import type { AnswerRecord, AnswerRecordBase, BankMemory, LegacyStudyMemory, StageMemEntry, StudyRecovery, StudyState, StudyStore, TopicMemory } from '../infra/study-store';
 import { G } from '../infra/state';
 import { activeBankId, bankSnapshot } from './bank';
@@ -14,7 +14,7 @@ const RECOVERY_KEY = 'cognirogue.study-recovery.v3';
 export const ANSWER_RUN_LIMIT = 50;
 
 type NewAnswerRecord = Omit<AnswerRecordBase, 'id' | 'archived'> & (
-  | { type: 'answer'; right: boolean; choice: number; completedTopicSize?: number; review?: boolean; answeredAt?: number; cycleAt?: number }
+  | { type: 'answer'; right: boolean; choice: number; refill?: boolean; review?: boolean; answeredAt?: number; cycleAt?: number }
   | { type: 'reset' }
 );
 
@@ -23,11 +23,14 @@ const DAY_MS = 86_400_000;
 
 let history: AnswerRecord[] = [];
 let memoryByBank: BankMemory = Object.create(null);
+let memoryRevision = 0;
 let legacyMemory: LegacyStudyMemory | undefined;
 let disk: StudyStore | undefined;
 let loading: Promise<void> | undefined;
 let loadedFromDb = false;
 let standaloneHistory = false;
+let writesInFlight = 0;
+let exitRecovery: string | undefined;
 
 /** 开局前读完迁移/恢复，之后规则和界面一律同步读内存。 */
 export function initStudyMemory(standalone = false): Promise<void> {
@@ -37,12 +40,16 @@ export function initStudyMemory(standalone = false): Promise<void> {
     const legacy = () => unscopedState(loadAnswerHistory(), loadStageMemory());
     const opened = await openStudyStore(legacy, recovery).catch(() => null);
     const { pending, memory, legacy: unscoped } = opened?.saved ?? recovery ?? legacy();
-    history = pending;
+    history = opened ? pending : pending.map(restoreAnswerRecord);
     memoryByBank = Object.assign(Object.create(null), memory);
     legacyMemory = unscoped;
     disk = opened?.store;
     loadedFromDb = !!opened || !!recovery?.fromDb;
     if (opened?.usedRecovery) removeStore(RECOVERY_KEY);
+    if (disk) onStoragePageHide(() => {
+      // 刷新或关闭页面可能中断 IndexedDB 写入，离开前同步保存仍在写入的状态。
+      if (writesInFlight > 0) exitRecovery = saveRecovery();
+    });
     if (standalone) {
       const remove = pruneStandaloneHistory();
       if (remove.length) await persist({ remove });
@@ -92,23 +99,33 @@ function saveRecovery() {
   const snapshot: StudyRecovery & { version: 4 } = {
     version: 4, pending: history, memory: memoryByBank, legacy: legacyMemory, fromDb: loadedFromDb,
   };
-  if (!writeStore(RECOVERY_KEY, JSON.stringify(snapshot))) console.warn('答题存储不可用，本次变更只保留在内存中');
+  const encoded = JSON.stringify(snapshot);
+  if (writeStore(RECOVERY_KEY, encoded)) return encoded;
+  console.warn('答题存储不可用，本次变更只保留在内存中');
 }
 
 function persist(change: Parameters<StudyStore['update']>[0]) {
   const store = disk;
   if (!store) { saveRecovery(); return; }
+  writesInFlight++;
   return store.update(change).catch(() => {
     if (disk !== store) return;
     store.close();
     disk = undefined;
     // 事务不可用时保留完整当前状态，让下一次启动可以补写，而不是默默漏掉这题。
     saveRecovery();
+  }).finally(() => {
+    writesInFlight--;
+    if (writesInFlight || exitRecovery === undefined) return;
+    // 页面可能仍留在浏览器的返回缓存。全部提交后只清理本页创建的退出备份。
+    if (disk === store && readStore(RECOVERY_KEY) === exitRecovery) removeStore(RECOVERY_KEY);
+    exitRecovery = undefined;
   });
 }
 
 function applyRecord(record: AnswerRecord | ProgressEvent) {
   if (record.type === 'archive') return;
+  memoryRevision++;
   const e = stageMemOf(record.topic, record.bankId);
   if (record.type === 'reset') {
     Object.defineProperty(e.q, record.qid, {
@@ -148,6 +165,7 @@ function applyRecord(record: AnswerRecord | ProgressEvent) {
 }
 
 export const runMemoryBank = (): string => G.runBankId || activeBankId();
+export const studyMemoryRevision = (): number => memoryRevision;
 
 export function readStageMemory(topic: string, bankId = runMemoryBank()): StageMemEntry | undefined {
   const bank = memoryByBank[bankId];
@@ -166,6 +184,7 @@ export function stageMemOf(topic: string, bankId = runMemoryBank()): StageMemEnt
 export function resetStageMemory() {
   history = [];
   memoryByBank = Object.create(null);
+  memoryRevision++;
   legacyMemory = undefined;
   persist({ clear: true });
 }
@@ -246,7 +265,7 @@ export function markAnswersUploaded(events: Array<{ id: string; archived: boolea
 }
 
 /** 每次作答都更新掌握统计，并排队同步。 */
-export function recordAnswer(a: { stageTopic: string; qid: string; right: boolean; choice: number; completedTopicSize?: number }) {
+export function recordAnswer(a: { stageTopic: string; qid: string; right: boolean; choice: number; refill?: boolean }) {
   const bankId = runMemoryBank();
   const answeredAt = Date.now();
   const progress = questionProgress(a.stageTopic, a.qid, bankId, answeredAt);
@@ -254,7 +273,7 @@ export function recordAnswer(a: { stageTopic: string; qid: string; right: boolea
   appendRecord({ bankId, runId: G.runId || undefined,
     type: 'answer', topic: a.stageTopic, qid: a.qid, right: a.right, choice: a.choice,
     answeredAt, ...(review ? { review } : {}), ...(progress?.cycleAt == null ? {} : { cycleAt: progress.cycleAt }),
-    ...(a.completedTopicSize === undefined ? {} : { completedTopicSize: a.completedTopicSize }) });
+    ...(a.refill ? { refill: true } : {}) });
 }
 
 /** 只读掌握记录，不为没答过的题创建空条目。 */

@@ -1,11 +1,13 @@
-import { g } from './canvas';
-import { ARCHIVE, C } from './theme';
+import { g, withContext } from './canvas';
+import { ARCHIVE, C, CARD_PAPER, tone, withAlpha } from './theme';
 import { paperGrain } from './paper-grain';
 
 const shadows = new Map<string, HTMLCanvasElement>();
 const SHADOW_PAD = 28;
 const MAX_SHADOW_PIXELS = 6_000_000;
 let shadowPixels = 0;
+const cardStocks = new Map<string, HTMLCanvasElement>();
+const MAX_CARD_STOCKS = 12;
 
 function surfaceShadow(w: number, h: number, large: boolean) {
   const key = `${w}:${h}:${large}`;
@@ -20,7 +22,7 @@ function surfaceShadow(w: number, h: number, large: boolean) {
   canvas.width = w + SHADOW_PAD * 2;
   canvas.height = h + SHADOW_PAD * 2;
   const ctx = canvas.getContext('2d')!;
-  ctx.shadowColor = 'rgba(7, 8, 6, .76)';
+  ctx.shadowColor = 'rgba(20, 13, 8, .76)';
   ctx.shadowOffsetX = large ? 4 : 2;
   ctx.shadowOffsetY = large ? 9 : 5;
   ctx.shadowBlur = large ? 19 : 9;
@@ -54,13 +56,13 @@ export function cutOutline(ctx: CanvasRenderingContext2D, x: number, y: number, 
 }
 
 export function paperFace(x: number, y: number, w: number, h: number,
-  fill: string, edge: string, backing = 0, textured = false,
+  fill: string, edge: string, backing = 0, textured = false, under: string = ARCHIVE.backing,
 ) {
   g.save();
   if (backing > 0) {
     g.beginPath();
     cutOutline(g, x + 1, y + backing, w, h);
-    g.fillStyle = ARCHIVE.backing;
+    g.fillStyle = under;
     g.fill();
   }
   g.beginPath();
@@ -73,6 +75,78 @@ export function paperFace(x: number, y: number, w: number, h: number,
   }
   g.strokeStyle = edge;
   g.lineWidth = 1;
+  g.stroke();
+  g.restore();
+}
+
+/**
+ * 卡纸：投影 + 垫层 + 受光渐变 + 纤维 + 受光边 + 双层内框。
+ * 比通用纸面多一层厚纸的质感：上沿受光、下沿背光，内框让卡面像印出来的而不是一块色板。
+ */
+export function cardStock(x: number, y: number, w: number, h: number,
+  fill: string, edge: string, ink: string,
+) {
+  const shadow = surfaceShadow(Math.ceil(w), Math.ceil(h), false);
+  g.drawImage(shadow, x - SHADOW_PAD, y - SHADOW_PAD, w + SHADOW_PAD * 2, h + SHADOW_PAD * 2);
+  // Preserve the individual layers' blending when the caller is fading a card.
+  if (g.globalAlpha !== 1) { paintCardStock(x, y, w, h, fill, edge, ink); return; }
+
+  const key = [w, h, fill, edge, ink].join(':');
+  const pad = 5;
+  const density = 2;
+  let canvas = cardStocks.get(key);
+  if (canvas) cardStocks.delete(key);
+  else {
+    canvas = document.createElement('canvas');
+    canvas.width = Math.ceil((w + pad * 2) * density);
+    canvas.height = Math.ceil((h + pad * 2) * density);
+    const ctx = canvas.getContext('2d')!;
+    ctx.setTransform(density, 0, 0, density, pad * density, pad * density);
+    withContext(ctx, () => paintCardStock(0, 0, w, h, fill, edge, ink));
+    if (cardStocks.size === MAX_CARD_STOCKS) cardStocks.delete(cardStocks.keys().next().value!);
+  }
+  cardStocks.set(key, canvas);
+  g.drawImage(canvas, x - pad, y - pad, canvas.width / density, canvas.height / density);
+}
+
+function paintCardStock(x: number, y: number, w: number, h: number, fill: string, edge: string, ink: string) {
+  g.save();
+  g.beginPath();
+  cutOutline(g, x + 1, y + 3, w, h);
+  g.fillStyle = CARD_PAPER.under;
+  g.fill();
+  g.beginPath();
+  cutOutline(g, x, y, w, h);
+  const lit = g.createLinearGradient(0, y, 0, y + h);
+  lit.addColorStop(0, tone(fill, 0.1));
+  lit.addColorStop(0.42, fill);
+  lit.addColorStop(1, tone(fill, -0.13));
+  g.fillStyle = lit;
+  g.fill();
+  // 纤维只留一半：卡面是整屏最大的浅色面，颗粒一满就显脏。
+  g.globalAlpha *= 0.5;
+  g.fillStyle = paperGrain(g);
+  g.fill();
+  g.globalAlpha /= 0.5;
+  g.strokeStyle = edge;
+  g.lineWidth = 1;
+  g.stroke();
+  // 受光的两条边（上、左）提一线亮，纸才像有厚度。
+  g.beginPath();
+  const k = Math.min(12, w * 0.14, h * 0.22);
+  g.moveTo(x + 1.5, y + h - k * 0.84);
+  g.lineTo(x + 1.5, y + k * 0.4 + 1);
+  g.lineTo(x + k * 0.38 + 1, y + 1.5);
+  g.lineTo(x + w - k, y + 1.5);
+  g.strokeStyle = withAlpha(CARD_PAPER.hi, 0.55);
+  g.stroke();
+  g.beginPath();
+  cutOutline(g, x + 6, y + 6, w - 12, h - 12);
+  g.strokeStyle = withAlpha(ink, 0.24);
+  g.stroke();
+  g.beginPath();
+  cutOutline(g, x + 9, y + 9, w - 18, h - 18);
+  g.strokeStyle = withAlpha(ink, 0.1);
   g.stroke();
   g.restore();
 }

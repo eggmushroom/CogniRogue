@@ -16,6 +16,32 @@ export function say(msg: string, ok = true) {
   p.ok = ok;
 }
 
+export function openDisplaySettings() {
+  const p = pane();
+  if (!p) return;
+  p.display = true;
+  say('');
+}
+
+export function closeDisplaySettings() {
+  const p = pane();
+  if (!p) return;
+  p.display = undefined;
+  say('');
+}
+
+export async function toggleFullscreen() {
+  const p = pane();
+  if (!p?.display) return;
+  say('');
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await document.documentElement.requestFullscreen();
+  } catch {
+    if (pane() === p && p.display) say('无法切换全屏，请在系统浏览器中打开游戏后重试。', false);
+  }
+}
+
 /** 三个字段的长度上限：URL 和 key 够长，模型名短得多。 */
 export const MODEL_FIELD_LIMITS = [220, 80, 220] as const;
 export const modelFields = (f: ModelForm) => [f.base, f.model, f.key];

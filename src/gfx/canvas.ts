@@ -1,9 +1,42 @@
-/**
- * 逻辑分辨率固定 1600×900，按窗口等比 contain 缩放。
- * 所有场景代码里写死坐标，不用管真实像素：这是让"布局稳定"最省事的办法。
- */
+import { readStore, writeStore } from '../core/infra/storage';
+
+/** 固定排版的内容以 1600×900 为参考，场景控件按实际视口排布。 */
 export const VW = 1600;
 export const VH = 900;
+const MIN_LAYOUT_WIDTH = 1440;
+export let viewport = { x: 0, y: 0, w: VW, h: VH };
+type Viewport = typeof viewport;
+const resizeListeners: ((view: Viewport) => void)[] = [];
+
+export function onViewportResize(update: (view: Viewport) => void) {
+  resizeListeners.push(update);
+}
+
+export const RENDER_RESOLUTIONS = [
+  { width: 1280, height: 720 },
+  { width: 1600, height: 900 },
+  { width: 1920, height: 1080 },
+  { width: 2560, height: 1440 },
+] as const;
+type RenderResolution = typeof RENDER_RESOLUTIONS[number];
+const RESOLUTION_KEY = 'cognirogue.renderWidth';
+const savedWidth = Number(readStore(RESOLUTION_KEY));
+let resolution = RENDER_RESOLUTIONS.find(({ width }) => width === savedWidth) ?? RENDER_RESOLUTIONS[1];
+
+export const renderResolution = () => resolution;
+export const resolutionSize = ({ height }: RenderResolution) => ({
+  width: Math.max(1, Math.round(height * aspectRatio)), height,
+});
+
+export function setRenderResolution(next: RenderResolution) {
+  if (next === resolution) return;
+  resolution = next;
+  resize();
+  writeStore(RESOLUTION_KEY, String(next.width));
+}
+
+/** 纸片层四周留的余量：落版时影子要能画到画幅外，不能在边缘被切掉。 */
+export const BACKDROP_PAD = 16;
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -12,8 +45,12 @@ let el: HTMLCanvasElement;
 let scale = 1;
 let ox = 0;
 let oy = 0;
-let dpr = 1;
+let pixelRatioX = 1;
+let pixelRatioY = 1;
+let aspectRatio = VW / VH;
 let frameBackdrop: HTMLCanvasElement | undefined;
+export interface SceneLayer { canvas: HTMLCanvasElement; rect: Viewport }
+let frameScene: SceneLayer | undefined;
 
 export function initCanvas(canvas: HTMLCanvasElement) {
   el = canvas;
@@ -22,64 +59,99 @@ export function initCanvas(canvas: HTMLCanvasElement) {
   g = c;
   resize();
   window.addEventListener('resize', resize);
+  document.addEventListener('fullscreenchange', resize);
 }
 
-export function resize() {
-  dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const w = window.innerWidth;
-  const h = window.innerHeight;
-  el.width = Math.max(1, Math.floor(w * dpr));
-  el.height = Math.max(1, Math.floor(h * dpr));
-  el.style.width = w + 'px';
-  el.style.height = h + 'px';
-  scale = Math.min(w / VW, h / VH);
+function resize() {
+  const w = Math.max(1, el.clientWidth);
+  const h = Math.max(1, el.clientHeight);
+  aspectRatio = w / h;
+  const pixels = resolutionSize(resolution);
+  if (el.width !== pixels.width) el.width = pixels.width;
+  if (el.height !== pixels.height) el.height = pixels.height;
+  pixelRatioX = el.width / w;
+  pixelRatioY = el.height / h;
+  scale = Math.min(w / MIN_LAYOUT_WIDTH, h / VH);
   ox = (w - VW * scale) / 2;
   oy = (h - VH * scale) / 2;
-  positionBackdrop();
+  if (Math.abs(viewport.w - w / scale) > 1e-6 || Math.abs(viewport.h - h / scale) > 1e-6) {
+    viewport = { x: -ox / scale, y: -oy / scale, w: w / scale, h: h / scale };
+    for (const update of resizeListeners) update(viewport);
+  }
+  positionScene();
 }
 
-function positionBackdrop() {
-  if (!frameBackdrop) return;
-  Object.assign(frameBackdrop.style, {
-    left: ox + 'px', top: oy + 'px', width: VW * scale + 'px', height: VH * scale + 'px',
+function positionScene() {
+  if (!frameScene) return;
+  const { canvas, rect } = frameScene;
+  Object.assign(canvas.style, {
+    left: ox + rect.x * scale + 'px', top: oy + rect.y * scale + 'px',
+    width: rect.w * scale + 'px', height: rect.h * scale + 'px',
   });
 }
 
-/** 静态版画由浏览器合成，不随战场动效反复写进高 DPI 的前景画布。 */
-export function beginFrame(backdrop?: HTMLCanvasElement) {
-  if (backdrop !== frameBackdrop) {
+/** 布景铺满视口，地图纸贴合逻辑坐标。两者由浏览器合成。 */
+export function beginFrame(backdrop?: HTMLCanvasElement, scene?: SceneLayer) {
+  if (backdrop !== frameBackdrop || scene?.canvas !== frameScene?.canvas) {
     frameBackdrop?.remove();
-    frameBackdrop = backdrop;
+    frameScene?.canvas.remove();
     if (backdrop) {
-      backdrop.className = 'game-backdrop';
+      backdrop.classList.add('game-backdrop');
       backdrop.setAttribute('aria-hidden', 'true');
-      positionBackdrop();
       el.after(backdrop);
     }
+    if (scene) {
+      scene.canvas.classList.add('game-scene-layer');
+      scene.canvas.setAttribute('aria-hidden', 'true');
+      (backdrop ?? el).after(scene.canvas);
+    }
   }
+  const moved = scene?.rect !== frameScene?.rect;
+  frameBackdrop = backdrop;
+  frameScene = scene;
+  if (moved) positionScene();
   g.resetTransform();
   if (backdrop) g.clearRect(0, 0, el.width, el.height);
   else {
-    g.fillStyle = '#04050a';
+    g.fillStyle = '#0b0d0e';
     g.fillRect(0, 0, el.width, el.height);
   }
-  g.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * ox, dpr * oy);
+  g.setTransform(pixelRatioX * scale, 0, 0, pixelRatioY * scale, pixelRatioX * ox, pixelRatioY * oy);
   g.textBaseline = 'middle';
 }
 
-/** 只保留逻辑画幅，过渡缓存不会随屏幕分辨率或 DPR 增长。 */
+export function fillViewport() {
+  g.fillRect(viewport.x, viewport.y, viewport.w, viewport.h);
+}
+
+/** 按视口中的实际位置合成背景、地图纸和前景。 */
 export function captureFrame(target: CanvasRenderingContext2D) {
-  target.clearRect(0, 0, VW, VH);
-  // beginTransition 在 beginFrame 之前调用，这里合成的是上一帧实际使用的背景。
-  if (frameBackdrop) target.drawImage(frameBackdrop, 0, 0);
-  target.drawImage(el, ox * dpr, oy * dpr, VW * scale * dpr, VH * scale * dpr, 0, 0, VW, VH);
+  const { width, height } = target.canvas;
+  target.clearRect(0, 0, width, height);
+  const { x, y, w, h } = viewport;
+  if (frameBackdrop) {
+    // 对应 .game-backdrop 的 object-fit: cover。
+    const fit = Math.min(frameBackdrop.width / w, frameBackdrop.height / h);
+    const sw = w * fit, sh = h * fit;
+    target.drawImage(frameBackdrop, (frameBackdrop.width - sw) / 2, (frameBackdrop.height - sh) / 2,
+      sw, sh, 0, 0, width, height);
+  }
+  if (frameScene) {
+    const { canvas, rect } = frameScene;
+    target.drawImage(canvas, (rect.x - x) * width / w, (rect.y - y) * height / h,
+      rect.w * width / w, rect.h * height / h);
+  }
+  target.drawImage(el, 0, 0, width, height);
 }
 
 /** 合成整张面板时，只对成品做淡入，避免文字和边框分别叠色。 */
 export function renderLayer(target: Ctx, draw: () => void) {
   const previous = g;
-  target.clearRect(0, 0, VW, VH);
+  const { width, height } = target.canvas;
   target.save();
+  target.clearRect(0, 0, width, height);
+  const sx = width / viewport.w, sy = height / viewport.h;
+  target.setTransform(sx, 0, 0, sy, -viewport.x * sx, -viewport.y * sy);
   target.textBaseline = 'middle';
   g = target;
   try { draw(); }
@@ -108,7 +180,7 @@ export function toLogic(clientX: number, clientY: number) {
 
 /** 逻辑坐标 → 前景画布像素，供绘制路径的命中测试使用。 */
 export function toCanvasPixel(x: number, y: number) {
-  return { x: dpr * (ox + x * scale), y: dpr * (oy + y * scale) };
+  return { x: pixelRatioX * (ox + x * scale), y: pixelRatioY * (oy + y * scale) };
 }
 
 /** 逻辑坐标 → 屏幕像素（toLogic 的逆运算）。 */

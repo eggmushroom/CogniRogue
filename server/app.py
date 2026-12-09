@@ -22,7 +22,7 @@ from urllib.parse import unquote
 
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Response
-from pydantic import BaseModel, Field, StrictBool, StrictInt, ValidationInfo, field_validator
+from pydantic import BaseModel, Field, StrictBool, StrictInt, StrictStr, ValidationInfo, field_validator, model_validator
 from starlette.concurrency import run_in_threadpool
 
 from . import answer_store, job_failure, job_trace, question_source
@@ -30,6 +30,7 @@ from . import answer_store, job_failure, job_trace, question_source
 ROOT = Path(__file__).resolve().parent.parent
 PACKS, DIST = ROOT / "packs", ROOT / "dist"
 DESKTOP = os.environ.get("COG_DESKTOP") == "1"
+DEVELOPMENT = os.environ.get("COG_DEV") == "1"
 STORE = (Path(os.environ["COG_DESKTOP_DATA"]).resolve() if DESKTOP else
          Path(os.environ.get("COG_SOURCE_DATA") or ROOT / "data" / "service").resolve())
 GEN_BANKS, DOCS, PLANS = STORE / "banks", STORE / "docs", STORE / "plans"
@@ -46,10 +47,9 @@ app = FastAPI(docs_url=None, redoc_url=None, version=PROJECT_VERSION)
 log = logging.getLogger(__name__)
 jobs: dict[str, dict[str, Any]] = {}
 job_lock = threading.Lock()
-active_docs: set[str] = set()
+document_mutations: set[str] = set()
 MAX_FINISHED_JOBS = 30
 MAX_SEQ = (1 << 63) - 1
-STUDY_PREFETCH_LIMIT = 5  # 一手基础手牌，与客户端 BAL.drawPerTurn 一致
 STUDY_REFILL_RETRY_SEC = 10
 study_refill_wakeup = threading.Event()
 study_refill_stop = threading.Event()
@@ -111,7 +111,6 @@ class PlanInput(BaseModel):
     agenticWindow: StrictInt = Field(default=8000, ge=2000, le=20000)
     agenticOverlapChars: StrictInt = Field(default=800, ge=0)
     summaries: bool = True
-    name: str = ''
 
     @field_validator("agenticOverlapChars")
     @classmethod
@@ -126,7 +125,7 @@ class GenerateInput(BaseModel):
     docId: str
     plan: str = ''
     per: StrictInt | None = None
-    topics: list[StrictInt] = Field(min_length=1)
+    topics: list[StrictStr | StrictInt] = Field(min_length=1)
 
 
 class ImportTopicsInput(BaseModel):
@@ -141,27 +140,28 @@ class AnswerEventInput(BaseModel):
     runId: str | None = None
     right: StrictBool | None = None
     choice: StrictInt | None = Field(default=None, ge=1, le=4)
-    completedTopicSize: StrictInt | None = Field(default=None, ge=1)
+    refill: StrictBool = False
     review: StrictBool = False
     answeredAt: StrictInt | None = Field(default=None, ge=0, le=253402300799999)
     cycleAt: StrictInt | None = Field(default=None, ge=0, le=253402300799999)
     archived: StrictBool = False
 
+    @model_validator(mode="before")
+    @classmethod
+    def read_legacy_refill(cls, value: Any) -> Any:
+        if isinstance(value, dict) and value.get("completedTopicSize") is not None:
+            size = value["completedTopicSize"]
+            if type(size) is not int or size < 1:
+                raise ValueError("旧版补题数量必须是正整数。")
+            if value.get("refill", False) is False:
+                return {**value, "refill": True}
+        return value
+
 
 class AnswersInput(BaseModel):
-    v: Literal[2]
+    v: Literal[2, 3]
     bankId: str = Field(min_length=1)
     events: list[AnswerEventInput] = Field(max_length=600)
-
-
-class StudyRefillTopic(BaseModel):
-    topic: str = Field(pattern=r'^t_[a-f0-9]{24}$')
-    total: StrictInt = Field(ge=1)
-
-
-class StudyRefillInput(BaseModel):
-    bankId: str = Field(pattern=r'^[A-Za-z0-9_-]{1,80}$')
-    topics: list[StudyRefillTopic] = Field(min_length=1, max_length=2)
 
 
 def config() -> dict[str, str]:
@@ -236,32 +236,39 @@ def node() -> str:
     return shutil.which("node.exe") or shutil.which("node") or "node"
 
 
+def job_files(job: dict[str, Any]) -> list[Path]:
+    job_id = job["id"]
+    paths = [JOBS / f"{job_id}.json", JOBS / f"{job_id}.tmp",
+             STORE / "feedback" / f"{job_id}.json", STORE / "feedback" / f"{job_id}.tmp"]
+    paths.extend(Path(value) for value in (job.get("completeFile"), *job.get("cleanup", [])) if value)
+    if job["taskType"] == "review":
+        paths.append(Path(job["output"]))
+    if job.get("traceId"):
+        paths.append(job_trace.path_for(JOBS, job["traceId"]))
+    return paths
+
+
 def trim_jobs() -> None:
     with job_lock:
         finished = sorted(
-            (key for key, value in jobs.items() if value["state"] in {"done", "fail"}),
+            (key for key, value in jobs.items()
+             if value["state"] in {"done", "fail"} and value["lock_doc"] not in document_mutations),
             key=lambda key: jobs[key]["started"],
         )
         for key in finished[:-MAX_FINISHED_JOBS]:
-            job = jobs.pop(key)
-            (JOBS / f"{key}.json").unlink(missing_ok=True)
-            if job.get("completeFile"):
-                Path(job["completeFile"]).unlink(missing_ok=True)
-            if job.get("traceId"):
-                job_trace.path_for(JOBS, job["traceId"]).unlink(missing_ok=True)
-            if job["kind"] == "review":
-                Path(job["output"]).unlink(missing_ok=True)
+            for path in job_files(jobs[key]):
+                path.unlink(missing_ok=True)
+            del jobs[key]
 
 
 def complete_progress(job: dict[str, Any]) -> dict[str, Any]:
-    if job["kind"] == "review":
+    if job["taskType"] == "review":
         verdict = json.loads(Path(job["output"]).read_text(encoding="utf-8"))["verdict"]
         label = {"pass": "审核通过，已入库", "reject": "审核未通过", "pending": "仍待审核"}[verdict]
         return {"phase": "review", "completed": 1, "total": 1, "label": label, "written": int(verdict == "pass")}
     progress = job.get("progress", {})
     total = progress.get("total", 1)
-    label = (progress.get("label", "本轮未新增题目") if progress.get("phase") == "complete"
-             else "当前主题没有补题名额" if progress.get("written") == 0 else "文件已完整写入")
+    label = progress.get("label", "本轮未新增题目") if progress.get("phase") == "complete" else "文件已完整写入"
     return {**progress, "phase": "complete", "completed": total, "total": total, "label": label}
 
 
@@ -269,18 +276,44 @@ def save_job(job: dict[str, Any]) -> None:
     JOBS.mkdir(parents=True, exist_ok=True)
     target = JOBS / f"{job['id']}.json"
     temporary = target.with_suffix(".tmp")
-    temporary.write_text(json.dumps(job, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    saved = {key: value for key, value in job.items() if not key.startswith("_")}
+    temporary.write_text(json.dumps(saved, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     os.replace(temporary, target)
 
 
 def stop_process_tree(pid: int) -> None:
     if os.name == "nt":
-        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=10)
     else:
         try:
             os.killpg(pid, signal.SIGTERM)
         except ProcessLookupError:
+            return
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            try:
+                os.killpg(pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.05)
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except ProcessLookupError:
             pass
+
+
+def terminate_job_process(process: subprocess.Popen[str]) -> None:
+    if process.poll() is not None:
+        return
+    if DEVELOPMENT and os.name != "nt":
+        process.terminate()
+    else:
+        stop_process_tree(process.pid)
+    try:
+        process.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=3)
 
 
 def process_command_line(pid: int) -> str | None:
@@ -322,9 +355,89 @@ def completion_valid(job: dict[str, Any]) -> bool:
         return False
 
 
-def make_job(kind: str, args: list[str], output: Path, lock_doc: str, job_id: str,
+def document_transaction_root() -> Path:
+    return STORE / ".document-operations"
+
+
+def transaction_path(path: Path) -> str:
+    resolved = path.resolve()
+    if not resolved.is_relative_to(STORE.resolve()):
+        raise ValueError(f"Document artifact is outside the service data directory: {path}")
+    return str(resolved.relative_to(STORE.resolve()))
+
+
+def write_json_atomically(path: Path, value: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".transaction-tmp")
+    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def document_artifacts(doc_id: str, document_jobs: list[dict[str, Any]], *, delete_source: bool) -> list[Path]:
+    bank = GEN_BANKS / f"{doc_id}.md"
+    paths = [bank, bank.with_suffix(".md.checkpoint.json"), GEN_BANKS / ".gen-transaction" / bank.name,
+             STORE / "memory" / doc_id, STORE / "sections" / doc_id, DOCS / f"{doc_id}.tmp"]
+    paths.extend(GEN_BANKS.glob(f"{doc_id}.md.*.tmp"))
+    paths.extend(PLANS.glob(f"{doc_id}-*.json"))
+    paths.extend(PLANS.glob(f"{doc_id}-*.json.*.tmp"))
+    paths.extend((PLANS / ".gen-transaction").glob(f"{doc_id}-*.json"))
+    for job in document_jobs:
+        paths.extend(job_files(job))
+    if delete_source:
+        paths.extend(DOCS / f"{doc_id}{suffix}" for suffix in (".md", ".pdf", ".upload.md", ".upload.pdf"))
+    paths.append(DOCS / f"{doc_id}.json")
+
+    return list(dict.fromkeys(path for path in paths if path.exists()))
+
+
+def prepare_document_transaction(transaction_id: str, paths: list[Path]) -> tuple[Path, list[str]]:
+    root = document_transaction_root() / transaction_id
+    entries = [transaction_path(path) for path in paths]
+    # Record the move order before changing live data. An interrupted move can be replayed backwards.
+    write_json_atomically(root / "journal.json", entries)
+    return root, entries
+
+
+def apply_document_transaction(root: Path, entries: list[str]) -> None:
+    for index, entry in enumerate(entries):
+        target = STORE / entry
+        transaction_path(target)
+        os.replace(target, root / f"backup-{index}")
+
+
+def recover_document_transaction(root: Path, *, committed: bool) -> None:
+    journal = root / "journal.json"
+    if not committed and journal.is_file():
+        entries = json.loads(journal.read_text(encoding="utf-8"))
+        for index, entry in reversed(list(enumerate(entries))):
+            backup = root / f"backup-{index}"
+            if backup.exists():
+                target = STORE / entry
+                transaction_path(target)
+                os.replace(backup, target)
+    if root.exists():
+        shutil.rmtree(root)
+
+
+def recover_document_transactions() -> None:
+    root = document_transaction_root()
+    root.mkdir(parents=True, exist_ok=True)
+    for transaction in list(root.iterdir()):
+        if not transaction.is_dir():
+            transaction.unlink(missing_ok=True)
+            continue
+        committed = answer_store.document_operation_committed(ANSWERS, transaction.name)
+        recover_document_transaction(transaction, committed=committed)
+        if committed:
+            answer_store.finish_document_operation(ANSWERS, transaction.name)
+    for transaction_id in answer_store.document_operations(ANSWERS):
+        if not (root / transaction_id).exists():
+            answer_store.finish_document_operation(ANSWERS, transaction_id)
+
+
+def make_job(task_type: str, args: list[str], output: Path, lock_doc: str, job_id: str,
              complete_file: Path, cleanup: list[Path] | None = None, **meta: Any) -> dict[str, Any]:
-    return {"id": job_id, "kind": kind, "args": args, "output": str(output), "lock_doc": lock_doc,
+    return {"id": job_id, "taskType": task_type, "args": args, "output": str(output), "lock_doc": lock_doc,
             "completeFile": str(complete_file), "cleanup": [str(path) for path in cleanup or []],
             "state": "queued", "lines": [], "started": time.time(),
             "progress": {"phase": "queued", "completed": 0, "total": 1, "label": "等待运行"}, **meta}
@@ -332,9 +445,10 @@ def make_job(kind: str, args: list[str], output: Path, lock_doc: str, job_id: st
 
 def dispatch_jobs() -> None:
     # 调用者持有 job_lock。同一文档的任务共享题库、记忆与检查点，必须串行提交。
+    running_docs = {job["lock_doc"] for job in jobs.values() if job["state"] == "running"}
     for job in jobs.values():
         doc_id = job["lock_doc"]
-        if job["state"] != "queued" or doc_id in active_docs:
+        if job["state"] != "queued" or doc_id in document_mutations or doc_id in running_docs:
             continue
         job["state"] = "running"
         job.pop("activity", None)
@@ -348,8 +462,10 @@ def dispatch_jobs() -> None:
         job_trace.lifecycle(JOBS, job, "worker", execution["spanId"], "start", parent=job["traceId"][:16],
                             attempt=execution["attempt"], queueMs=max(0, execution["startedAt"] - job.get("traceQueuedAt", job["traceStartedAt"])))
         save_job(job)
-        active_docs.add(doc_id)
-        threading.Thread(target=run_job, args=(job,), daemon=True).start()
+        worker = threading.Thread(target=run_job, args=(job,), daemon=True)
+        job["_thread"] = worker
+        running_docs.add(doc_id)
+        worker.start()
 
 
 def enqueue_job(job: dict[str, Any]) -> None:
@@ -360,24 +476,15 @@ def enqueue_job(job: dict[str, Any]) -> None:
 
 
 def run_job(job: dict[str, Any]) -> None:
-    kind = job["kind"]
+    task_type = job["taskType"]
     output = Path(job["output"])
     completed = False
+    process = None
     try:
-        if kind == 'gen' and job.get('topicId'):
-            topic_id = job['topicId']
-            qids = bank_topic_question_ids(output, [topic_id])[topic_id]
-            if qids:
-                _, retired = answer_store.topic_question_progress(ANSWERS, job['bankId'], topic_id, qids,
-                                                                  agent_uses(job['bankId'], topic_id))
-                limit = generation_limit(job['bankId'], topic_id, len(qids), retired, job.get('per'))
-                if not limit:
-                    job['progress'] = {**job['progress'], 'written': 0}
-                    job['lines'].append('当前主题没有补题名额。')
-                    completed = True
-                    return
-                job['args'] = [f'--per={limit}' if arg.startswith('--per=') else arg for arg in job['args']]
-                job['per'] = limit
+        with job_lock:
+            if job.get("_cancel_requested"):
+                raise InterruptedError("文档任务已取消。")
+        if task_type == 'generate' and job.get('topicId'):
             started = job_trace.now_ms()
             span = secrets.token_hex(8)
             worker = job["traceExecution"]["spanId"]
@@ -388,21 +495,29 @@ def run_job(job: dict[str, Any]) -> None:
                 job_trace.lifecycle(JOBS, job, "feedback", span, "end", parent=worker, outcome="error", since=started)
                 raise
             job_trace.lifecycle(JOBS, job, "feedback", span, "end", parent=worker, outcome="ok", since=started)
-        if kind == 'review' and job.get('reviewFeedback'):
+        if task_type == 'review' and job.get('reviewFeedback'):
             prepare_feedback(job)
+        with job_lock:
+            if job.get("_cancel_requested"):
+                raise InterruptedError("文档任务已取消。")
         cfg = config()
         env = os.environ.copy()
         env.update(GEN_API_KEY=cfg["key"], GEN_BASE_URL=cfg["baseUrl"], GEN_MODEL=cfg["model"],
                    COG_TRACE_ID=job["traceId"], COG_JOB_ID=job["id"],
                    COG_PARENT_SPAN_ID=job["traceExecution"]["spanId"])
-        script = POOL_HELPER if kind == "review" else WORKERS / ("plan.mjs" if kind == "plan" else "gen.mjs")
+        script = POOL_HELPER if task_type == "review" else WORKERS / ("plan.mjs" if task_type == "plan" else "gen.mjs")
         process = subprocess.Popen([node(), str(script), *job["args"]], cwd=ROOT, env=env,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                    encoding="utf-8", errors="replace",
-                                   start_new_session=os.name != "nt",
+                                   start_new_session=os.name != "nt" and not DEVELOPMENT,
                                    creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0)
-        job["pid"] = process.pid
-        save_job(job)
+        with job_lock:
+            job["_process"] = process
+            job["pid"] = process.pid
+            cancelled = job.get("_cancel_requested", False)
+            save_job(job)
+        if cancelled:
+            terminate_job_process(process)
         assert process.stdout is not None
         for line in process.stdout:
             line = line.strip()
@@ -433,34 +548,36 @@ def run_job(job: dict[str, Any]) -> None:
             save_job(job)
         code = process.wait()
         recover_bank_transaction(Path(job.get("bankOutput", job["output"])))
-        completed = code == 0 and output.exists() and completion_valid(job)
-        if completed and kind == "plan":
-            plan = json.loads(output.read_text(encoding="utf-8"))
-            job["plan"] = plan
-        if completed and kind == "review":
+        completed = not job.get("_cancel_requested") and code == 0 and output.exists() and completion_valid(job)
+        if completed:
             job["progress"] = complete_progress(job)
     except Exception as exc:
         completed = False
         job["lines"].append(str(exc))
     finally:
+        if process is not None and process.poll() is None:
+            terminate_job_process(process)
+        if process is not None and process.stdout is not None:
+            process.stdout.close()
         with job_lock:
             job["ms"] = job_elapsed(job)
             job["state"] = "done" if completed else "fail"
-            if completed:
-                if kind != "review":
-                    job["progress"] = complete_progress(job)
-            else:
+            if not completed:
                 job["failure"] = job_failure.for_job(job)
             job.pop("pid", None)
+            job.pop("_process", None)
+            job.pop("_thread", None)
+            cancelled = job.pop("_cancel_requested", False)
             finish_trace(job, "ok" if completed else "error")
             save_job(job)
-            for path in job["cleanup"]:
-                try:
-                    Path(path).unlink(missing_ok=True)
-                except OSError:
-                    pass
-            active_docs.discard(job["lock_doc"])
+            if not cancelled:
+                for path in job["cleanup"]:
+                    try:
+                        Path(path).unlink(missing_ok=True)
+                    except OSError:
+                        pass
             dispatch_jobs()
+            study_refill_wakeup.set()
         trim_jobs()
 
 
@@ -485,6 +602,7 @@ def startup() -> None:
         directory.mkdir(parents=True, exist_ok=True)
     with answer_store.connect(ANSWERS):
         pass
+    recover_document_transactions()
     if DESKTOP:
         required = [DIST / "index.html", Path(node()), POOL_HELPER, WORKERS / "plan.mjs", WORKERS / "gen.mjs",
                     PACKS / "words.md", ROOT / "tools" / "pdf2md.py"]
@@ -500,9 +618,16 @@ def startup() -> None:
         try:
             job = json.loads(file.read_text(encoding="utf-8"))
             job.pop("modelOutput", None)
+            legacy_kind = job.pop("kind", None)
+            task_type = job.get("taskType", legacy_kind)
+            job["taskType"] = "generate" if task_type in {"gen", "update"} else task_type
+            job.pop("bankId", None)
             saved_jobs.append(job)
             if job.get("state") == "running" and not completion_valid(job) and process_matches_job(job):
-                stop_process_tree(int(job["pid"]))
+                if DEVELOPMENT and os.name != "nt":
+                    os.kill(int(job["pid"]), signal.SIGKILL)
+                else:
+                    stop_process_tree(int(job["pid"]))
         except (OSError, ValueError, KeyError, TypeError):
             continue
     recover_bank_transaction()
@@ -515,8 +640,6 @@ def startup() -> None:
                         job["state"] = "done"
                         finish_trace(job, "ok")
                         job["ms"] = int((time.time() - job.get("runStarted", job["started"])) * 1000)
-                        if job["kind"] == "plan":
-                            job["plan"] = json.loads(Path(job["output"]).read_text(encoding="utf-8"))
                         for path in job.get("cleanup", []):
                             Path(path).unlink(missing_ok=True)
                     else:
@@ -542,28 +665,32 @@ def stop_study_refill_recovery() -> None:
 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
-    rows = [bank_row(bank) for bank in banks()]
+    with job_lock:
+        rows = banks()
     cfg = config()
     return {"ok": True, "version": app.version, "apiVersion": 1, "desktop": DESKTOP, "banks": len(rows), "generated": sum(row["kind"] == "generated" for row in rows), "canGenerate": bool(cfg["key"]), "model": cfg["model"], "baseUrl": cfg["baseUrl"]}
 
 
 @app.get("/api/banks")
 def list_banks() -> list[dict[str, Any]]:
-    rows = [bank_row(bank) for bank in banks()]
+    with job_lock:
+        rows = [bank_row(bank) for bank in banks()]
     rows.sort(key=lambda row: (row["kind"] != "pack", row["id"]))
     return rows
 
 
 @app.get("/api/banks/{bank_id}")
 def get_bank(bank_id: str, study: bool = False) -> Response:
-    bank = next((bank for bank in banks() if bank["id"] == bank_id), None)
-    if not bank:
-        raise HTTPException(404, f"没有这份题库：{bank_id}")
-    text = bank['file'].read_text(encoding='utf-8')
+    with job_lock:
+        bank = next((bank for bank in banks() if bank["id"] == bank_id), None)
+        if not bank:
+            raise HTTPException(404, f"没有这份题库：{bank_id}")
+        text = bank['file'].read_text(encoding='utf-8')
+        if study:
+            directory = STORE / 'memory' / bank_id
+            agent_questions = {path.name.split('.')[0]: agent_uses(bank_id, path.name.split('.')[0])
+                               for path in directory.glob('t_*.progress.json')}
     if study:
-        directory = STORE / 'memory' / bank_id
-        agent_questions = {path.name.split('.')[0]: agent_uses(bank_id, path.name.split('.')[0])
-                           for path in directory.glob('t_*.progress.json')}
         return Response(json.dumps({'text': text, 'agentQuestions': agent_questions}, ensure_ascii=False),
                         media_type='application/json', headers={'Cache-Control': 'no-store'})
     return PlainTextResponse(text, media_type="text/markdown")
@@ -571,6 +698,11 @@ def get_bank(bank_id: str, study: bool = False) -> Response:
 
 @app.get("/api/banks/{bank_id}/topics/{topic_id}/questions/{qid}/source")
 def get_question_source(bank_id: str, topic_id: str, qid: str, section: str | None = None) -> dict[str, Any]:
+    with job_lock:
+        return read_question_source(bank_id, topic_id, qid, section)
+
+
+def read_question_source(bank_id: str, topic_id: str, qid: str, section: str | None) -> dict[str, Any]:
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", bank_id):
         raise HTTPException(400, "题库编号无效。")
     empty = {"source": None} if section is None else {"section": None}
@@ -673,12 +805,13 @@ def delete_bank(body: BankIdInput) -> dict[str, Any]:
     if not re.fullmatch(r"[A-Za-z0-9_-]+", bank_id):
         raise HTTPException(400, "题库编号无效。")
     target = GEN_BANKS / f"{bank_id}.md"
-    if not target.is_file():
-        raise HTTPException(404, "题库不存在或已删除。")
     with job_lock:
-        if bank_id in active_docs:
+        if not target.is_file():
+            raise HTTPException(404, "题库不存在或已删除。")
+        if document_busy(bank_id):
             raise HTTPException(409, "这份文档还有任务在处理。")
         target.unlink(missing_ok=True)
+        answer_store.discard_study_refills(ANSWERS, bank_id)
     return {"ok": True, "id": bank_id}
 
 
@@ -712,7 +845,8 @@ def imported_plan(row: dict[str, Any]) -> str:
 
 @app.get("/api/docs")
 def list_documents() -> list[dict[str, Any]]:
-    rows = [json.loads(path.read_text(encoding="utf-8")) for path in DOCS.glob("*.json")]
+    with job_lock:
+        rows = [json.loads(path.read_text(encoding="utf-8")) for path in DOCS.glob("*.json")]
     return sorted(({**row, "importedPlanId": imported_plan(row)} for row in rows),
                   key=lambda row: row["createdAt"], reverse=True)
 
@@ -721,66 +855,109 @@ def list_documents() -> list[dict[str, Any]]:
 def get_document(doc_id: str) -> dict[str, Any]:
     with job_lock:
         row = document(doc_id)
-        running = next((job_status(job, details=True) for job in jobs.values()
-                        if job["kind"] == "plan" and job["lock_doc"] == doc_id and job["state"] == "running"), None)
+        running = next((job_status(job) for job in jobs.values()
+                        if job["taskType"] == "plan" and job["lock_doc"] == doc_id
+                        and job["state"] in {"running", "queued"}), None)
         plan = json.loads((PLANS / f"{row['planId']}.json").read_text(encoding="utf-8")) if row.get("planId") else None
     return {**row, "importedPlanId": imported_plan(row), "plan": plan, "job": running}
 
 
 def require_idle_document(doc_id: str) -> dict[str, Any]:
-    # Caller holds job_lock so checking and cleaning are atomic with job submission.
+    # Caller holds job_lock, so this check is atomic with job submission.
     row = document(doc_id)
-    if doc_id in active_docs or any(job.get("lock_doc") == doc_id and job.get("state") in {"queued", "running"}
-                                    for job in jobs.values()):
+    if document_busy(doc_id):
         raise HTTPException(409, "这份文档还有任务在处理。")
     return row
 
 
-def clear_document_artifacts(doc_id: str, row: dict[str, Any], *, delete_source: bool) -> None:
-    # Document-derived artifacts use this validated doc_id as their namespace.
-    for suffix in (".md", ".md.checkpoint.json"):
-        (GEN_BANKS / f"{doc_id}{suffix}").unlink(missing_ok=True)
-    for plan in PLANS.glob(f"{doc_id}-*.json") if PLANS.exists() else []:
-        plan.unlink(missing_ok=True)
-    for directory in (STORE / "memory" / doc_id, STORE / "sections" / doc_id):
-        if directory.exists():
-            shutil.rmtree(directory)
-    for job in jobs.values():
-        if job.get("lock_doc") == doc_id:
-            (STORE / "feedback" / f"{job['id']}.json").unlink(missing_ok=True)
-    if delete_source:
-        for suffix in (".json", ".md", ".pdf", ".tmp"):
-            (DOCS / f"{doc_id}{suffix}").unlink(missing_ok=True)
-    else:
-        row["planId"] = ""
-        row["importedPlanId"] = ""
-        manifest = DOCS / f"{doc_id}.json"
-        temporary = manifest.with_suffix(".tmp")
-        temporary.write_text(json.dumps(row, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        os.replace(temporary, manifest)
+def document_busy(doc_id: str) -> bool:
+    return doc_id in document_mutations or any(
+        job.get("lock_doc") == doc_id and job.get("state") in {"queued", "running"}
+        for job in jobs.values()
+    )
+
+
+def stop_document_jobs(doc_id: str) -> None:
+    """Prevent new work, stop owned worker trees, and wait for their cleanup handlers."""
+    with job_lock:
+        document(doc_id)
+        if doc_id in document_mutations:
+            raise HTTPException(409, "这份文档正在重置或删除。")
+        document_mutations.add(doc_id)
+        running = next((job for job in jobs.values()
+                        if job["lock_doc"] == doc_id and job["state"] == "running"), None)
+        if running is None:
+            return
+        worker = running["_thread"]
+        running["_cancel_requested"] = True
+        process = running.get("_process")
+    try:
+        if process is not None:
+            terminate_job_process(process)
+        worker.join(timeout=15)
+        if worker.is_alive():
+            raise HTTPException(503, "文档任务停止超时，请稍后重试。")
+    except Exception:
+        with job_lock:
+            document_mutations.discard(doc_id)
+            dispatch_jobs()
+            study_refill_wakeup.set()
+        raise
+
+
+def change_document(doc_id: str, *, delete_source: bool) -> dict[str, Any]:
+    stop_document_jobs(doc_id)
+    try:
+        transaction_id = f"document-{uuid.uuid4().hex}"
+        with job_lock:
+            saved = document(doc_id)
+            document_jobs = [job for job in jobs.values() if job.get("lock_doc") == doc_id]
+            paths = document_artifacts(doc_id, document_jobs, delete_source=delete_source)
+            root, entries = prepare_document_transaction(transaction_id, paths)
+            try:
+                staged_manifest = root / "reset-manifest.json"
+                if not delete_source:
+                    saved["planId"] = ""
+                    saved["importedPlanId"] = ""
+                    write_json_atomically(staged_manifest, saved)
+                apply_document_transaction(root, entries)
+                if not delete_source:
+                    os.replace(staged_manifest, DOCS / f"{doc_id}.json")
+                answer_store.commit_document_operation(ANSWERS, transaction_id, doc_id)
+            except Exception:
+                if not answer_store.document_operation_committed(ANSWERS, transaction_id):
+                    recover_document_transaction(root, committed=False)
+                    raise
+            for job in document_jobs:
+                jobs.pop(job["id"], None)
+            try:
+                recover_document_transaction(root, committed=True)
+                answer_store.finish_document_operation(ANSWERS, transaction_id)
+            except (OSError, sqlite3.Error) as exc:
+                log.warning("Committed document operation cleanup will retry at startup (%s)", type(exc).__name__)
+        return {"ok": True, "docId": doc_id}
+    finally:
+        with job_lock:
+            document_mutations.discard(doc_id)
+            dispatch_jobs()
+            study_refill_wakeup.set()
 
 
 @app.post("/api/docs/{doc_id}/reset")
 def reset_document(doc_id: str) -> dict[str, Any]:
-    with job_lock:
-        row = require_idle_document(doc_id)
-        clear_document_artifacts(doc_id, row, delete_source=False)
-    return {"ok": True, "docId": doc_id}
+    return change_document(doc_id, delete_source=False)
 
 
 @app.delete("/api/docs/{doc_id}")
 def delete_document(doc_id: str) -> dict[str, Any]:
-    with job_lock:
-        row = require_idle_document(doc_id)
-        clear_document_artifacts(doc_id, row, delete_source=True)
-    return {"ok": True, "docId": doc_id}
+    return change_document(doc_id, delete_source=True)
 
 
 @app.post("/api/docs/{doc_id}/topics")
 def import_topics(doc_id: str, body: ImportTopicsInput) -> dict[str, Any]:
     with job_lock:
         row = document(doc_id)
-        if doc_id in active_docs:
+        if document_busy(doc_id):
             raise HTTPException(409, "请等待文档任务完成。")
         read_plan(row, body.plan)
         row["importedPlanId"] = body.plan
@@ -882,7 +1059,7 @@ def start_plan(body: PlanInput) -> dict[str, Any]:
         if not body.summaries:
             args.append("--no-summaries")
         job = make_job("plan", args, output, doc_id, job_id, complete_file, planId=plan_id,
-                       docId=doc_id, name=saved["name"], taskType="plan", title="目录解析")
+                       name=saved["name"], title="目录解析")
         enqueue_job(job)
         dispatch_jobs()
     return {"ok": True, "job": job_id, "planId": plan_id}
@@ -916,7 +1093,7 @@ def agent_uses(bank_id: str, topic_id: str) -> dict[str, Any]:
 
 def prepare_feedback(job: dict[str, Any]) -> None:
     topic_id = job['topicId']
-    bank_id = job['bankId']
+    bank_id = job['lock_doc']
     path = STORE / 'feedback' / f"{job['id']}.json"
     # A recovered task reuses the same input even if more answers have arrived.
     if not path.is_file():
@@ -944,114 +1121,81 @@ def prepare_feedback(job: dict[str, Any]) -> None:
 @app.post("/api/generate")
 def start_generate(body: GenerateInput) -> dict[str, Any]:
     with job_lock:
-        return {"ok": True, "jobs": queue_generation(body)}
+        return {"ok": True, "jobs": queue_generation(body.docId, body.topics, expected_plan=body.plan, per=body.per)}
 
 
-def bank_topic_question_ids(output: Path, ids: list[str]) -> dict[str, set[str]]:
+def refill_batch_answered(doc_id: str, topic_id: str, through: int = MAX_SEQ) -> bool:
+    batch_file = STORE / 'memory' / doc_id / f'{topic_id}.batch.json'
     try:
-        text = output.read_text(encoding='utf-8')
+        batch = json.loads(batch_file.read_text(encoding='utf-8'))
     except FileNotFoundError:
-        return {topic: set() for topic in ids}
-    parsed = subprocess.run([node(), str(POOL_HELPER)], cwd=ROOT, input=json.dumps({
-        'action': 'topic-question-ids', 'text': text, 'topics': ids,
-    }), capture_output=True, text=True, encoding='utf-8', timeout=3, check=True)
-    bank = json.loads(parsed.stdout)
-    if not isinstance(bank['issues'], list) or bank['issues'] or any(
-            not isinstance(bank['topics'][topic], list) or not all(isinstance(qid, str) for qid in bank['topics'][topic])
-            for topic in ids):
-        raise ValueError('Invalid topic inspection')
-    return {topic: set(bank['topics'][topic]) for topic in ids}
+        return True  # No batch has been published by this version yet.
+    return answer_store.answered_generation_batch(ANSWERS, doc_id, topic_id, batch['qids'], batch['after'], through)
 
 
-def generation_limit(bank_id: str, topic_id: str, total: int, retired: int, requested: int | None) -> int:
-    if not total:
-        return max(1, min(40, 20 if requested is None else requested))
-    # A refill starts only after every active question meets the retirement rule.
-    if retired < total:
-        return 0
-    catalog = STORE / 'memory' / bank_id / f'{topic_id}.questions.json'
-    try:
-        memory = json.loads(catalog.read_text(encoding='utf-8'))
-        if not isinstance(memory, dict):
-            raise ValueError('Invalid question catalog')
-        base = memory.get('refillBase')
-    except FileNotFoundError:
-        base = None
-    if base is None:
-        base = total  # The existing bank is the baseline for pre-upgrade data.
-    if type(base) is not int or base <= 0:
-        raise ValueError('Invalid refill baseline')
-    slots = max(0, min(total, base) - (total - retired))
-    return slots if requested is None else min(slots, max(1, requested))
-
-
-def queue_generation(body: GenerateInput, previous: dict[str, Any] | None = None,
-                     *, auto_revision: str | None = None, prefetch: bool = False,
-                     auto_limit: int | None = None, auto_retired: int | None = None) -> list[dict[str, Any]]:
-    """Validate and enqueue under job_lock; retries use the same path as fresh jobs."""
-    doc_id = body.docId
+def queue_generation(doc_id: str, requested: list[str | int], *, expected_plan: str | None = None,
+                     per: int | None = None, previous: dict[str, Any] | None = None,
+                     refill_seq: int | None = None) -> list[dict[str, Any]]:
+    """Resolve the selected chapters once and serialize publication for each document."""
+    if doc_id in document_mutations:
+        raise HTTPException(409, "这份文档正在重置或删除。")
     row = document(doc_id)
-    if imported_plan(row) != body.plan:
-        raise HTTPException(409 if previous else 400, "已导入的主题划分已变更，请从文档重新选择主题。"
-                            if previous else "请先导入文档主题。")
-    plan_file, topics = read_plan(row, body.plan)
-    selection = sorted(set(body.topics))
-    if any(index < 0 or index >= len(topics) for index in selection):
+    plan_id = imported_plan(row)
+    if not plan_id or (expected_plan is not None and plan_id != expected_plan):
+        raise HTTPException(409 if previous else 400, "请从文档重新选择已导入的主题。")
+    plan_file, topics = read_plan(row, plan_id)
+    # Older clients submit zero-based indices. Internally all requests use chapter IDs.
+    selected_topics = {topics[value]['id'] if isinstance(value, int) and 0 <= value < len(topics) else value
+                       for value in requested}
+    selection = [(index, topic) for index, topic in enumerate(topics) if topic['id'] in selected_topics]
+    if len(selection) != len(selected_topics):
+        if refill_seq is not None:
+            return []
+        if previous:
+            raise HTTPException(409, "原主题已变更，请从文档重新选择主题。")
         raise HTTPException(400, "所选主题不在当前划分计划中。")
-    if previous and topics[selection[0]]["id"] != previous.get("topicId"):
-        raise HTTPException(409, "原主题已变更，请从文档重新选择主题。")
-    for job in jobs.values():
-        if job["lock_doc"] != doc_id:
-            continue
-        same_topic = job.get("planId") == body.plan and job.get("topic") in selection
-        if job["state"] in {"queued", "running"} and (job.get("topic") is None or same_topic):
+    document_jobs = [job for job in jobs.values() if job["lock_doc"] == doc_id]
+    if refill_seq is not None and any(job.get('topicId') in selected_topics and job.get('refillSeq', -1) >= refill_seq
+                                     for job in document_jobs):
+        return []
+    for job in document_jobs:
+        same_topic = job.get("topicId") in selected_topics
+        if job["state"] in {"queued", "running"} and (job["taskType"] != "generate" or not job.get("topicId") or same_topic):
             raise HTTPException(409, "所选主题已有任务，或文档正在划分。")
         if previous and same_topic and job["state"] == "done" and job["started"] >= previous["started"]:
             raise HTTPException(409, "这个主题之后已经成功出题，无需重试旧任务。")
-    if not config()["key"]:
+    if refill_seq is None and not config()["key"]:
         raise HTTPException(400, "服务还没有模型配置。请在设置中配置。")
     source = DOCS / f"{doc_id}.md"
     if not source.is_file():
         raise HTTPException(404, "没有这份文档，可能已经清理掉了。")
     output = GEN_BANKS / f"{doc_id}.md"
-    limits = {}
+    memory = STORE / "memory" / doc_id
     try:
-        if auto_limit is not None:
-            limits[selection[0]] = auto_limit
-        else:
-            bank = bank_topic_question_ids(output, [topics[index]['id'] for index in selection])
-            for index in selection:
-                topic_id = topics[index]['id']
-                qids = bank[topic_id]
-                _, retired = answer_store.topic_question_progress(ANSWERS, doc_id, topic_id, qids,
-                                                                  agent_uses(doc_id, topic_id)) if qids else (0, 0)
-                limits[index] = generation_limit(doc_id, topic_id, len(qids), retired, body.per)
-    except (OSError, subprocess.SubprocessError, sqlite3.Error, ValueError, KeyError, TypeError) as exc:
-        log.warning('Cannot compute generation limit (%s)', type(exc).__name__)
-        raise HTTPException(503, '暂时无法核对题库和作答进度，请稍后再试。') from exc
-    plan_trace_id = next((job.get("traceId") for job in jobs.values()
-                          if job["kind"] == "plan" and job.get("planId") == body.plan and job.get("traceId")),
+        through = refill_seq if refill_seq is not None else MAX_SEQ
+        selection = [(index, topic) for index, topic in selection if refill_batch_answered(doc_id, topic['id'], through)]
+    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(503, '暂时无法读取补题状态，请稍后再试。') from exc
+    per = max(1, min(40, per if per is not None else 20))
+    plan_trace_id = next((job.get("traceId") for job in document_jobs
+                          if job["taskType"] == "plan" and job.get("planId") == plan_id and job.get("traceId")),
                          previous.get("planTraceId") if previous else None)
     retry = {"retryOfJobId": previous["id"], "retryOfTraceId": previous.get("traceId")} if previous else {}
-    auto = {"autoRevision": auto_revision, "autoRetired": auto_retired,
-            "trigger": "topic-low-water" if prefetch else "topic-complete"} if auto_revision else (
-        {"trigger": previous["trigger"]} if previous and previous.get("trigger") else {})
+    trigger_seq = refill_seq if refill_seq is not None else previous.get('refillSeq') if previous else None
+    auto = ({"trigger": "study-refill", "refillSeq": trigger_seq} if trigger_seq is not None else
+            {"trigger": "study-refill"} if previous and previous.get("trigger") else {})
     accepted = []
-    for index in selection:
-        per = limits[index]
-        if not per:
-            continue
-        topic = topics[index]
+    for index, topic in selection:
         job_id = f"job-{secrets.token_hex(6)}"
         complete_file = JOBS / f"{job_id}.complete"
-        memory = STORE / "memory" / doc_id
         feedback = STORE / 'feedback' / f'{job_id}.json'
         args = [f"--src={source}", f"--out={output}", f"--memory={memory}",
                 f"--sections={STORE / 'sections' / doc_id}", f"--per={per}",
-                f"--complete={complete_file}", f"--plan={plan_file}", f"--topic-id={topic['id']}", f"--feedback={feedback}"]
-        job = make_job("gen", args, output, doc_id, job_id, complete_file, [feedback],
-                       bankId=doc_id, planId=body.plan, topic=index, topicId=topic['id'], taskType="generate",
-                       title=topic['title'], name=row["name"], per=per, requestedPer=body.per, planTraceId=plan_trace_id, **retry, **auto)
+                f"--complete={complete_file}", f"--plan={plan_file}", f"--topic-id={topic['id']}", f"--feedback={feedback}",
+                f"--batch={memory / (topic['id'] + '.batch.json')}"]
+        job = make_job("generate", args, output, doc_id, job_id, complete_file, [feedback],
+                       planId=plan_id, topic=index, topicId=topic['id'],
+                       title=topic['title'], name=row["name"], planTraceId=plan_trace_id, **retry, **auto)
         enqueue_job(job)
         accepted.append(job)
     dispatch_jobs()
@@ -1065,17 +1209,17 @@ def retry_job(job_id: str) -> dict[str, Any]:
         previous = jobs.get(job_id)
         if not previous:
             raise HTTPException(404, "没有这个任务。")
-        if previous["state"] != "fail" or previous.get("taskType") != "generate" or previous.get("topic") is None:
+        if previous["state"] != "fail" or previous["taskType"] != "generate" or not previous.get("topicId"):
             raise HTTPException(409, "只能重试失败的主题出题任务。")
         successor = next((job for job in jobs.values() if job.get("retryOfJobId") == job_id), None)
         if successor:
             return {"ok": True, "job": job_status(successor)}
-        per = previous.get('requestedPer', previous.get('per', next(
-            (int(arg[6:]) for arg in previous['args'] if re.fullmatch(r'--per=\d+', arg)), 20)))
-        body = GenerateInput(docId=previous["lock_doc"], plan=previous["planId"], per=per, topics=[previous["topic"]])
-        accepted = queue_generation(body, previous)
+        per = previous.get('requestedPer', next(
+            (int(arg[6:]) for arg in previous['args'] if re.fullmatch(r'--per=\d+', arg)), 20))
+        accepted = queue_generation(previous["lock_doc"], [previous["topicId"]],
+                                    expected_plan=previous["planId"], per=per, previous=previous)
         if not accepted:
-            raise HTTPException(409, '当前主题没有需要补充的退役题。')
+            raise HTTPException(409, '请先作答上一批新题中的至少一道。')
         return {"ok": True, "job": accepted[0]}
 
 
@@ -1087,7 +1231,7 @@ def list_jobs() -> list[dict[str, Any]]:
 
 def review_report(job_id: str) -> tuple[dict[str, Any], Path, dict[str, Any]]:
     job = jobs.get(job_id)
-    if not job or job["kind"] != "gen" or not job.get("topicId"):
+    if not job or job["taskType"] != "generate" or not job.get("topicId"):
         raise HTTPException(404, "没有对应的出题任务。")
     if job["state"] not in {"done", "fail"}:
         raise HTTPException(409, "请等出题任务结束。")
@@ -1170,7 +1314,7 @@ def start_candidate_review(job_id: str, candidate_id: str, body: CandidateReview
             "candidateId": candidate_id, "draft": draft, "feedback": str(feedback)}), encoding="utf-8")
         args = [f"--candidate={request}", f"--complete={complete}"]
         job = make_job("review", args, result, doc_id, review_id, complete, [request, feedback], reviewFeedback=True,
-                       taskType="review", title="单题重审", bankId=doc_id, bankOutput=str(bank),
+                       title="单题重审", bankOutput=str(bank),
                        topicId=original["topicId"], planId=original.get("planId"), planTraceId=original.get("planTraceId"),
                        reviewOfTraceId=original.get("traceId"))
         enqueue_job(job)
@@ -1182,13 +1326,13 @@ def job_elapsed(job: dict[str, Any]) -> int:
     return int((time.time() - job.get("runStarted", job["started"])) * 1000)
 
 
-def job_status(job: dict[str, Any], details: bool = False) -> dict[str, Any]:
+def job_status(job: dict[str, Any]) -> dict[str, Any]:
     result = {
         "id": job["id"],
         "state": job["state"],
         "taskType": job["taskType"],
         "title": job["title"],
-        "bankId": job.get("bankId"),
+        "bankId": job["lock_doc"],
         "ms": job.get("ms", job_elapsed(job) if job["state"] == "running" else 0),
         "planId": job.get("planId"),
         "topic": job.get("topic"),
@@ -1202,13 +1346,11 @@ def job_status(job: dict[str, Any], details: bool = False) -> dict[str, Any]:
     if job.get("retryOfJobId"):
         result["retryOfJobId"] = job["retryOfJobId"]
     if job.get("trigger"):
-        result["trigger"] = job["trigger"]
+        result["trigger"] = "study-refill"
     if job["state"] == "fail":
         result["failure"] = job_failure.for_job(job)
     if job.get("activity"):
         result["activity"] = list(job["activity"])
-    if details and "plan" in job:
-        result["plan"] = job["plan"]
     return result
 
 
@@ -1218,7 +1360,12 @@ def get_job(job_id: str) -> dict[str, Any]:
         job = jobs.get(job_id)
         if not job:
             raise HTTPException(404, "没有这个任务")
-        return job_status(job, details=True)
+        result = job_status(job)
+        if job["taskType"] == "plan" and job["state"] == "done":
+            plan = question_source.read_object(Path(job["output"])) or job.get("plan")
+            if plan is not None:
+                result["plan"] = plan
+        return result
 
 
 @app.get("/api/traces/{trace_id}")
@@ -1226,7 +1373,8 @@ def get_trace(trace_id: str) -> Response:
     if not re.fullmatch(r"[0-9a-f]{32}", trace_id):
         raise HTTPException(404, "没有这条 Trace")
     try:
-        data = job_trace.path_for(JOBS, trace_id).read_bytes()
+        with job_lock:
+            data = job_trace.path_for(JOBS, trace_id).read_bytes()
     except FileNotFoundError:
         raise HTTPException(404, "没有这条 Trace") from None
     # A running child may be appending its final line while the browser downloads.
@@ -1251,116 +1399,39 @@ def answer_run_details(bank_id: str, run_id: str, before: int = MAX_SEQ, limit: 
     return answer_store.details(ANSWERS, bank_id, run_id, max(0, min(before, MAX_SEQ)), max(1, min(limit, 100)))
 
 
-def recover_study_refills() -> None:
+def recover_study_refills() -> bool:
+    """Return whether a transient error needs a timed retry."""
     if not config()['key']:
-        return
-    for bank_id in answer_store.pending_study_banks(ANSWERS):
-        try:
-            refresh_study_topics(bank_id)
-        except (OSError, sqlite3.Error, ValueError) as exc:
-            log.warning('Cannot resume an automatic topic refresh (%s)', type(exc).__name__)
+        return False
+    retry = False
+    with job_lock:
+        for bank_id, topic_id, seq in answer_store.pending_study_refills(ANSWERS):
+            try:
+                try:
+                    queue_generation(bank_id, [topic_id], refill_seq=seq)
+                except HTTPException as exc:
+                    if exc.status_code == 409:
+                        continue  # The active task wakes the scheduler when it finishes.
+                    if exc.status_code not in (400, 404):
+                        retry = True
+                        continue
+                answer_store.finish_study_refill(ANSWERS, bank_id, topic_id, seq)
+            except (OSError, sqlite3.Error, ValueError) as exc:
+                log.warning('Cannot schedule study refill (%s)', type(exc).__name__)
+                retry = True
+    return retry
 
 
 def run_study_refill_recovery(stop: threading.Event) -> None:
     while not stop.is_set():
         study_refill_wakeup.clear()
         try:
-            recover_study_refills()
+            retry = recover_study_refills()
         except (OSError, sqlite3.Error, ValueError) as exc:
-            log.warning('Cannot read pending topic refreshes (%s)', type(exc).__name__)
+            log.warning('Cannot read pending topic refills (%s)', type(exc).__name__)
+            retry = True
         if not stop.is_set():
-            study_refill_wakeup.wait(STUDY_REFILL_RETRY_SEC)
-
-
-@app.post("/api/study/refill")
-def prefetch_study_topics(payload: StudyRefillInput) -> dict[str, Any]:
-    if not config()['key']:
-        return {'ok': True, 'jobs': [], 'deferred': True, 'reason': 'model'}
-    accepted, deferred = refresh_study_topics(payload.bankId, {row.topic: row.total for row in payload.topics})
-    return {'ok': True, 'jobs': accepted, **({'deferred': True} if deferred else {})}
-
-
-def refresh_study_topics(bank_id: str, upcoming: dict[str, int] | None = None) -> tuple[list[dict[str, Any]], bool]:
-    """Return accepted jobs and whether some checks need a later retry."""
-    if not config()['key']:
-        return [], True
-
-    with job_lock:
-        prefetch = upcoming is not None
-        pending = [] if prefetch else answer_store.pending_study_refills(ANSWERS, bank_id)
-        signals: dict[str, list[tuple[str | None, int]]] = {
-            topic: [(None, total)] for topic, total in (upcoming or {}).items()
-        }
-        for topic, qid, total in pending:
-            signals.setdefault(topic, []).append((qid, total))
-        if not signals:
-            return [], False
-
-        def finish(topics: set[str]) -> None:
-            settled = [signal for signal in pending if signal[0] in topics]
-            if settled:
-                answer_store.finish_study_refills(ANSWERS, bank_id, settled)
-
-        try:
-            row = document(bank_id)
-            plan_id = imported_plan(row)
-            _, topics = read_plan(row, plan_id)
-        except HTTPException as exc:
-            if exc.status_code >= 500:
-                return [], True
-            finish(set(signals))
-            return [], False  # 内置题库、普通导入、未确认/已删除的文档没有可更新的原文章节。
-        indexes = {topic['id']: index for index, topic in enumerate(topics) if topic['id'] in signals}
-        if not indexes:
-            finish(set(signals))
-            return [], False
-        try:
-            bank = bank_topic_question_ids(GEN_BANKS / f'{bank_id}.md', list(indexes))
-        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
-            log.warning('Cannot verify an automatic topic refresh (%s)', type(exc).__name__)
-            return [], True
-        accepted = []
-        deferred = False
-        settled = set(signals) - indexes.keys()
-        for topic_id in signals:  # 优先排队接下来最先碰到的章。
-            if topic_id not in indexes:
-                continue
-            qids = bank[topic_id]
-            if not qids or not any(size == len(qids) and (qid in qids or prefetch) for qid, size in signals[topic_id]):
-                settled.add(topic_id)
-                continue  # 旧牌局的快照不能为当前批次触发补题。
-            try:
-                covered, retirements = answer_store.topic_retirements(ANSWERS, bank_id, topic_id, qids,
-                                                                      agent_uses(bank_id, topic_id))
-                revision = hashlib.sha256(json.dumps(retirements, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-                retired, missing = len(retirements), len(qids) - covered
-                limit = generation_limit(bank_id, topic_id, len(qids), retired, None)
-            except (OSError, ValueError) as exc:
-                log.warning('Cannot compute automatic generation limit (%s)', type(exc).__name__)
-                deferred = True
-                continue
-            if missing > (STUDY_PREFETCH_LIMIT if prefetch else 0) or not limit or not answer_store.can_refresh_topic(
-                    ANSWERS, bank_id, plan_id, topic_id, revision):
-                settled.add(topic_id)
-                continue
-            # 如果进程在持久化任务后、写去重记录前退出，重传用已保存的任务补记。
-            if not any(job.get('lock_doc') == bank_id and job.get('planId') == plan_id
-                       and job.get('topicId') == topic_id and job.get('autoRevision') == revision
-                       and job.get('autoRetired') == retired for job in jobs.values()):
-                try:
-                    body = GenerateInput(docId=bank_id, plan=plan_id, topics=[indexes[topic_id]])
-                    accepted.extend(queue_generation(body, auto_revision=revision, prefetch=bool(missing),
-                                                     auto_limit=limit, auto_retired=retired))
-                except HTTPException as exc:
-                    if exc.status_code == 404:
-                        settled.add(topic_id)
-                    else:
-                        deferred = True
-                    continue  # 同主题可能正在处理；留给恢复流程再次确认。
-            answer_store.remember_topic_refresh(ANSWERS, bank_id, plan_id, topic_id, revision, covered, retired)
-            settled.add(topic_id)
-        finish(settled)
-        return accepted, deferred
+            study_refill_wakeup.wait(STUDY_REFILL_RETRY_SEC if retry else None)
 
 
 @app.post("/api/answers")
@@ -1376,13 +1447,14 @@ def save_answers(payload: AnswersInput) -> dict[str, Any]:
     if any(event.runId is not None and not re.fullmatch(r"run-[A-Za-z0-9_-]+", event.runId) for event in payload.events):
         raise HTTPException(400, "本局编号无效。")
     events = [event.model_dump(exclude_none=True) for event in payload.events]
-    written = answer_store.write(ANSWERS, payload.bankId, events)
-    # 完成信号与作答已经一起落盘；配置缺失或检查失败不影响作答确认。
-    if any(event.completedTopicSize is not None for event in payload.events):
-        try:
-            refresh_study_topics(payload.bankId)
-        except (OSError, sqlite3.Error, ValueError) as exc:
-            log.warning('Cannot schedule an automatic topic refresh (%s)', type(exc).__name__)
+    wants_refill = any(event['type'] == 'answer' and event['refill'] for event in events)
+    with job_lock:
+        if wants_refill:
+            row = question_source.read_object(DOCS / f"{payload.bankId}.json")
+            wants_refill = bool(row and imported_plan(row))
+        written = answer_store.write(ANSWERS, payload.bankId, events, allow_refill=wants_refill)
+    if written and wants_refill:
+        study_refill_wakeup.set()
     return {'ok': True, 'written': written}
 
 

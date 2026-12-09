@@ -1,4 +1,4 @@
-import { g, roundRect, VH, VW, wrapText } from '../../gfx/canvas';
+import { g, RENDER_RESOLUTIONS, renderResolution, resolutionSize, roundRect, setRenderResolution, VH, VW, wrapText } from '../../gfx/canvas';
 import { ARCHIVE, C, FONT_NUM, font, FONT_UI, UI_EDGE, withAlpha } from '../../gfx/theme';
 import { cutRule, action, panel, text } from '../../gfx/ui';
 import { drawArtIcon } from '../../gfx/art/icons';
@@ -16,10 +16,10 @@ import {
   MENU_W, MENU_X, MENU_Y,
 } from './common';
 import { openBank, openBankTopic, selectBank, askToDeleteBank, confirmBankDeletion, requestPackFile, openQuestionSource, closeQuestionSource, openSourceSection } from '../packio';
-import { generationLabel, jobFailureReason } from '../jobstate';
+import { generationLabel, jobFailureReason, jobsSnapshot } from '../jobstate';
 import { openTaskDetail } from '../taskbar';
-import { startDocFlow, openSavedDocument, replan, adjustAgenticWindow, approvePlan, documentJobs, generateSelectedTopics, requestDocumentAction, cancelDocumentAction, confirmDocumentAction } from '../plangen';
-import { openModelForm, toggleReveal, saveModelForm, modelFields, MODEL_FIELD_LIMITS } from '../settings';
+import { startDocFlow, openSavedDocument, replan, adjustAgenticWindow, approvePlan, generateSelectedTopics, requestDocumentAction, cancelDocumentAction, confirmDocumentAction } from '../plangen';
+import { openDisplaySettings, openModelForm, toggleFullscreen, toggleReveal, saveModelForm, modelFields, MODEL_FIELD_LIMITS } from '../settings';
 import { panelExit } from '../navigation';
 import { drawField } from '../textfield';
 import { openQuestionEditor } from '../questioneditor';
@@ -113,7 +113,7 @@ function drawBankList(rows: BankRow[], loading: boolean) {
   }
   view.restore();
   overflowAffordance(view, listX, listW, { fill: ARCHIVE.panel });
-  cutRule(listX, footerY - 14, listW, C.gold, 0.18);
+  cutRule(listX, footerY - 14, listW, C.lineHi, 0.4);
 
   if (loading) {
     text('正在读取题库…', listX, footerY + 22, { size: 14, color: C.dim });
@@ -142,7 +142,7 @@ function drawBankTopics(row: BankRow, title: string, fromDocument: boolean, bank
   }
   view.restore();
   overflowAffordance(view, listX, listW, { fill: ARCHIVE.panel });
-  cutRule(listX, footerY - 14, listW, C.gold, 0.18);
+  cutRule(listX, footerY - 14, listW, C.lineHi, 0.4);
 
   const selectW = 160;
   action(listX + listW - selectW, footerY, selectW, MENU_BUTTON_H,
@@ -320,7 +320,7 @@ function drawPackQuestion(
   g.save();
   g.translate(x + w - 20, cy + 24);
   g.rotate(Math.PI * amount);
-  drawArtIcon('expand', 0, 0, 20, hv ? C.gold : C.dim);
+  drawArtIcon('expand', 0, 0, 20, hv ? C.ink : C.dim);
   g.restore();
 
   if (layout && rowH > QUESTION_HEADER_H) {
@@ -415,6 +415,50 @@ function drawBankDeletion(target: NonNullable<Extract<Panel, { k: 'pack' }>['del
   action(right - 128, y + 193, 128, MENU_BUTTON_H, '确认删除', () => void confirmBankDeletion(), 'danger');
 }
 
+const PLAN_ROW_GAP = 8;
+let previousPlanRows: ReturnType<typeof layoutPlanRows> | undefined;
+
+function layoutPlanRows(v: PlanView, width: number, jobs: ReturnType<typeof jobsSnapshot> | undefined) {
+  const latest = new Map<string, NonNullable<typeof jobs>[number]>();
+  let blocked = false;
+  for (const job of jobs ?? []) {
+    if (job.bankId !== v.docId) continue;
+    if (job.taskType !== 'generate' || !job.topicId) {
+      if (job.state === 'running' || job.state === 'queued') blocked = true;
+    } else if (job.planId === v.planId && !latest.has(job.topicId)) latest.set(job.topicId, job);
+  }
+  const available = new Set<number>();
+  const titleW = width - (v.imported ? 216 : 40);
+  let height = 0;
+  g.save();
+  const rows = v.topics.map((topic, i) => {
+    g.font = font(16, 500, FONT_UI);
+    const title = wrapText(topic.title, titleW);
+    g.font = font(13, 400, FONT_UI);
+    const summary = v.imported ? [] : wrapText(topic.summary, width - 40);
+    const children = v.imported ? [] : (topic.subtopics ?? []).map((sub) => {
+      const pages = planPages(sub);
+      const heading = `· ${sub.title}${pages ? `  ·  ${pages}` : ''}`;
+      return { title: wrapText(heading, width - 56), summary: wrapText(sub.summary, width - 68) };
+    });
+    const childrenH = children.reduce((sum, sub) => sum + 6 + (sub.title.length + sub.summary.length) * 20, 0);
+    const job = latest.get(topic.id);
+    if (v.imported && !blocked && job?.state !== 'running' && job?.state !== 'queued') available.add(i);
+    const failureLines = job?.state === 'fail'
+      ? wrapText('原因：' + jobFailureReason(job), width - 40).slice(0, 2) : [];
+    const h = 40 + title.length * 24 + (topic.pageFrom ? 24 : 0) + summary.length * 20 + childrenH + failureLines.length * 18;
+    const top = height;
+    height += h + PLAN_ROW_GAP;
+    return { title, summary, children, failureLines, h, top, job };
+  });
+  g.restore();
+  return { topics: v.topics, docId: v.docId, planId: v.planId, jobs, rows, titleW, height, available, blocked };
+}
+
+function planPages({ pageFrom, pageTo }: { pageFrom?: number; pageTo?: number }) {
+  return pageFrom ? `第 ${pageFrom}${pageTo && pageTo !== pageFrom ? `–${pageTo}` : ''} 页` : '';
+}
+
 export function drawPlanPanel(v: PlanView) {
   const w = 1180;
   const pad = 40;
@@ -430,7 +474,7 @@ export function drawPlanPanel(v: PlanView) {
       x + pad, y + 210, { size: 16, color: C.ink2, maxW: cw });
     text('已归档的答题记录会保留。', x + pad, y + 242, { size: 14, color: C.dim });
     if (v.busy) {
-      text(v.msg || '处理中…', x + pad, y + 600, { size: 14, color: C.gold });
+      text(v.msg || '处理中…', x + pad, y + 600, { size: 14, color: C.ink2 });
     } else {
       action(x + w - pad - 340, y + 608, 140, 46, '取消', cancelDocumentAction, 'ghost');
       action(x + w - pad - 184, y + 608, 184, 46, deleting ? '确认删除' : '确认重置', () => void confirmDocumentAction(), 'danger');
@@ -440,17 +484,12 @@ export function drawPlanPanel(v: PlanView) {
   }
 
   const planned = !!v.planId && v.topics.length > 0;
-  const jobs = v.imported ? documentJobs(v) : [];
-  const legacyRunning = jobs.some((job) => job.topic == null && job.state === 'running');
-  const latest = new Map<number, (typeof jobs)[number]>();
-  for (const job of jobs) {
-    if (job.planId === v.planId && job.topic != null && !latest.has(job.topic)) latest.set(job.topic, job);
+  const jobs = v.imported ? jobsSnapshot() : undefined;
+  if (previousPlanRows?.topics !== v.topics || previousPlanRows.jobs !== jobs
+    || previousPlanRows.docId !== v.docId || previousPlanRows.planId !== v.planId) {
+    previousPlanRows = layoutPlanRows(v, cw, jobs);
   }
-  const available = new Set<number>();
-  if (v.imported && !legacyRunning) v.topics.forEach((_, i) => {
-    const state = latest.get(i)?.state;
-    if (state !== 'running' && state !== 'queued') available.add(i);
-  });
+  const { rows, available, blocked, height, titleW } = previousPlanRows;
   const selected = [...available].filter((i) => v.selected.has(i));
   menuFrame(x, y, w, h, v.imported ? '选择出题主题' : '文档主题');
   menuFace(x + pad, y + 96, cw, 64);
@@ -460,55 +499,33 @@ export function drawPlanPanel(v: PlanView) {
   if (planned) text(`${v.topics.length} 个主题 · ${split}`, x + pad + 20, y + 146,
     { size: 12, color: C.dim });
   if (v.pdfWarning) text(v.pdfWarning, x + pad + cw - 20, y + 146,
-    { size: 12, color: C.gold, align: 'right', maxW: cw - 270 });
+    { size: 12, color: C.orange, align: 'right', maxW: cw - 270 });
 
   const listTop = y + 184;
   const listH = 404;
-  const gap = 8;
-  const pageLabel = ({ pageFrom, pageTo }: { pageFrom?: number; pageTo?: number }) =>
-    pageFrom ? `第 ${pageFrom}${pageTo && pageTo !== pageFrom ? `–${pageTo}` : ''} 页` : '';
-  const layouts = v.topics.map((topic, i) => {
-    const titleW = cw - (v.imported ? 216 : 40);
-    g.font = font(16, 500, FONT_UI);
-    const title = wrapText(topic.title, titleW);
-    g.font = font(13, 400, FONT_UI);
-    const summary = v.imported ? [] : wrapText(topic.summary, cw - 40);
-    const children = v.imported ? [] : (topic.subtopics ?? []).map((sub) => {
-      const pages = pageLabel(sub);
-      const heading = `· ${sub.title}${pages ? `  ·  ${pages}` : ''}`;
-      return { title: wrapText(heading, cw - 56), summary: wrapText(sub.summary, cw - 68) };
-    });
-    const childrenH = children.reduce((height, sub) => height + 6 + (sub.title.length + sub.summary.length) * 20, 0);
-    const job = latest.get(i);
-    const failure = job?.state === 'fail' ? jobFailureReason(job) : '';
-    const failureLines = failure ? wrapText(`原因：${failure}`, cw - 40).slice(0, 2) : [];
-    return { title, titleW, summary, children, failureLines,
-      h: 40 + title.length * 24 + (topic.pageFrom ? 24 : 0) + summary.length * 20 + childrenH + failureLines.length * 18 };
-  });
-  const need = layouts.reduce((n, layout) => n + layout.h + gap, 0);
-  const view = scrollArea(x + pad, listTop, cw, listH, need, v.docId + (v.imported ? ':topics' : ':preview'));
+  const view = scrollArea(x + pad, listTop, cw, listH, height, v.docId + (v.imported ? ':topics' : ':preview'));
 
   if (!v.topics.length && !v.busy) {
     text('暂无主题', x + pad + cw / 2, listTop + 90,
       { size: 14, color: C.dim, align: 'center' });
   }
-  let cy = view.y;
-  v.topics.forEach((t, i) => {
-    const layout = layouts[i];
+  for (const [i, layout] of rows.entries()) {
+    const cy = view.y + layout.top;
     const rowH = layout.h;
     const hitTop = Math.max(cy, view.y0);
     const hitBottom = Math.min(cy + rowH, view.y0 + listH);
+    if (hitBottom <= hitTop) continue;
     const selectable = !v.busy && available.has(i);
     const checked = available.has(i) && v.selected.has(i);
     const hv = selectable && hitBottom > hitTop && hover(view.x, hitTop, cw, hitBottom - hitTop);
     menuFace(view.x, cy, cw, rowH, hv, checked);
 
     layout.title.forEach((line, j) => text(line, view.x + 20, cy + 28 + j * 24,
-      { size: 16, weight: 500, color: C.ink, maxW: layout.titleW }));
-    const pages = pageLabel(t);
+      { size: 16, weight: 500, color: C.ink, maxW: titleW }));
+    const pages = planPages(v.topics[i]);
     let detailY = cy + 28 + layout.title.length * 24;
     if (pages) {
-      text(pages, view.x + 20, detailY, { size: 12, color: C.dim, maxW: layout.titleW });
+      text(pages, view.x + 20, detailY, { size: 12, color: C.dim, maxW: titleW });
       detailY += 24;
     }
     for (const line of layout.summary) {
@@ -529,7 +546,7 @@ export function drawPlanPanel(v: PlanView) {
     layout.failureLines.forEach((line, j) => text(line, view.x + 20, detailY + j * 18,
       { size: 12, color: C.red, maxW: cw - 40 }));
     if (v.imported) {
-      const job = latest.get(i);
+      const job = layout.job;
       const bx = view.x + cw - 54;
       const by = cy + 18;
       if (available.has(i)) {
@@ -545,17 +562,16 @@ export function drawPlanPanel(v: PlanView) {
           () => openTaskDetail(job.id), 'ghost', { size: 13 });
       }
     }
-    cy += rowH + gap;
-  });
+  }
   view.restore();
   overflowAffordance(view, x + pad, cw, { fill: ARCHIVE.panel });
 
-  g.fillStyle = 'rgba(255,255,255,.06)';
+  g.fillStyle = UI_EDGE.divider;
   g.fillRect(x + pad, y + 608, cw, 1);
 
   const fy = y + 628;
   if (v.busy) {
-    text(v.msg || '处理中…', x + pad, y + 652, { size: 14, color: C.gold, maxW: cw });
+    text(v.msg || '处理中…', x + pad, y + 652, { size: 14, color: C.ink2, maxW: cw });
   } else if (v.imported) {
     if (available.size) {
       const allSelected = selected.length === available.size;
@@ -563,7 +579,7 @@ export function drawPlanPanel(v: PlanView) {
         v.selected = new Set(allSelected ? [] : available);
       }, 'ghost');
     }
-    text(legacyRunning ? '整库出题进行中' : `已选 ${selected.length} 个主题`, x + pad + (available.size ? 148 : 0), fy + 23,
+    text(blocked ? '文档任务进行中' : `已选 ${selected.length} 个主题`, x + pad + (available.size ? 148 : 0), fy + 23,
       { size: 14, color: C.dim });
     action(x + pad + 360, fy, 100, 46, '重置', () => requestDocumentAction('reset'), 'ghost');
     action(x + pad + 472, fy, 120, 46, '删除文档', () => requestDocumentAction('delete'), 'ghost');
@@ -618,6 +634,7 @@ export function drawPlanPanel(v: PlanView) {
 export function drawSettingsPanel(showLibraryTools: boolean) {
   const p = G.panel;
   if (p.k !== 'settings') return;
+  if (p.display) return drawDisplaySettings(p.msg);
   if (showLibraryTools && p.form) {
     drawModelForm(p.form, p.msg, p.ok);
     return;
@@ -636,6 +653,7 @@ export function drawSettingsPanel(showLibraryTools: boolean) {
       status: serviceReady() ? serviceModelName() || '默认模型' : '未配置',
       run: openModelForm,
     }] : []),
+    { name: '显示', icon: 'monitor', run: openDisplaySettings },
     {
       name: '游戏音效',
       icon: 'sound',
@@ -659,6 +677,32 @@ export function drawSettingsPanel(showLibraryTools: boolean) {
     lines.forEach((ln, i) => g.fillText(ln, x + MENU_PAD, fy - (lines.length - 1 - i) * 19));
   }
 }
+
+function drawDisplaySettings(msg: string) {
+  const w = 720, h = 456;
+  const x = (VW - w) / 2, y = (VH - h) / 2;
+  const left = x + MENU_PAD, width = w - MENU_PAD * 2;
+  menuFrame(x, y, w, h, '显示');
+  const fullscreen = !!document.fullscreenElement;
+  action(left, y + 106, width, 50, fullscreen ? '退出全屏' : '进入全屏',
+    () => { void toggleFullscreen(); }, 'primary');
+
+  text('渲染分辨率', left, y + 199, { size: 18, weight: 600 });
+  const current = renderResolution();
+  const optionWidth = (width - MENU_GAP) / 2;
+  RENDER_RESOLUTIONS.forEach((option, i) => {
+    const ox = left + (i % 2) * (optionWidth + MENU_GAP);
+    const oy = y + 225 + Math.floor(i / 2) * 64;
+    const { width: renderWidth, height } = resolutionSize(option);
+    const label = `${renderWidth} × ${height}`;
+    menuFace(ox, oy, optionWidth, 54, hover(ox, oy, optionWidth, 54), option === current);
+    text(label, ox + 20, oy + 27, { size: 20, family: FONT_NUM });
+    if (option === current) drawArtIcon('check', ox + optionWidth - 28, oy + 27, 20, C.gold);
+    onClick(ox, oy, optionWidth, 54, () => setRenderResolution(option), label);
+  });
+  if (msg) text(msg, left, y + h - 44, { size: 16, color: C.red, maxW: width });
+}
+
 /**
  * 模型参数的编辑页：接口地址、模型、密钥。
  *

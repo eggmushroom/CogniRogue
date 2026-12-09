@@ -6,9 +6,7 @@ import {
 } from '../src/core/library/draw';
 import type { QuestionProgress } from '../src/core/library/draw';
 import { newStudyQuestions } from '../src/core/library/pool';
-import { studyRefillCandidates } from '../src/core/library/prefetch';
 import type { Question } from '../src/core/model/types';
-
 const q = (qid: string, topic = '1'): Question => ({ qid, topic, q: qid, options: ['A', 'B'], answer: 0, explain: '' });
 const wrong = { ok: 0, bad: 1, lastRight: false };
 const right = { ok: 1, bad: 0, lastRight: true };
@@ -115,26 +113,4 @@ test('复习按间隔插题不占队列游标；无尽测试按位置覆盖后�
     { question: a, nextCursor: 3 }, { question: b, nextCursor: 4 },
   ]);
   assert.equal(drawTestQuestion([], 0), undefined);
-});
-
-test('开局检查接下来两章的补题水位，见底后也检查已有退役题的章节', () => {
-  const [a, b, c] = ['a', 'b', 'c'].map(s => 't_' + s.repeat(24));
-  const early = Array.from({ length: 7 }, (_, i) => q('a' + i, a));
-  const tail = [q('b1', b), q('c1', c)];
-  const pool = [...early, ...tail];
-  assert.deepEqual(studyRefillCandidates([early[0], tail[0]], () => true), [
-    { topic: a, total: 1, unseen: 1, retired: 0 }, { topic: b, total: 1, unseen: 1, retired: 0 },
-  ]);
-  assert.deepEqual(studyRefillCandidates(pool, () => true), []);
-  assert.deepEqual(studyRefillCandidates(pool, question => !['a0', 'a1', 'a2', 'a3', 'a4', 'a5'].includes(question.qid)), [
-    { topic: a, total: 7, unseen: 1, retired: 0 }, { topic: b, total: 1, unseen: 1, retired: 0 },
-  ]);
-  assert.deepEqual(studyRefillCandidates(pool, () => false), []);
-  assert.deepEqual(studyRefillCandidates(pool, () => false, question => question.topic !== a), [
-    { topic: b, total: 1, unseen: 0, retired: 0 }, { topic: c, total: 1, unseen: 0, retired: 0 },
-  ]);
-  assert.deepEqual(studyRefillCandidates(pool, () => false, undefined, question => question.qid === 'a0'), [
-    { topic: a, total: 7, unseen: 0, retired: 1 },
-  ]);
-  assert.deepEqual(studyRefillCandidates([q('built-in')], () => true), []);
 });

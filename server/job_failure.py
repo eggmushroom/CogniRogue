@@ -27,7 +27,9 @@ def for_job(job: dict[str, Any]) -> dict[str, str]:
     stage = ("plan" if job["taskType"] == "plan" else "commit" if phase == "commit"
              else "review" if phase == "review" or last_activity.get("kind") in {"review", "reviewed"}
              else "prepare" if phase in {"queued", "starting"} else "generate")
-    message = "\n".join(line for line in job["lines"] if line.startswith("✗"))
+    lines = job["lines"]
+    errors = [line for line in lines if line.lstrip().startswith("✗")]
+    message = "\n".join(errors or lines[-1:])
     for code, pattern in (
         ("balance", r"insufficient[_ ](?:account[_ ])?(?:balance|quota)|余额不足"),
         ("configuration", r"REVIEW_API_KEY|GEN_API_KEY|模型配置"),
@@ -38,7 +40,7 @@ def for_job(job: dict[str, Any]) -> dict[str, str]:
         ("unavailable", r"HTTP 5\d\d\b"),
         ("invalid-bank", r"题库没通过"),
         ("review-pending", r"仍待审核"),
-        ("no-candidates", r"没有产出可审核|没有通过审核的新题"),
+        ("no-candidates", r"没有产出可审核|没有通过审核的新题|模型拒绝 0 道，待审 0 道"),
     ):
         if re.search(pattern, message, re.I):
             if code == "invalid-bank":

@@ -27,7 +27,8 @@ export function layoutMarkdown(source: string, width: number, size: number, weig
 
 /** Canvas-only Markdown subset: source is always painted as text, never mounted as HTML. */
 function measureMarkdown(source: string, width: number, size: number, weight: number) {
-  const lineH = size + 8;
+  // 中文长文舒适行距在 1.5–1.8 倍之间；1.4 倍以下容易落错行。
+  const lineH = Math.round(size * 1.6);
   const rows: Row[] = [];
   const blocks: Block[] = [];
   let y = 0;
@@ -123,7 +124,7 @@ function drawRows({ rows, size, weight, lineH }: MarkdownLayout, x: number, y: n
     const cy = y + row.y + lineH / 2;
     for (const run of row.runs) {
       g.font = styleFont(run.style, size, weight);
-      g.fillStyle = run.style === 'code' ? C.gold : run.style === 'link' ? C.blue : color;
+      g.fillStyle = run.style === 'code' ? C.cyan : run.style === 'link' ? C.blue : color;
       g.fillText(run.value, x + run.x, cy);
     }
   }

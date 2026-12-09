@@ -76,7 +76,7 @@ export function drawTestDeck(p: Extract<Panel, { k: 'test-deck' }>) {
 export function drawEndTest(p: Extract<Panel, { k: 'test-end' }>) {
   const w = 510, h = 244;
   const x = (VW - w) / 2, y = (VH - h) / 2;
-  box(x, y, w, h, C.gold);
+  box(x, y, w, h);
   heading('结束这次测试？', x + 34, y + 63, '已提交的答案会计入结算，本次挑战不能继续。');
   action(x + 34, y + 151, 211, 50, '继续挑战', () => { G.panel = p.from; });
   action(x + 265, y + 151, 211, 50, '结束并结算', confirmEndTest, 'primary');

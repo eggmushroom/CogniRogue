@@ -57,8 +57,6 @@ interface TopicSourceIndex {
 
 interface TopicQuestionCatalog {
   knowledge: Record<string, KnowledgeMem>;
-  /** 该主题首次建库时实际入库的题量；旧题库首次补题时建立基线。 */
-  refillBase?: number;
 }
 
 interface TopicLearningProgress {
@@ -126,10 +124,10 @@ export function sourceIndexFile(dir: string, { topicId, topic, source, sections 
 
 /** 暂存新建或发生变化的组件，与题库一起提交。缺少的组件在此时从旧格式迁移。 */
 export function changedTopicMemFiles(dir: string, mem: TopicMem) {
-  const { topicId, knowledge, refillBase, cursor, stats, agentUses } = mem;
+  const { topicId, knowledge, cursor, stats, agentUses } = mem;
   return [
     sourceIndexFile(dir, mem),
-    memoryFile(dir, topicId, 'questions', { knowledge, refillBase }),
+    memoryFile(dir, topicId, 'questions', { knowledge }),
     memoryFile(dir, topicId, 'progress', { cursor, stats, agentUses }),
   ].filter(({ target, content }) => !existsSync(target) || readFileSync(target, 'utf8') !== content);
 }
@@ -154,7 +152,6 @@ export function readTopicMem(dir: string, topic: string, source: string, topicId
     ...newTopicMem(topic, source, topicId),
     sections: (index ?? legacy)?.sections,
     knowledge: (catalog ?? legacy)?.knowledge ?? {},
-    refillBase: (catalog ?? legacy)?.refillBase,
     cursor: (progress ?? legacy)?.cursor ?? 0,
     stats,
     agentUses: progress?.agentUses,

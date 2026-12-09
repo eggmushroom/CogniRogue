@@ -3,15 +3,14 @@ import { setImmediate as settle } from 'node:timers/promises';
 import { askCard, beginBattle, makeFoe } from '../src/core/combat';
 import { setScheduler } from '../src/core/infra/schedule';
 import { G } from '../src/core/infra/state';
-import { prefetchStudyTopics } from '../src/core/journey/prefetch';
 import { backToTitle, startStudy, syncStudyQuestions } from '../src/core/journey/run';
 import { endRun } from '../src/core/journey/report';
 import { resumeRun } from '../src/core/journey/save';
 import { activeBankId, initBank, refreshBank, refreshRemoteBanks, sourceBank, useBank } from '../src/core/library/bank';
 import { setServiceBase, type JobState } from '../src/core/library/remote';
-import { markAnswersUploaded, pendingAnswerEvents, recordAnswer } from '../src/core/library/stagemem';
+import { recordAnswer } from '../src/core/library/stagemem';
 import { FOES } from '../src/core/model/data';
-import { jobsSnapshot, queueBankRefresh, registerJobs, tickJobs } from '../src/scenes/jobstate';
+import { jobsSnapshot, queueBankRefresh, refreshJobsSoon, registerJobs, tickJobs } from '../src/scenes/jobstate';
 import { downloadStudySnapshot } from '../src/scenes/studyio';
 import { retryStudyRefill, studyRefillNotice } from '../src/scenes/study-refill';
 
@@ -28,16 +27,14 @@ const question = (n: number) => `### 题 ${n}\nA) 对\nB) 错\n= A\n\n`;
 const chapter = (name: string, topic: string) => `## ${name} <!-- topic: ${topic} -->\n\n`;
 const seed = '# 题库 A\n\n' + chapter('第一章', a) + question(1) + chapter('第二章', b) + question(2);
 const other = '# 题库 B\n\n' + chapter('重名章节', a) + question(99);
-let bank = seed, bankReads = 0, failNextRead = false, model = false;
+let bank = seed, bankReads = 0, failNextRead = false, model = false, jobPolls = 0;
 let jobStates = ['running'];
 let holdNextRead: Promise<void> | undefined;
-let deferFirstTwo = false;
 const retryCalls: string[] = [];
-const refillCalls: unknown[] = [];
 const task = (id: string, state: JobState['state'], topicId = a, owner = bankId): JobState => ({
-  id, state, topicId, bankId: owner, taskType: 'generate', title: '本章', tail: '', ms: 0, trigger: 'topic-complete',
+  id, state, topicId, bankId: owner, taskType: 'generate', title: '本章', tail: '', ms: 0, trigger: 'study-refill',
 });
-globalThis.fetch = async (input, init) => {
+globalThis.fetch = async (input) => {
   switch (new URL(String(input)).pathname) {
     case '/api/health': return Response.json({ ok: true, apiVersion: 1, canGenerate: model });
     case '/api/docs': return Response.json([{ docId: bankId }, { docId: otherId }]);
@@ -55,14 +52,9 @@ globalThis.fetch = async (input, init) => {
       return new Response(content);
     }
     case '/api/banks/' + otherId: return new Response(other);
-    case '/api/jobs': return Response.json(jobStates.map((state, i) => task(`job-${i}`, state as JobState['state'])));
-    case '/api/study/refill': {
-      const body = JSON.parse(String(init?.body));
-      refillCalls.push(body);
-      if (!model) return Response.json({ ok: true, jobs: [], deferred: true, reason: 'model' });
-      if (deferFirstTwo && body.topics[0].topic === a) return Response.json({ ok: true, jobs: [], deferred: true });
-      return Response.json({ ok: true, jobs: [] });
-    }
+    case '/api/jobs':
+      jobPolls++;
+      return Response.json(jobStates.map((state, i) => task(`job-${i}`, state as JobState['state'])));
     case '/api/jobs/failed-c/retry':
       retryCalls.push('failed-c');
       return Response.json({ ok: true, job: task('retried-c', 'queued', outside) });
@@ -94,15 +86,9 @@ assert.deepEqual(G.runQuestions.slice(0, 2).map(q => q.qid), seedIds);
 assert.equal(G.runQuestions.at(-1)?.q, '题 3');
 assert.equal(jobsSnapshot()[0]?.state, 'running');
 
-await prefetchStudyTopics(1000);
-assert.deepEqual(refillCalls, [{ bankId, topics: [{ topic: a, total: 1 }, { topic: b, total: 2 }] }]);
-assert.equal(studyRefillNotice(runId, bankId, [outside])?.label, '未配置出题模型');
+assert.equal(studyRefillNotice(bankId, [outside])?.label, '未配置出题模型');
 model = true;
-await prefetchStudyTopics(2000);
-assert.equal(refillCalls.length, 1, 'deferred check should back off');
-await prefetchStudyTopics(11000);
-assert.equal(refillCalls.length, 2, 'configuration must not leave the check marked complete');
-assert.deepEqual(refillCalls[1], refillCalls[0]);
+await refreshRemoteBanks();
 
 // A finished job stays done; retrying the read must not send a new generation request.
 bank += question(4) + chapter('不属于本局的章节', outside) + question(5);
@@ -112,7 +98,7 @@ jobStates = ['done'];
 await tickJobs(4000);
 await settle();
 assert.equal(jobsSnapshot()[0]?.state, 'done');
-assert.equal(studyRefillNotice(runId, bankId, G.topics)?.label, '新题已生成，正在重试读取');
+assert.equal(studyRefillNotice(bankId, G.topics)?.label, '新题已生成，正在重试读取');
 assert.equal(bankReads, before + 1);
 assert.equal(syncStudyQuestions(), 0);
 assert.equal(G.runQuestions.length, 3);
@@ -147,86 +133,26 @@ await settle();
 assert.equal(bankReads, before + 4);
 assert.equal(syncStudyQuestions(), 1);
 assert.equal(G.runQuestions.at(-1)?.q, '题 7');
-assert.equal(refillCalls.length, 2);
 assert.equal(activeBankId(), otherId);
 assert.equal(sourceBank().name, '题库 B');
 
-// An old exhausted save can contain more than two touched chapters. A busy batch
-// must not block later chapters; when all other checks settle, retry the busy one.
-bank = seed + chapter('第三章', outside) + question(5);
-backToTitle();
-assert((await useBank(bankId)).ok && startStudy());
-for (const q of G.runQuestions) {
-  G.qAnswered[q.qid] = true;
-  recordAnswer({ stageTopic: q.topic, qid: q.qid, right: false, choice: 2 });
-}
-markAnswersUploaded(pendingAnswerEvents());
-const pos = refillCalls.length;
-deferFirstTwo = true;
-await prefetchStudyTopics(14000);
-await prefetchStudyTopics(16000);
-await prefetchStudyTopics(18000);
-assert.deepEqual(refillCalls.slice(pos), [
-  { bankId, topics: [{ topic: a, total: 1 }, { topic: b, total: 1 }] },
-  { bankId, topics: [{ topic: outside, total: 1 }] },
-]);
-deferFirstTwo = false;
-await prefetchStudyTopics(26000);
-await prefetchStudyTopics(28000);
-assert.equal(refillCalls.length, pos + 3, 'only the deferred batch should retry');
+const beforeIdle = jobPolls;
+await tickJobs(17000, false);
+await tickJobs(20000, false);
+assert.equal(jobPolls, beforeIdle + 1, 'idle scenes only refresh the job history occasionally');
+refreshJobsSoon();
+await tickJobs(20001, true);
+assert.equal(jobPolls, beforeIdle + 2, 'opening the drawer refreshes immediately');
 
 registerJobs([task('other-bank-fail', 'fail', outside, otherId), task('failed-c', 'fail', outside)]);
-assert.equal(studyRefillNotice(G.runId, bankId, G.topics)?.retryId, 'failed-c');
+assert.equal(studyRefillNotice(bankId, [outside])?.retryId, 'failed-c');
 await retryStudyRefill('failed-c');
 assert.deepEqual(retryCalls, ['failed-c']);
-assert.equal(studyRefillNotice(G.runId, bankId, G.topics)?.label, '补题 · 排队中');
-assert.equal(studyRefillNotice(G.runId, bankId, [a]), undefined);
+assert.equal(studyRefillNotice(bankId, [outside])?.label, '补题 · 排队中');
+assert.equal(studyRefillNotice(bankId, [a]), undefined);
 
-// A permanent busy response must not freeze the candidate list at the start of the run.
-bank = '# 题库 A\n\n' + chapter('第一章', a) + question(10)
-  + chapter('第二章', b) + [11, 12, 13, 14].map(question).join('')
-  + chapter('第三章', outside) + [15, 16, 17, 18, 19].map(question).join('');
-backToTitle();
-assert((await useBank(bankId)).ok && startStudy());
-deferFirstTwo = true;
-const cursor = refillCalls.length;
-await prefetchStudyTopics(30000);
-for (const q of G.runQuestions.filter(q => q.topic !== outside)) {
-  recordAnswer({ stageTopic: q.topic, qid: q.qid, right: true, choice: 1 });
-  G.qAnswered[q.qid] = true;
-  G.runOk++;
-}
-markAnswersUploaded(pendingAnswerEvents());
-await prefetchStudyTopics(32000);
-assert.deepEqual(refillCalls.slice(cursor), [
-  { bankId, topics: [{ topic: a, total: 1 }, { topic: b, total: 4 }] },
-  { bankId, topics: [{ topic: outside, total: 5 }] },
-]);
-for (const q of G.runQuestions.filter(q => q.topic === outside)) {
-  recordAnswer({ stageTopic: q.topic, qid: q.qid, right: true, choice: 1 });
-  G.qAnswered[q.qid] = true;
-  G.runOk++;
-}
-markAnswersUploaded(pendingAnswerEvents());
-deferFirstTwo = false;
-await prefetchStudyTopics(41000);
-assert.deepEqual(refillCalls.at(-1), refillCalls[cursor], 'only previously deferred chapters are rechecked');
-G.runOk++;
-await prefetchStudyTopics(43000);
-assert.deepEqual(refillCalls.at(-1), refillCalls[cursor + 1], 'a new first answer can recheck the waterline');
-G.runOk++;
-await prefetchStudyTopics(45000);
-assert.equal(refillCalls.length, cursor + 4, 'rehearsal does not rescan already checked chapters');
-
-const retiring = G.runQuestions.find(q => q.topic === outside)!;
-for (const now of [47000, 49000]) {
-  recordAnswer({ stageTopic: retiring.topic, qid: retiring.qid, right: true, choice: 1 });
-  G.runOk++;
-  markAnswersUploaded(pendingAnswerEvents());
-  await prefetchStudyTopics(now);
-  assert.equal(refillCalls.length, cursor + (now === 49000 ? 5 : 4));
-}
-assert.deepEqual(refillCalls.at(-1), refillCalls[cursor + 1], 'retirement rechecks the chapter at the same unseen count');
+const original = G.runQuestions.find(q => q.topic === a)!;
+recordAnswer({ stageTopic: a, qid: original.qid, right: true, choice: 1 });
 
 // The title can choose a different bank without rebinding report actions on resume.
 backToTitle();
@@ -244,7 +170,7 @@ assert(startStudy(G.panel.data.bankId));
 assert.equal(G.runBankId, bankId);
 assert.equal(activeBankId(), otherId, 'continuing A does not change the title selection B');
 assert(!startStudy('missing-bank') && G.runBankId === bankId);
-console.log('✓ 续档与结算使用原题库；补题读库独立重试；忙碌章节不阻塞新章，复练不重复扫描');
+console.log('✓ 续档与结算使用原题库；补题读库独立重试；空闲轮询降频');
 
 // 同步停用最后一道题后，学习局仍能结算牌效。
 backToTitle();

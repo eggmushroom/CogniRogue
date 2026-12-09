@@ -184,8 +184,13 @@ export function consumeDragY() {
 }
 
 export function bindInput(el: HTMLCanvasElement, toLogic: (cx: number, cy: number) => { x: number; y: number }) {
+  let cursor: { clientX: number; clientY: number } | undefined;
+  const position = ({ clientX, clientY }: MouseEvent) => {
+    cursor = { clientX, clientY };
+    return toLogic(clientX, clientY);
+  };
   const set = (e: PointerEvent) => {
-    const p = toLogic(e.clientX, e.clientY);
+    const p = position(e);
     lastX = pointer.x;
     lastY = pointer.y;
     pointer.x = p.x;
@@ -243,6 +248,7 @@ export function bindInput(el: HTMLCanvasElement, toLogic: (cx: number, cy: numbe
   });
 
   const release = () => {
+    cursor = undefined;
     pointer.x = -9999;
     pointer.y = -9999;
     pointer.down = false;
@@ -254,13 +260,25 @@ export function bindInput(el: HTMLCanvasElement, toLogic: (cx: number, cy: numbe
   };
   el.addEventListener('pointerleave', release);
   el.addEventListener('pointercancel', release);
+  const reflow = () => {
+    const previous = cursor;
+    release();
+    last = [];
+    if (!previous) return;
+    cursor = previous;
+    const p = toLogic(previous.clientX, previous.clientY);
+    pointer.x = p.x;
+    pointer.y = p.y;
+  };
+  window.addEventListener('resize', reflow);
+  document.addEventListener('fullscreenchange', reflow);
 
   el.addEventListener(
     'wheel',
     (e) => {
       e.preventDefault();
       // A wheel event can arrive without a preceding pointermove.
-      const p = toLogic(e.clientX, e.clientY);
+      const p = position(e);
       pointer.x = p.x;
       pointer.y = p.y;
       pointer.wheel += e.deltaY;

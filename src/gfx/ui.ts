@@ -1,9 +1,9 @@
-import { g, roundRect, VH, VW, wrapText } from './canvas';
+import { g, roundRect, viewport, wrapText } from './canvas';
 import { onClick, hover, pointer } from '../input';
-import { ARCHIVE, C, CARD_PAPER, PRESS, PRINT, UI_EDGE, font, FONT_TITLE, FONT_UI, FONT_NUM, withAlpha } from './theme';
-import { cutOutline, paperFace, paperSurface } from './foreground';
+import { ARCHIVE, C, CARD_PAPER, PRESS, UI_EDGE, font, FONT_TITLE, FONT_UI, FONT_NUM, withAlpha } from './theme';
+import { cutOutline, cardStock, paperFace, paperSurface } from './foreground';
 import { EFFS, effFace } from '../core/model';
-import { cardKind, cardType } from '../core/cards';
+import { CARD_TYPE_META, cardKind, cardType } from '../core/cards';
 import { cardRuleOf, dynamicAmount } from '../core/cards/synergy';
 import type { CardDef, EffOut } from '../core/model';
 import { drawArtIcon, type ArtIconName } from './art/icons';
@@ -36,20 +36,25 @@ export function squeeze(s: string, maxW: number): string {
   return s.slice(0, lo) + '…';
 }
 
-/** 标题印在封面的裁纸签上，宽度跟随标题。 */
-export function paperLabel(s: string, x: number, cy: number, size: number, maxW: number, lit = false) {
+/** 标题印在封面的裁纸签上，宽度跟随标题。dark=true 时改成暗签，用在纸面面板上。 */
+export function paperLabel(s: string, x: number, cy: number, size: number, maxW: number, lit = false, dark = false) {
   const h = size + 14;
   const pad = 14;
   g.save();
   g.font = font(size, 700, FONT_TITLE);
   const w = Math.min(maxW, Math.ceil(g.measureText(s).width) + pad * 2 + 4);
   g.restore();
+  if (dark) {
+    paperFace(x, cy - h / 2, w, h, C.panel, UI_EDGE.control, 0, false);
+    text(s, x + pad, cy, { size, family: FONT_TITLE, weight: 700, color: C.ink, maxW: w - pad * 2 });
+    return;
+  }
   paperFace(x, cy - h / 2, w, h, lit ? ARCHIVE.labelHover : ARCHIVE.label, ARCHIVE.labelEdge, 2, true);
-  text(s, x + pad, cy, { size, family: FONT_TITLE, weight: 700, color: PRINT.ink, maxW: w - pad * 2 });
+  text(s, x + pad, cy, { size, family: FONT_TITLE, weight: 700, color: CARD_PAPER.ink, maxW: w - pad * 2 });
 }
 
-/** 刻痕留在边缘，不穿过正文。 */
-export function cutRule(x: number, y: number, w: number, color: string = C.gold, alpha = 0.42) {
+/** 刻痕留在边缘，不穿过正文。装饰线一律走中性色，不占用强调色。 */
+export function cutRule(x: number, y: number, w: number, color: string = C.lineHi, alpha = 0.42) {
   g.save();
   g.fillStyle = withAlpha(color, alpha);
   g.fillRect(x, y, w, 1);
@@ -103,15 +108,15 @@ export function button(
   if (pressed && !reduceMotion()) g.translate(0, 2);
 
   const paper = kind === 'primary' && !opts.disabled;
-  const base = opts.disabled ? ARCHIVE.row : paper ? (hv ? C.ink : PRINT.paper[3])
-    : kind === 'danger' ? (hv ? '#46332c' : '#302720') : hv ? ARCHIVE.hover : ARCHIVE.inset;
+  const base = opts.disabled ? ARCHIVE.row : paper ? (hv ? CARD_PAPER.hi : CARD_PAPER.face)
+    : kind === 'danger' ? (hv ? '#3a2a26' : '#281f1e') : hv ? ARCHIVE.hover : ARCHIVE.inset;
   const edge = opts.disabled ? UI_EDGE.divider
     : kind === 'danger' ? withAlpha(C.red, hv ? 0.85 : 0.48)
       : kind === 'primary' || hv ? UI_EDGE.hover : opts.floating ? UI_EDGE.foreground : UI_EDGE.control;
   if (opts.floating && !paper) paperSurface(x, y, w, h, base, true, edge);
-  else paperFace(x, y, w, h, base, paper ? ARCHIVE.labelEdge : edge, paper ? 3 : 0, paper);
+  else paperFace(x, y, w, h, base, paper ? CARD_PAPER.edge : edge, paper ? 3 : 0, paper, CARD_PAPER.under);
   if (opts.mark) drawArtIcon(opts.mark, x + 20, y + h / 2, 18,
-    paper ? PRINT.bronze[1] : opts.disabled ? C.dim : hv ? C.ink : C.gold);
+    paper ? CARD_PAPER.brass : opts.disabled ? C.dim : hv ? C.ink : C.ink2);
 
   const tx = x + w / 2 + (opts.mark ? 10 : 0);
   const cy = opts.sub ? y + h / 2 - 9 : y + h / 2;
@@ -120,11 +125,11 @@ export function button(
     weight: paper ? 700 : 600,
     family: paper ? FONT_TITLE : undefined,
     align: 'center',
-    color: paper ? PRINT.ink : opts.disabled ? C.dim : C.ink2,
+    color: paper ? CARD_PAPER.ink : opts.disabled ? C.dim : C.ink2,
     maxW: w - (opts.mark ? 46 : 20),
   });
   if (opts.sub) {
-    text(opts.sub, tx, y + h / 2 + 14, { size: 14, align: 'center', color: paper ? PRINT.bronze[1] : C.dim });
+    text(opts.sub, tx, y + h / 2 + 14, { size: 14, align: 'center', color: paper ? CARD_PAPER.body : C.dim });
   }
   g.restore();
   return hv;
@@ -144,7 +149,7 @@ export function hoverLabel(label: string, cx: number, y: number) {
   g.font = font(17, 600);
   const w = Math.ceil(g.measureText(label).width) + 28;
   g.restore();
-  const x = Math.max(12, Math.min(VW - w - 12, cx - w / 2));
+  const x = Math.max(viewport.x + 12, Math.min(viewport.x + viewport.w - w - 12, cx - w / 2));
   paperSurface(x, y, w, 34, ARCHIVE.inset, true);
   text(label, x + w / 2, y + 17, { size: 17, weight: 600, align: 'center' });
 }
@@ -160,12 +165,12 @@ export interface HoverDetail {
 
 export function drawHoverDetail({ cx, y: anchor, title, detail, color = C.ink, above }: HoverDetail) {
   const w = 316;
-  const x = Math.max(12, Math.min(VW - w - 12, cx - w / 2));
+  const x = Math.max(viewport.x + 12, Math.min(viewport.x + viewport.w - w - 12, cx - w / 2));
   g.save();
   g.font = font(17);
   const lines = detail.split('\n').flatMap(line => wrapText(line, w - 32));
   const h = 61 + Math.max(0, lines.length - 1) * 25;
-  const y = Math.max(12, Math.min(VH - h - 12, above ? anchor - h : anchor));
+  const y = Math.max(viewport.y + 12, Math.min(viewport.y + viewport.h - h - 12, above ? anchor - h : anchor));
   paperSurface(x, y, w, h, ARCHIVE.panel, true);
   text(title, x + 16, y + 17, { size: 18, weight: 600, color, maxW: w - 32 });
   lines.forEach((line, i) => text(line, x + 16, y + 40 + i * 25, { size: 17, color: C.ink2 }));
@@ -174,16 +179,21 @@ export function drawHoverDetail({ cx, y: anchor, title, detail, color = C.ink, a
 
 export function iconAction(
   x: number, y: number, w: number, h: number, mark: ArtIconName, label: string, run: () => void,
-  { disabled = false, above = false, count }: {
+  { disabled = false, above = false, count, paper = false }: {
     disabled?: boolean; above?: boolean; count?: number;
+    /** 压在浅色纸面上时用卡纸色：暗色按钮放在地图纸面上像另一套界面。 */
+    paper?: boolean;
   } = {},
 ) {
   const lit = !disabled && hover(x, y, w, h);
-  paperSurface(x, y, w, h, lit ? ARCHIVE.hover : ARCHIVE.panel, true);
+  paperSurface(x, y, w, h,
+    paper ? (lit ? CARD_PAPER.lit : CARD_PAPER.face) : lit ? ARCHIVE.hover : ARCHIVE.panel,
+    true, paper ? CARD_PAPER.edge : ARCHIVE.edge);
   const cy = y + h / 2;
-  drawArtIcon(mark, x + (count === undefined ? w / 2 : 20), cy, 24, lit ? C.gold : disabled ? C.faint : C.ink);
+  const ink = paper ? (lit ? CARD_PAPER.attack : CARD_PAPER.ink) : lit ? C.gold : disabled ? C.faint : C.ink;
+  drawArtIcon(mark, x + (count === undefined ? w / 2 : 20), cy, 24, ink);
   if (count !== undefined) text(String(count), x + w - 12, cy, {
-    size: 20, family: FONT_NUM, weight: 600, align: 'right', color: C.ink,
+    size: 20, family: FONT_NUM, weight: 600, align: 'right', color: paper ? CARD_PAPER.ink : C.ink,
   });
   if (!disabled) onClick(x, y, w, h, run, label);
   if (lit) hoverLabel(label, x + w / 2, above ? y - 42 : y + h + 8);
@@ -221,17 +231,17 @@ export function bar(
     g.restore();
     // 当前值游标：血量停在哪一格一眼可读，也顶替了粗黑刻度的功能。
     if (p < 0.999) {
-      g.fillStyle = 'rgba(255,255,255,.55)';
+      g.fillStyle = withAlpha(C.ink, 0.72);
       g.fillRect(Math.round(x + fw) - 1, y + 1, 1, h - 2);
     }
   }
 
-  // 刻度：极细淡金线，压在全槽上；不再把血条切成黑边四段。
+  // 刻度：极细中性线，压在全槽上；不再把血条切成黑边四段。
   if (opts.ticks && opts.ticks > 1) {
     g.save();
     roundRect(x, y, w, h, r);
     g.clip();
-    g.strokeStyle = withAlpha(C.gold, 0.22);
+    g.strokeStyle = withAlpha(C.lineHi, 0.5);
     g.lineWidth = 1;
     for (let i = 1; i < opts.ticks; i++) {
       const tx = Math.round(x + (w * i) / opts.ticks) + 0.5;
@@ -243,9 +253,9 @@ export function bar(
     g.restore();
   }
 
-  // 1px 细金框，和模式面板 / 卡牌外框同一条语言。
+  // 1px 细框，和模式面板 / 卡牌外框同一条语言。
   roundRect(x + 0.5, y + 0.5, w - 1, h - 1, r);
-  g.strokeStyle = withAlpha(C.gold, 0.32);
+  g.strokeStyle = withAlpha(C.lineHi, 0.62);
   g.lineWidth = 1;
   g.stroke();
 
@@ -255,7 +265,7 @@ export function bar(
     g.shadowBlur = 3;
     text(opts.label, x + w / 2, y + h / 2 + 1, {
       size: Math.min(h * 0.78, 19), align: 'center', weight: 700,
-      family: FONT_NUM, color: '#f5edda',
+      family: FONT_NUM, color: C.ink,
     });
   }
   g.restore();
@@ -359,22 +369,22 @@ function cardEffectLines(effects: CardDef['effects'], face: FaceView, applied: b
   if (per > 0 || (applied && effects.attack)) {
     const prefix = !applied && dynamicAmount(effects.attack?.damage) ? '当前 ' : '';
     const damage = hits > 1 ? `${per}×${hits}` : String(per);
-    lines.push([`${prefix}${damage} 点伤害`, CARD_PAPER.attack]);
+    lines.push([`${prefix}${damage} 点伤害`, C.numDmg]);
   }
   if (blk > 0 || (applied && effects.block !== undefined)) {
     const prefix = !applied && dynamicAmount(effects.block) ? '当前 ' : '';
-    lines.push([`${prefix}${blk} 点格挡`, CARD_PAPER.defense]);
+    lines.push([`${prefix}${blk} 点格挡`, C.numBlk]);
   }
   if (pierce && per > 0) lines.push(['无视格挡']);
   // 预览显示上限，结算后显示实际回血/抽牌，包含没有回到或抽到的 0。
   const cap = applied ? '' : '最多';
   if (healMax > 0 || (applied && (effects.heal || effects.attack?.drain))) {
-    lines.push([`${cap}回复 ${healMax} 点生命`, CARD_PAPER.heal]);
+    lines.push([`${cap}回复 ${healMax} 点生命`, C.numHeal]);
   }
   if (drawMax > 0 || (applied && effects.draw)) {
-    lines.push([`${cap}抽 ${drawMax} 张牌`, CARD_PAPER.skill]);
+    lines.push([`${cap}抽 ${drawMax} 张牌`, C.numDraw]);
   }
-  if (selfHp > 0) lines.push([`失去 ${selfHp} 点生命`, CARD_PAPER.attack]);
+  if (selfHp > 0) lines.push([`失去 ${selfHp} 点生命`, C.numCost]);
   return lines;
 }
 
@@ -390,14 +400,23 @@ export function drawCard(
   const left = x + pad;
   const bodyW = w - 2 * pad;
   const fill = opts.highlighted ? CARD_PAPER.lit : junk ? CARD_PAPER.junk : CARD_PAPER.face;
-  const edge = opts.highlighted || opts.up ? ARCHIVE.labelEdge : CARD_PAPER.edge;
+  const edge = opts.highlighted ? C.gold : opts.up ? CARD_PAPER.hi : CARD_PAPER.edge;
 
   g.save();
-  paperFace(x, y, w, h, fill, edge, 3, true);
+  cardStock(x, y, w, h, fill, edge, seal.ink);
   const { nameFont, nameLines, lastNameWidth, rules } = cardTextLayout(card, w, s, bodyW, opts.up ?? false);
   const titleX = left + 36 * s;
   const titleY = y + 34 * s;
   const lastTitleY = titleY + (nameLines.length - 1) * 26 * s;
+  const ruleY = lastTitleY + 19 * s;
+  // 抬头一条浅色带：卡面有了印刷品的版头，不再是一整块平色。
+  g.save();
+  g.beginPath();
+  cutOutline(g, x, y, w, h);
+  g.clip();
+  g.fillStyle = withAlpha(seal.ink, 0.1);
+  g.fillRect(x, y, w, ruleY - y);
+  g.restore();
   g.font = nameFont;
   g.fillStyle = CARD_PAPER.ink;
   g.textAlign = 'left';
@@ -409,13 +428,19 @@ export function drawCard(
   }
   const sealW = 27 * s;
   paperFace(left, titleY - sealW / 2, sealW, sealW, seal.ink, 'transparent');
+  // 印章内圈一道亮线：小方块才像盖章，不像一块色块。
+  g.beginPath();
+  cutOutline(g, left + 2, titleY - sealW / 2 + 2, sealW - 4, sealW - 4);
+  g.strokeStyle = withAlpha(CARD_PAPER.hi, 0.36);
+  g.lineWidth = 1;
+  g.stroke();
   drawArtIcon(seal.icon, left + sealW / 2, titleY, 22 * s, CARD_PAPER.lit);
-  cutRule(left, lastTitleY + 19 * s, bodyW, seal.ink, 0.48);
+  cutRule(left, ruleY, bodyW, seal.ink, 0.48);
 
   const footerFont = font(Math.round(14 * s), 600, FONT_UI);
   g.font = footerFont;
   const notes = opts.note ? wrapText(opts.note, bodyW).slice(0, 2) : [];
-  const footerY = y + h - (18 + notes.length * 16) * s;
+  const footerY = y + h - (26 + notes.length * 16) * s;
   let lineY = lastTitleY + 39 * s;
   const lines: CardEffectLine[] = junk
     ? [['无法打出']]
@@ -429,17 +454,47 @@ export function drawCard(
   // 规则比数值行紧凑，卡片较短时均分正文余下的空间。
   const ruleStep = Math.max(17 * s, Math.min(23 * s, (footerY - lineY) / Math.max(1, rules.length)));
   for (const runs of rules) {
-    paintEffectText(runs, left, lineY, CARD_PAPER.body, CARD_PAPER.brass);
+    paintEffectText(runs, left, lineY, CARD_PAPER.body, C.numRule);
     lineY += ruleStep;
   }
 
   const room = footerY - lineY;
   if (room > 38 * s) {
     const art = junk ? 'junk' : (EFFS[card.eff] ?? EFFS.strike).key;
-    const size = Math.min(106 * s, room * 0.9);
-    drawArtIcon(art, x + w / 2, lineY + room * 0.52, size, seal.ink, { alpha: 0.25 });
+    const size = Math.min(96 * s, room * 0.82);
+    const cx = x + w / 2;
+    const cy = lineY + room * 0.52;
+    // 徽记：双环 + 居中图形，比整块淡印更像一枚印章。
+    const ring = size * 0.62;
+    g.beginPath();
+    g.arc(cx, cy, ring, 0, Math.PI * 2);
+    g.strokeStyle = withAlpha(seal.ink, 0.28);
+    g.lineWidth = 1;
+    g.stroke();
+    g.beginPath();
+    g.arc(cx, cy, ring - 4 * s, 0, Math.PI * 2);
+    g.strokeStyle = withAlpha(seal.ink, 0.13);
+    g.stroke();
+    drawArtIcon(art, cx, cy, size * 0.78, seal.ink, { alpha: 0.26 });
   }
   cutRule(left, footerY, bodyW, seal.ink, 0.24);
+  if (!notes.length) {
+    // 页脚：类别名压在左下，菱形钉在横线中点。
+    const typeName = junk ? '杂念' : CARD_TYPE_META[cardType(card)].name;
+    g.font = font(Math.round(12 * s), 600, FONT_UI);
+    g.fillStyle = withAlpha(seal.ink, 0.62);
+    g.textAlign = 'left';
+    g.fillText(typeName, left, footerY + 14 * s);
+    const mx = x + w / 2;
+    g.beginPath();
+    g.moveTo(mx, footerY - 3.5 * s);
+    g.lineTo(mx + 3.5 * s, footerY);
+    g.lineTo(mx, footerY + 3.5 * s);
+    g.lineTo(mx - 3.5 * s, footerY);
+    g.closePath();
+    g.fillStyle = withAlpha(seal.ink, 0.5);
+    g.fill();
+  }
   if (notes.length) {
     g.font = footerFont;
     g.fillStyle = CARD_PAPER.body;
@@ -452,7 +507,7 @@ export function drawCard(
 export function drawCardBack(x: number, y: number, w: number, h: number) {
   const pad = w * 0.075;
   g.save();
-  paperFace(x, y, w, h, CARD_PAPER.back, CARD_PAPER.backInk, 3, true);
+  paperFace(x, y, w, h, CARD_PAPER.back, CARD_PAPER.backInk, 3, true, CARD_PAPER.under);
   g.beginPath();
   cutOutline(g, x + pad, y + pad, w - 2 * pad, h - 2 * pad);
   g.strokeStyle = withAlpha(CARD_PAPER.backInk, 0.45);

@@ -1,21 +1,22 @@
-import { g, VH, VW, withContext } from './canvas';
+import { g, VH, VW, type SceneLayer, withContext } from './canvas';
 import type { ArtIconName } from './art/icons';
 import { drawEnemy } from './creatures';
-import { C, PRESS, withAlpha } from './theme';
+import { C, MAP, withAlpha } from './theme';
 import type { ArtKey, FoeTpl, NodeType } from '../core/model';
 
-export const MAP_VIEW = { x: 260, y: 48, w: 1080, h: 852 };
+export const MAP_PAPER_WIDTH = 1340;
 export const ROUTE_ICONS: Record<NodeType, ArtIconName> = {
   fight: 'crossedBlades', elite: 'skull', rest: 'campfire', event: 'ask', shop: 'shop', boss: 'crown',
 };
 
 let surround: HTMLCanvasElement | undefined;
 let surface: HTMLCanvasElement | undefined;
-let viewport: CanvasRenderingContext2D | undefined;
+let sheetContext: CanvasRenderingContext2D | undefined;
+let sheetLayer: SceneLayer | undefined;
 let lastTop = Number.NaN;
 const EDGE_FADE = 16;
-const PAPER_LIGHT = '#fff7dc';
-const PAPER_SHADE = '#72603e';
+const PAPER_LIGHT = '#ece3c9';
+const PAPER_SHADE = '#6e5f42';
 const bossStamps = new Map<ArtKey, HTMLCanvasElement>();
 
 export function drawMapBoss(foe: FoeTpl, x: number, y: number) {
@@ -45,7 +46,7 @@ export function drawMapBoss(foe: FoeTpl, x: number, y: number) {
   g.drawImage(stamp, x - 72, y - 56, 144, 112);
 }
 
-function makePaper(w: number, h: number, top: string, bottom: string, sheet = false) {
+function makePaper(w: number, h: number, top: string, bottom: string, sheet = false, fiber = sheet ? 0.22 : 0.1) {
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
@@ -65,7 +66,7 @@ function makePaper(w: number, h: number, top: string, bottom: string, sheet = fa
     ctx.fillStyle = shading;
     ctx.fillRect(0, 0, w, h);
 
-    paperWrinkles(ctx, w, h);
+    paperCurl(ctx, w, h);
   }
 
   const finish = ctx.getImageData(0, 0, w, h);
@@ -82,7 +83,7 @@ function makePaper(w: number, h: number, top: string, bottom: string, sheet = fa
     pixels[i + 2] += tone;
   }
   ctx.putImageData(finish, 0, 0);
-  for (const color of [withAlpha('#87734a', sheet ? 0.22 : 0.10), withAlpha(PAPER_LIGHT, sheet ? 0.42 : 0.05)]) {
+  for (const color of [withAlpha('#87734a', fiber), withAlpha(PAPER_LIGHT, sheet ? 0.42 : 0.05)]) {
     ctx.beginPath();
     for (let i = 0; i < w * h / 850; i++) {
       const x = sample() * w, y = sample() * h;
@@ -100,39 +101,60 @@ function makePaper(w: number, h: number, top: string, bottom: string, sheet = fa
   return canvas;
 }
 
-function paperWrinkles(ctx: CanvasRenderingContext2D, w: number, h: number) {
-  const profile = document.createElement('canvas');
-  profile.width = 1;
-  profile.height = 64;
-  const brush = profile.getContext('2d')!;
-  const shade = brush.createLinearGradient(0, 0, 0, profile.height);
-  shade.addColorStop(0, 'transparent');
-  shade.addColorStop(0.32, withAlpha(PAPER_LIGHT, 0.3));
-  shade.addColorStop(0.43, withAlpha(PAPER_LIGHT, 0.68));
-  shade.addColorStop(0.49, withAlpha(PAPER_SHADE, 0.26));
-  shade.addColorStop(0.58, withAlpha(PAPER_SHADE, 0.18));
-  shade.addColorStop(1, 'transparent');
-  brush.fillStyle = shade;
-  brush.fillRect(0, 0, 1, profile.height);
+/**
+ * 卷开的纸面：地图是绕横轴卷起来的，从上往下摊开，所以纸上只该有横向的卷痕——
+ * 纸面一道道鼓起来又伏下去，鼓起的上坡迎光、下坡背光，全是软过渡，没有棱线。
+ * 越靠近顶部那卷越密，往下渐渐摊平；折痕不该出现在这里：纸是卷开的，不是折开的。
+ */
+function paperCurl(ctx: CanvasRenderingContext2D, w: number, h: number) {
+  const strip = document.createElement('canvas');
+  strip.width = 1;
+  strip.height = 128;
+  const brush = strip.getContext('2d')!;
+  const tone = brush.createLinearGradient(0, 0, 0, strip.height);
+  // 一道波：上坡亮 → 脊线回到纸色 → 下坡暗 → 谷底回到纸色。脊线处过渡要宽，不然读成一条边。
+  tone.addColorStop(0, 'transparent');
+  tone.addColorStop(0.1, withAlpha(PAPER_LIGHT, 0.08));
+  tone.addColorStop(0.26, withAlpha(PAPER_LIGHT, 0.38));
+  tone.addColorStop(0.37, withAlpha(PAPER_LIGHT, 0.5));
+  tone.addColorStop(0.45, withAlpha(PAPER_LIGHT, 0.15));
+  tone.addColorStop(0.5, 'transparent');
+  tone.addColorStop(0.56, withAlpha(PAPER_SHADE, 0.08));
+  tone.addColorStop(0.66, withAlpha(PAPER_SHADE, 0.27));
+  tone.addColorStop(0.79, withAlpha(PAPER_SHADE, 0.14));
+  tone.addColorStop(0.91, withAlpha(PAPER_SHADE, 0.04));
+  tone.addColorStop(1, 'transparent');
+  brush.fillStyle = tone;
+  brush.fillRect(0, 0, 1, strip.height);
 
-  // 局部褶皱的两端收窄、褪去，中心起伏随整张纸移动。
-  for (const [start, end, y, slant, bow, depth] of [
-    [-0.11, 0.54, 0.18, -42, 11, 24],
-    [0.16, 1.13, 0.33, 37, -23, 34],
-    [-0.10, 0.83, 0.52, -17, 24, 27],
-    [0.08, 1.13, 0.72, -42, 18, 38],
-    [-0.10, 0.38, 0.87, 45, 12, 22],
-  ]) {
-    const left = Math.round(start * w), right = Math.round(end * w);
-    for (let x = Math.max(left, 0); x < Math.min(right, w); x++) {
-      const t = (x - left) / (right - left);
-      const taper = Math.sin(t * Math.PI);
-      const height = depth * (0.35 + taper * 0.65);
-      const center = y * h + slant * t + Math.sin(t * 1.7 * Math.PI) * bow;
-      ctx.globalAlpha = taper ** 1.4;
-      ctx.drawImage(profile, x, center - height / 2, 1, height);
+  // 卷痕在可用纸面里的位置：顶上密、往下疏——纸是从上面那卷里一点点放出来的。
+  const top = 112, bottom = h - 120;
+  const rows = [0, 0.085, 0.18, 0.29, 0.41, 0.54, 0.68, 0.82, 0.93];
+  // 每道卷痕只占纸宽的一段，纸不是整幅一起鼓起来的。
+  const spans: [number, number][] = [
+    [-0.02, 0.72], [0.22, 1.02], [-0.03, 0.86], [0.12, 1.03], [-0.02, 0.66],
+    [0.3, 1.02], [-0.03, 0.9], [0.08, 1.02], [-0.02, 0.78],
+  ];
+  rows.forEach((row, i) => {
+    const [from, to] = spans[i];
+    const y = top + (bottom - top) * row;
+    const width = 78 + 54 * row;
+    const strength = 1 - 0.34 * row;
+    const slant = (i % 2 ? -1 : 1) * (4 + 2 * i);
+    const wobble = 3 + i * 0.8;
+    const phase = 1.3 + i * 2.1;
+    const x0 = Math.max(0, Math.round(from * w)), x1 = Math.min(w, Math.round(to * w));
+    for (let x = x0; x < x1; x++) {
+      const t = (x - from * w) / ((to - from) * w);
+      // 两头收淡，中途还会再鼓起、再伏下：卷痕不是一条等宽的带子。
+      const envelope = Math.sin(t * Math.PI) ** 1.1 * (0.68 + 0.32 * Math.sin(t * 4.7 + phase));
+      if (envelope < 0.03) continue;
+      const local = width * (0.8 + 0.2 * Math.sin(t * 3.1 + phase * 1.7));
+      const center = y + slant * t + wobble * Math.sin(t * 7.9 + phase) + wobble * 0.4 * Math.sin(t * 17.3 + phase * 2.3);
+      ctx.globalAlpha = Math.min(1, strength * envelope);
+      ctx.drawImage(strip, x, center - local / 2, 1, local);
     }
-  }
+  });
   ctx.globalAlpha = 1;
 }
 
@@ -158,17 +180,21 @@ function traceTornEdge(path: Path2D, x: number, start: number, end: number, inwa
   path.quadraticCurveTo(x + inward * lip, (previous + end) / 2, x, end);
 }
 
+/** 右下角折角的大小：折线在两条边上各截这么长。 */
+const FOLD = 96;
+
 function finishSheet(ctx: CanvasRenderingContext2D, w: number, h: number) {
   const left = 18, right = w - 19, bottom = h - 14;
   const outline = new Path2D();
   outline.moveTo(left + 22, 11);
   outline.bezierCurveTo(w * 0.28, 18, w * 0.76, 5, right - 13, 14);
   outline.quadraticCurveTo(right + 6, 16, right, 43);
-  traceTornEdge(outline, right, 43, bottom - 61, -1, [
+  traceTornEdge(outline, right, 43, bottom - FOLD, -1, [
     [0.074, 15, 15], [0.14, 46, 36], [0.32, 27, 20], [0.48, 15, 12],
     [0.62, 55, 31], [0.80, 36, 27], [0.91, 13, 14],
   ]);
-  outline.bezierCurveTo(right - 9, bottom - 31, right - 44, bottom - 2, right - 92, bottom);
+  // 右下角沿折线翻到纸面上：轮廓在这里被切掉一个直角三角形，缺的那一角由 drawDogEar 补在纸里。
+  outline.lineTo(right - FOLD, bottom);
   outline.bezierCurveTo(w * 0.63, bottom + 3, w * 0.31, bottom - 7, left + 7, bottom - 1);
   outline.quadraticCurveTo(left - 1, bottom - 2, left, bottom - 12);
   traceTornEdge(outline, left, bottom - 12, 47, 1, [
@@ -191,31 +217,58 @@ function finishSheet(ctx: CanvasRenderingContext2D, w: number, h: number) {
   ctx.restore();
 
   drawPaperRoll(ctx, outline, w, left, right);
-
-  // 纸角弯曲时先把阴影落在纸面上，再画翻起部分的背光和反光。
-  const curl = new Path2D();
-  curl.moveTo(right, bottom - 61);
-  curl.bezierCurveTo(right - 16, bottom - 28, right - 40, bottom - 32, right - 57, bottom - 34);
-  curl.bezierCurveTo(right - 56, bottom - 19, right - 70, bottom - 5, right - 92, bottom);
-  curl.bezierCurveTo(right - 44, bottom - 2, right - 9, bottom - 31, right, bottom - 61);
-  curl.closePath();
-  const flapLight = ctx.createLinearGradient(right - 59, bottom - 41, right - 37, bottom - 12);
-  flapLight.addColorStop(0, PAPER_LIGHT);
-  flapLight.addColorStop(0.44, '#d6c7a0');
-  flapLight.addColorStop(1, '#b3a17b');
-  ctx.save();
-  ctx.clip(outline);
-  ctx.shadowOffsetX = -5;
-  ctx.shadowOffsetY = -5;
-  ctx.shadowBlur = 12;
-  ctx.shadowColor = withAlpha(C.void, 0.48);
-  ctx.fillStyle = flapLight;
-  ctx.fill(curl);
-  ctx.restore();
+  drawDogEar(ctx, outline, right, bottom);
 
   ctx.lineWidth = 0.75;
   ctx.strokeStyle = withAlpha(PAPER_LIGHT, 0.54);
   ctx.stroke(outline);
+}
+
+/**
+ * 右下角折角：缺的那一角沿折线翻到纸面上，露出纸背。
+ * 旧版把翻起的部分画在轮廓凹进去的缺口里，形状是一弯月牙——纸角既没"折"也没"翻"，逻辑上不成立。
+ * 折角的几何只有一种：折线是直的，翻过来的三角形与缺角关于折线对称。
+ */
+function drawDogEar(ctx: CanvasRenderingContext2D, outline: Path2D, right: number, bottom: number) {
+  const flap = new Path2D();
+  flap.moveTo(right - FOLD, bottom);
+  flap.lineTo(right, bottom - FOLD);
+  flap.lineTo(right - FOLD, bottom - FOLD);
+  flap.closePath();
+
+  ctx.save();
+  ctx.clip(outline);
+  // 纸背比正面干净：折线处受光，尖端背光。
+  const back = ctx.createLinearGradient(right, bottom, right - FOLD, bottom - FOLD);
+  back.addColorStop(0, '#e7dbba');
+  back.addColorStop(0.5, '#d5c8a3');
+  back.addColorStop(1, '#bcae88');
+  // 翻起来的一角压在纸面上，四周有一圈很淡的接触影；光从上方来，影子偏向右下。
+  ctx.shadowColor = withAlpha(C.void, 0.42);
+  ctx.shadowOffsetX = 2;
+  ctx.shadowOffsetY = 3;
+  ctx.shadowBlur = 9;
+  ctx.fillStyle = back;
+  ctx.fill(flap);
+  ctx.restore();
+
+  // 折线本身是一道受光的棱：折过去的那条边最亮。
+  ctx.save();
+  ctx.lineWidth = 1.4;
+  ctx.strokeStyle = withAlpha(PAPER_LIGHT, 0.78);
+  ctx.beginPath();
+  ctx.moveTo(right - FOLD, bottom);
+  ctx.lineTo(right, bottom - FOLD);
+  ctx.stroke();
+  // 纸背的两条自由边：纸有厚度，边上压一道暗线。
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = withAlpha(PAPER_SHADE, 0.5);
+  ctx.beginPath();
+  ctx.moveTo(right - FOLD, bottom);
+  ctx.lineTo(right - FOLD, bottom - FOLD);
+  ctx.lineTo(right, bottom - FOLD);
+  ctx.stroke();
+  ctx.restore();
 }
 
 function drawPaperRoll(ctx: CanvasRenderingContext2D, outline: Path2D, w: number, left: number, right: number) {
@@ -234,59 +287,82 @@ function drawPaperRoll(ctx: CanvasRenderingContext2D, outline: Path2D, w: number
   ctx.shadowOffsetY = 8;
   ctx.shadowBlur = 11;
   const light = ctx.createLinearGradient(0, 10, 0.5, 54);
-  light.addColorStop(0, '#ada188');
-  light.addColorStop(0.28, '#dbd2b7');
-  light.addColorStop(0.44, '#e6dec5');
-  light.addColorStop(0.76, '#c9bda1');
-  light.addColorStop(1, '#a49576');
+  light.addColorStop(0, '#9f9480');
+  light.addColorStop(0.28, '#cbc3a8');
+  light.addColorStop(0.44, '#d5cdb4');
+  light.addColorStop(0.76, '#b9ae93');
+  light.addColorStop(1, '#978a6d');
   ctx.fillStyle = light;
   ctx.fill(roll);
   ctx.restore();
 
-  // 左端露出内卷的纸层，另一端压扁在展开的纸面上。
-  const coil = new Path2D(`M${left + 27} 12 C${left + 54} 15 ${left + 51} 50 ${left + 27} 51
-    C${left + 5} 52 ${left + 1} 28 ${left + 17} 22 C${left + 31} 15 ${left + 44} 29 ${left + 35} 39
-    C${left + 29} 46 ${left + 16} 38 ${left + 22} 31 Q${left + 25} 27 ${left + 29} 31`);
-  ctx.lineWidth = 1.5;
-  ctx.strokeStyle = withAlpha(PAPER_SHADE, 0.62);
-  ctx.stroke(coil);
+  ctx.save();
+  ctx.clip(outline);
+  // 卷边压在纸面上的接触线：没有这一道，卷和纸就像两张贴在一起的图。
+  ctx.lineWidth = 1.4;
+  ctx.strokeStyle = withAlpha(PAPER_SHADE, 0.42);
+  const contact = new Path2D();
+  contact.moveTo(right, 43);
+  contact.bezierCurveTo(w * 0.68, 37, w * 0.29, 57, left + 20, 52);
+  ctx.stroke(contact);
+
+  // 左端露出纸卷的端面：横截面里的纸是一圈套一圈的。
+  // 旧版在卷面上画了一个大螺旋，像贴在卷上的蜗牛壳——端面是"看过去的截面"，不是卷面的一部分。
+  const cx = left + 13, cy = 31, rx = 9, ry = 19;
+  const cap = ctx.createLinearGradient(cx - rx, 0, cx + rx, 0);
+  cap.addColorStop(0, '#8f8469');
+  cap.addColorStop(1, '#b9ad90');
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+  ctx.fillStyle = cap;
+  ctx.fill();
+  for (const [k, color, alpha] of [[0.82, PAPER_LIGHT, 0.6], [0.56, PAPER_SHADE, 0.55], [0.3, PAPER_LIGHT, 0.5]] as const) {
+    ctx.beginPath();
+    ctx.ellipse(cx + (1 - k) * 1.6, cy, rx * k, ry * k, 0, 0, Math.PI * 2);
+    ctx.lineWidth = 1.1;
+    ctx.strokeStyle = withAlpha(color, alpha);
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
-/** 地图纸随路线滚动，外围背景固定在视口。 */
-export function mapBackdrop(surfaceHeight: number, surfaceY: number) {
-  if (!viewport) {
-    const canvas = document.createElement('canvas');
-    canvas.width = VW;
-    canvas.height = VH;
-    viewport = canvas.getContext('2d')!;
-  }
-  const top = Math.round(surfaceY);
-  if (surface?.height === surfaceHeight && top === lastTop) return viewport.canvas;
-  surround ??= makePaper(VW, VH, PRESS.groove, '#080a09');
-  if (surface?.height !== surfaceHeight) surface = makePaper(MAP_VIEW.w, surfaceHeight, '#dad4bf', '#c9bda2', true);
+export function mapDesk() {
+  return surround ??= makePaper(VW, VH, MAP.deskLight, MAP.deskDark, false, 0.06);
+}
+
+/** 地图纸随路线滚动，由独立图层与固定的桌面合成。 */
+export function mapBackdrop(rect: SceneLayer['rect'], surfaceHeight: number, surfaceY: number) {
+  const ctx = sheetContext ??= document.createElement('canvas').getContext('2d')!;
+  const { canvas } = ctx;
+  const { y, w, h } = rect;
+  const top = Math.round(surfaceY - y);
+  const sameSurface = surface?.height === surfaceHeight;
+  if (sheetLayer?.rect === rect && sameSurface && top === lastTop) return sheetLayer;
+  if (!sameSurface) surface = makePaper(MAP_PAPER_WIDTH, surfaceHeight, MAP.sheetTop, MAP.sheetBottom, true);
+  sheetLayer = { canvas, rect };
   lastTop = top;
 
-  const { x, y, w, h } = MAP_VIEW;
-  const bottom = y + h;
-  viewport.clearRect(0, 0, VW, VH);
-  const sourceY = Math.max(0, y - top);
+  const pixelsHigh = Math.ceil(h);
+  if (canvas.width !== w) canvas.width = w;
+  if (canvas.height !== pixelsHigh) canvas.height = pixelsHigh;
+  ctx.setTransform(1, 0, 0, pixelsHigh / h, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const sourceY = Math.max(0, -top);
   const destY = top + sourceY;
-  const height = Math.min(surface.height - sourceY, bottom - destY);
-  if (height > 0) viewport.drawImage(surface, 0, sourceY, w, height, x, destY, w, height);
+  const height = Math.min(surfaceHeight - sourceY, h - destY);
+  if (surface && height > 0) ctx.drawImage(surface, 0, sourceY, MAP_PAPER_WIDTH, height, 0, destY, w, height);
 
-  viewport.save();
-  viewport.globalCompositeOperation = 'destination-out';
-  for (const [edge, inner] of [[y, y + EDGE_FADE], [bottom, bottom - EDGE_FADE]]) {
-    const gradient = viewport.createLinearGradient(0, edge, 0, inner);
+  ctx.save();
+  ctx.globalCompositeOperation = 'destination-out';
+  for (const [edge, inner] of [[0, EDGE_FADE], [h, h - EDGE_FADE]]) {
+    const gradient = ctx.createLinearGradient(0, edge, 0, inner);
     gradient.addColorStop(0, '#000');
     gradient.addColorStop(1, 'transparent');
-    viewport.fillStyle = gradient;
-    viewport.fillRect(x, Math.min(edge, inner), w, EDGE_FADE);
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, Math.min(edge, inner), w, EDGE_FADE);
   }
-  viewport.globalCompositeOperation = 'destination-over';
-  viewport.drawImage(surround, 0, 0);
-  viewport.restore();
-  return viewport.canvas;
+  ctx.restore();
+  return sheetLayer;
 }
 
 export function inkRing(x: number, y: number, rx: number, ry: number, color: string, weight = 2.5) {

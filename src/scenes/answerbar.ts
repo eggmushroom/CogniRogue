@@ -3,7 +3,7 @@ import {
   type RemoteAnswerRecord, type RemoteAnswerRun,
 } from '../core/library';
 import type { Question } from '../core/model';
-import { VH, VW } from '../gfx/canvas';
+import { viewport } from '../gfx/canvas';
 import { ARCHIVE, C } from '../gfx/theme';
 import { iconAction, action, text } from '../gfx/ui';
 import { consumeModalWheel, onBlock, onDismiss } from '../input';
@@ -14,7 +14,6 @@ import {
 } from './overlay/common';
 import { drawAnswerReview, resetAnswerReviewScroll, selectReviewEntry, type AnswerReview } from './overlay/answer-review';
 
-const PANEL = { x: 22, y: 78, w: 402, h: 754 };
 let opened = false;
 let archived = false;
 let review: RunReview | undefined;
@@ -162,7 +161,7 @@ const groupTime = ({ summary, records }: AnswerGroup) =>
   Math.max(recordTime(records[0]), Date.parse(summary?.at ?? '') || 0);
 
 function drawPanel() {
-  const { x, y, w, h } = PANEL;
+  const x = viewport.x + 22, y = viewport.y + 78, w = 402, h = viewport.h - 146;
   // 空白处仍属于抽屉；后注册的按钮热区会覆盖这层拦截。
   onBlock(x, y, w, h, '答题记录面板');
   const left = x + 24, width = w - 48;
@@ -217,9 +216,9 @@ function drawPanel() {
 export function drawAnswerbar(dt: number, onOpen: () => void) {
   if (opened && Date.now() >= refreshAt) refreshRecords();
   if (review) return drawAnswerReview(review, [review.label, review.date].filter(Boolean).join(' · '), closeReview, questionOf);
-  const x = 22;
-  const y = 22;
-  if (answerbarOpen()) onDismiss(0, 0, VW, VH, () => closeAnswerbar(), '答题记录遮罩');
+  const x = viewport.x + 22;
+  const y = viewport.y + 22;
+  if (answerbarOpen()) onDismiss(viewport.x, viewport.y, viewport.w, viewport.h, () => closeAnswerbar(), '答题记录遮罩');
   iconAction(x, y, 48, 44, 'records', '答题记录', () => {
     if (opened) answerbarExit()?.run();
     else { onOpen(); opened = true; refreshRecords(); }

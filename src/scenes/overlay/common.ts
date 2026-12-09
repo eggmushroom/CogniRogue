@@ -20,7 +20,7 @@ export const MENU_BUTTON_H = 44;
 
 export function box(
   x: number, y: number, w: number, h: number,
-  accent: string = C.goldDim, exit: ExitAction | null = panelExit(),
+  accent: string = C.lineHi, exit: ExitAction | null = panelExit(),
 ) {
   paperSurface(x, y, w, h);
   g.save();
@@ -85,7 +85,7 @@ export function menuRow(view: { x: number; y0: number; w: number; h: number }, y
   const rightInset = row.progress !== undefined ? 240 : row.status ? 256 : row.current ? 90 : 56;
   const inset = row.icon ? 50 : 16;
   const maxW = row.textWidth ?? w - inset - rightInset;
-  if (row.icon) drawArtIcon(row.icon, x + 26, cy, 24, hv ? C.ink : C.gold);
+  if (row.icon) drawArtIcon(row.icon, x + 26, cy, 24, hv ? C.ink : C.ink2);
   text(row.name, x + inset, cy - (row.detail ? 11 : 0), { size: 19, weight: 600, maxW });
   if (row.detail) text(row.detail, x + inset, cy + 13, { size: 16, color: C.dim, maxW });
   if (row.progress !== undefined) bar(right - 216, cy - 3, 64, 6, row.progress, C.gold);
@@ -104,7 +104,7 @@ export function menuRow(view: { x: number; y0: number; w: number; h: number }, y
     g.fill();
     g.restore();
   } else if (row.run) {
-    drawArtIcon('forward', right - 20, cy, 20, hv ? C.gold : C.dim);
+    drawArtIcon('forward', right - 20, cy, 20, hv ? C.ink : C.dim);
   }
   if (row.run) onClick(x, top, w, bottom - top, row.run, row.label);
 }
@@ -143,7 +143,7 @@ export function overflowAffordance(a: ReturnType<typeof scrollArea>, x: number, 
   const trackH = a.h - 12;
   if (trackH <= 1) return;
   roundRect(tx, a.y0 + 6, 4, trackH, 2);
-  g.fillStyle = 'rgba(255,255,255,.06)';
+  g.fillStyle = UI_EDGE.divider;
   g.fill();
   const thumbH = Math.min(trackH - 1, Math.max(32, trackH * (a.h / (a.h + a.max))));
   const travel = trackH - thumbH;

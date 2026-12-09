@@ -3,7 +3,7 @@ import { ART } from './assets';
 import { C, PRESS, withAlpha } from './theme';
 
 let print: HTMLCanvasElement | undefined;
-const composedPrints = new Map<number, HTMLCanvasElement>();
+let archive: HTMLCanvasElement | undefined;
 
 function archivePrint() {
   if (print) return print;
@@ -38,12 +38,8 @@ function archivePrint() {
   return (print = surface);
 }
 
-function composeBackdrop(ctx: CanvasRenderingContext2D, surface: HTMLCanvasElement | undefined, dim: number) {
-  if (surface) ctx.drawImage(surface, 0, 0, VW, VH);
-  else {
-    ctx.fillStyle = C.void;
-    ctx.fillRect(0, 0, VW, VH);
-  }
+function composeBackdrop(ctx: CanvasRenderingContext2D, surface: HTMLCanvasElement, dim: number) {
+  ctx.drawImage(surface, 0, 0, VW, VH);
 
   // 压暗：中部只吃 dim 的七成，让砖缝和柱子能被看见；底部压重，手牌才压得住。
   const lg = ctx.createLinearGradient(0, 0, 0, VH);
@@ -61,24 +57,18 @@ function composeBackdrop(ctx: CanvasRenderingContext2D, surface: HTMLCanvasEleme
   ctx.fillRect(0, 0, VW, VH);
 }
 
-/** 书架、压暗和暗角是静态的；每帧只合成一次，浮尘仍单独动画。 */
-export function drawBackdrop(dim: number) {
-  let composed = composedPrints.get(dim);
-  if (!composed) {
-    const surface = archivePrint();
-    if (surface) {
-      const canvas = document.createElement('canvas');
-      canvas.width = VW;
-      canvas.height = VH;
-      const ctx = canvas.getContext('2d', { alpha: false });
-      if (ctx) {
-        composeBackdrop(ctx, surface, dim);
-        composedPrints.set(dim, composed = canvas);
-      }
-    }
-    if (!composed) { composeBackdrop(g, surface, dim); return; }
-  }
-  g.drawImage(composed, 0, 0, VW, VH);
+/** 结算页面的静态书架版画，浮尘单独绘制。 */
+export function archiveBackdrop() {
+  if (archive) return archive;
+  const surface = archivePrint();
+  if (!surface) return;
+  const canvas = document.createElement('canvas');
+  canvas.width = VW;
+  canvas.height = VH;
+  const ctx = canvas.getContext('2d', { alpha: false });
+  if (!ctx) return;
+  composeBackdrop(ctx, surface, 0.58);
+  return (archive = canvas);
 }
 
 /**

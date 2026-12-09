@@ -57,12 +57,13 @@ interface Opts {
   topicId?: string;
   /** 服务任务的完成回执路径；只在所有文件提交后写。 */
   complete?: string;
+  batch?: string;
   dryRun: boolean;
 }
 
 /** 白名单解析：认不出的 `--xxx` 直接退出，不许静默忽略。 */
 function parseArgs(argv: string[]): Opts | null {
-  const known = new Set(['src', 'out', 'depth', 'per', 'budget', 'memory', 'sections', 'feedback', 'plan', 'topic', 'topic-id', 'complete']);
+  const known = new Set(['src', 'out', 'depth', 'per', 'budget', 'memory', 'sections', 'feedback', 'plan', 'topic', 'topic-id', 'complete', 'batch']);
   const flags = new Set(['dry-run']);
   const val: Record<string, string> = {};
   const on = new Set<string>();
@@ -107,6 +108,7 @@ function parseArgs(argv: string[]): Opts | null {
     ...(val.topic !== undefined ? { topic: Number(val.topic) } : {}),
     ...(val['topic-id'] ? { topicId: val['topic-id'] } : {}),
     ...(val.complete ? { complete: val.complete } : {}),
+    batch: val.batch,
     dryRun: on.has('dry-run'),
   };
 }
@@ -192,6 +194,7 @@ async function main(): Promise<void> {
   const oldQids = new Set(Object.values(oldBank.byTopic).flat().map((question) => question.qid));
   const feedback = opts.feedback ? readFileSync(resolve(opts.feedback), 'utf8') : null;
   const snapshot = feedback === null ? null : JSON.parse(feedback) as StudySnapshot;
+  if (opts.batch && (!opts.plan || !opts.topicId || snapshot?.v !== 3)) throw new Error('缺少服务端生成批次上下文');
 
   const cfg = configFromEnv();
   if (!opts.dryRun && !cfg.apiKey) {
@@ -221,6 +224,7 @@ async function main(): Promise<void> {
     memory: resolve(opts.memory), sections: resolve(opts.sections), depth: opts.depth, topic: opts.topic ?? opts.topicId ?? null, per: opts.per,
     // 服务重启恢复会重用同一回执；用户重试会获得新回执，不能复用空结果检查点。
     complete: opts.complete ? resolve(opts.complete) : null,
+    batch: opts.batch ? resolve(opts.batch) : null,
     reviewer: `${reviewCfg.baseUrl}|${reviewCfg.model}`,
   });
   const resumable = saved.key === runKey;
@@ -307,7 +311,7 @@ async function main(): Promise<void> {
         const result = initialContext
           ? await generateTopic({ ...job, context: initialContext }, llm)
           : await generateRefill(llm, mem, oldQuestions, retired, candidateLimit,
-            oldQids, job.read, job.onModelRequest, lifecycle);
+            oldQids, job.read, job.onModelRequest, lifecycle, !!opts.batch);
         finish(result.questions.length ? 'ok' : 'empty', { rounds: result.rounds, candidates: result.questions.length, dropped: result.dropped.length });
         return result;
       } catch (error) {
@@ -344,12 +348,11 @@ async function main(): Promise<void> {
     const report = resolve(opts.memory, 'reviews', reviewRun, `${topicId}.json`);
     tracedSync('review.report', { topicId, reviewRun }, () => atomicWrite(report, JSON.stringify({
       ...traceIdentity(), topic, topicId, reviewRun, reviewer: reviewCfg.model, reviewedAt: new Date().toISOString(),
-      reviewed: reviewed.map(entry => ({ ...entry, selected: entry.verdict === 'pass' })),
+      reviewed,
       dropped: r.dropped, duplicates: r.duplicates,
     }, null, 2) + '\n'));
     for (const q of fresh) oldQids.add(q.qid);
     const got: GenTopic = { topic, topicId, questions: fresh };
-    if (fresh.length) mem.refillBase ??= oldQuestions.length || fresh.length;
     const used = recordApprovedQuestions(mem, fresh);
     if (used.length) tracedSync('refill.consume', { topicId }, finish => finish('staged', { qids: used }));
     memories.push(mem);
@@ -377,7 +380,7 @@ async function main(): Promise<void> {
   if (opts.dryRun) return;
 
   const newCount = results.reduce((n, t) => n + t.questions.length, 0);
-  if (!newCount && (!oldPack.trim() || declinedTopics.size !== results.length)) {
+  if (!newCount && (opts.batch || !oldPack.trim() || declinedTopics.size !== results.length)) {
     tracedSync('bank.commit', { candidates: candidateCount }, (finish) => finish('skipped', { written: 0 }));
     if (candidateCount) {
       reportFailure('review', reviewFailureCodes.size === 1 ? [...reviewFailureCodes][0]!
@@ -405,7 +408,14 @@ async function main(): Promise<void> {
     return;
   }
 
-  const files = [{ target: outPath, content: pack }, ...memories.flatMap((mem) => changedTopicMemFiles(opts.memory, mem))];
+  const files = memories.flatMap((mem) => changedTopicMemFiles(opts.memory, mem));
+  if (opts.batch && snapshot?.v === 3) {
+    files.push({ target: resolve(opts.batch), content: JSON.stringify({
+      after: snapshot.through, qids: results.flatMap(topic => topic.questions.map(q => q.qid)),
+    }) + '\n' });
+  }
+  // Publish questions only after their learning state and batch membership are in place.
+  files.push({ target: outPath, content: pack });
   console.log('@@progress ' + JSON.stringify({ phase: 'commit', completed: jobs.length, total: jobs.length, label: '正在提交题库与主题记忆', written: newCount }));
   tracedSync('bank.commit', { files: files.length }, (finish) => {
     commitFiles(outPath, files, opts.complete ? resolve(opts.complete) : undefined);

@@ -18,11 +18,11 @@ export function drawShop(p: Extract<Panel, { k: 'shop' }>) {
   const x = (VW - w) / 2, y = (VH - h) / 2;
   const left = x + pad;
   const right = x + w - pad;
-  box(x, y, w, h, C.gold, null);
+  box(x, y, w, h, C.lineHi, null);
   heading('商店', left, y + 52);
   drawArtIcon('coin', right - 82, y + 52, 24, C.gold);
   text(String(G.gold), right, y + 52, { size: 24, family: FONT_NUM, color: C.gold, weight: 600, align: 'right' });
-  cutRule(left, y + 88, w - pad * 2, C.gold, 0.4);
+  cutRule(left, y + 88, w - pad * 2, C.lineHi, 0.6);
 
   const cardW = 910, relicW = 340, relicX = right - relicW;
   const cw = 214, ch = 292, gap = 18, cy = y + 136;
@@ -55,9 +55,9 @@ export function drawShop(p: Extract<Panel, { k: 'shop' }>) {
     purchase(relicX, ry + 160, relicW, offer, i);
   });
 
-  cutRule(left, y + 564, w - pad * 2, C.gold, 0.24);
+  cutRule(left, y + 564, w - pad * 2, C.lineHi, 0.4);
   if (p.notice) {
-    drawArtIcon('check', left + 9, y + 600, 18, C.gold);
+    drawArtIcon('check', left + 9, y + 600, 18, C.green);
     text(p.notice, left + 28, y + 600, { size: 16, color: C.ink2, maxW: right - left - 224 });
   }
   action(right - 172, y + 580, 172, 40, '离开商店', leaveShop, 'ghost', { size: 18 });

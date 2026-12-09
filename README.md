@@ -13,6 +13,8 @@
 | Windows x64 | 双击 `Start-CogniRogue.cmd`，或在 PowerShell 运行 `.\Start-CogniRogue.cmd` |
 | macOS / Linux | 安装 Node.js 22+ 和 uv，然后运行 `npm start` |
 
+**开发模式**：安装 Node.js 22+ 和 uv，运行 `npm ci`，再运行 `npm run dev`。页面在 `127.0.0.1:5178`，开发 API 在 `127.0.0.1:7778`，数据默认存放在 `.cache/development`。运行模式默认使用 `7777` 和 `data/service`。在开发终端按 `Ctrl+C` 会关闭本次启动的 Vite、API 和后台进程。
+
 **用 AI 助手启动**：在 WorkBuddy、Codex 等能运行本地命令的助手里打开仓库目录，发送：
 
 > 按 [AGENTS.md](AGENTS.md) 启动 CogniRogue，验证默认题库可用，然后打开游戏。
@@ -33,6 +35,6 @@
 
 ## 可选：用自己的资料学习
 
-源码版可导入题库，也可从 PDF 文字层 / Markdown 生成章节题库。配置「设置 → 出题模型」后，学习模式会在文档章节的新题快用完时提前补题，答完后也可触发补题，优先给薄弱知识点出变式题。新题同步后可在本局抽到，不打断正在结算的连招。[学习闭环与复现步骤](docs/learning-loop.md)
+源码版可导入题库，也可从 PDF 文字层 / Markdown 生成章节题库。配置「设置 → 出题模型」后，学习模式在文档章节的新题剩下一手牌时触发补题。每批新题入库后，至少答过其中一道才可再次补题。新题同步后可在本局抽到，不打断正在结算的连招。[学习闭环与复现步骤](docs/learning-loop.md)
 
 [MIT 许可证](LICENSE) · [战斗渲染与回归测试](docs/battle-rendering.md) · [题库语料](data/sources/SOURCES.md) · [音效素材](assets/sfx/SOURCES.md)

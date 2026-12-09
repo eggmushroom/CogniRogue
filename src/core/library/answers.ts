@@ -8,7 +8,7 @@ interface AnswerEvent {
   runId?: string;
   right?: boolean;
   choice?: number;
-  completedTopicSize?: number;
+  refill?: boolean;
   review?: boolean;
   answeredAt?: number;
   cycleAt?: number;
@@ -16,7 +16,7 @@ interface AnswerEvent {
 }
 
 export interface AnswerUpload {
-  v: 2;
+  v: 2 | 3;
   bankId: string;
   events: AnswerEvent[];
 }
@@ -32,10 +32,12 @@ export function takeAnswerUpload(now = Date.now()): AnswerUpload | null {
   const events = rows.filter((row) => row.bankId === bankId).map((row) =>
     row.type === 'answer'
       ? { id: row.id, type: row.type, topic: row.topic, qid: row.qid, runId: row.runId, right: row.right, choice: row.choice,
-          archived: row.archived, completedTopicSize: row.completedTopicSize, review: row.review,
+          archived: row.archived, refill: row.refill, review: row.review,
           answeredAt: row.answeredAt, cycleAt: row.cycleAt }
       : { id: row.id, type: row.type, topic: row.topic, qid: row.qid, runId: row.runId, archived: row.archived });
-  sending = { v: 2, bankId, events };
+  // v2 servers ignore unknown fields. A trigger requires v3 so an older server
+  // rejects the upload before acknowledging its answers and losing the trigger.
+  sending = { v: events.some(event => event.refill) ? 3 : 2, bankId, events };
   return sending;
 }
 

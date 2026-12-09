@@ -1,6 +1,5 @@
-import { g, VH, VW } from '../gfx/canvas';
+import { fillViewport, g } from '../gfx/canvas';
 import { C, SCRIM, withAlpha } from '../gfx/theme';
-import { drawBackdrop, drawMotes } from '../gfx/backdrop';
 import { drawAtlas } from './atlas';
 import { drawBattle } from './battle';
 import { drawMap } from './map';
@@ -28,27 +27,15 @@ export function worldLayer(panelKind: string): WorldLayer {
   return 'backdrop';
 }
 
-/** 地图羊皮纸和战斗版画从独立画布合成。 */
-export function drawSceneBackdrop(screen: string, t: number) {
-  if (screen === 'battle' || screen === 'map') return;
-  if (screen === 'atlas') {
-    g.fillStyle = C.void;
-    g.fillRect(0, 0, VW, VH);
-    return;
-  }
-  if (screen !== 'title') drawBackdrop(0.58);
-  drawMotes(t);
-}
-
 export interface SceneHooks {
   openPack(): void;
   openSettings(): void;
 }
 
-/** 只留背景的浮层共用遮罩；面板移动时，遮罩仍固定在画幅上。 */
+/** 只留背景的浮层共用整屏遮罩。 */
 export function drawSceneScrim() {
   g.fillStyle = withAlpha(C.void, SCRIM);
-  g.fillRect(0, 0, VW, VH);
+  fillViewport();
 }
 
 /** 世界层：HUD / 节点 / 立绘 / 手牌，以及它们各自的点击热区。 */

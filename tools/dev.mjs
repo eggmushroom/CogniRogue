@@ -1,85 +1,108 @@
-/**
- * 开发模式：一条命令，把「题库服务」和「开发服务器」都起来。
- *
- *   npm run dev     → 服务（7777）+ vite（5178），浏览器开 5178
- *   npm run serve   → 只要服务；它同时也发 dist/index.html
- *
- * 两个都起，是因为改代码时只用得上 5178：vite 把 `/api` 转给 7777，
- * 浏览器里始终只有一个来源，前端也只剩一处地址要算。
- *
- * 已经在跑的就不再起一遍 —— 端口被别的进程占着时，明说一句比默默再起一份、
- * 然后在浏览器里连到不知道哪个实例上要好。
- */
+/** Run the source frontend and its own local API with development data. */
 import { spawn } from 'node:child_process';
-import { connect } from 'node:net';
+import { createServer } from 'node:net';
+import { resolve } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { startService } from './service.mjs';
 
-const WEB_PORT = Number(process.env.WEB_PORT ?? 5178);
-const API_PORT = Number(process.env.API_PORT ?? 7777);
+const root = resolve(import.meta.dirname, '..');
+const env = {
+  ...process.env,
+  WEB_PORT: process.env.WEB_PORT ?? '5178',
+  API_PORT: process.env.API_PORT ?? '7778',
+  COG_DESKTOP: '0',
+  COG_SOURCE_DATA: process.env.COG_SOURCE_DATA || resolve(root, '.cache', 'development'),
+  COG_DEV: '1',
+};
+const host = '127.0.0.1';
+const windows = process.platform === 'win32';
+const owned = [];
+const stop = new AbortController();
 
-/** 端口有没有人在听。vite 默认只绑 `::1`，所以两个地址都要问。 */
-function taken(port) {
-  return new Promise((done) => {
-    let pending = 2;
-    let hit = false;
-    for (const host of ['127.0.0.1', '::1']) {
-      const s = connect({ port, host });
-      const finish = (v) => {
-        s.destroy();
-        if (v) hit = true;
-        if (--pending === 0) done(hit);
-      };
-      s.on('connect', () => finish(true));
-      s.on('error', () => finish(false));
-      s.setTimeout(500, () => finish(false));
-    }
+for (const signal of windows ? ['SIGINT', 'SIGBREAK', 'SIGTERM', 'SIGHUP'] : ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+  process.on(signal, () => stop.abort());
+}
+
+function checkPort(name) {
+  const port = Number(env[name]);
+  if (!/^\d{1,5}$/.test(env[name]) || port < 1 || port > 65535) {
+    throw new Error(`${name} 必须是 1–65535 之间的整数。`);
+  }
+  return new Promise((done, reject) => {
+    const probe = createServer().once('error', reject);
+    probe.listen({ host, port, exclusive: true }, () => probe.close(done));
+  }).catch((error) => {
+    throw new Error(`${name}=${port} 无法使用（${error.code}）。请为开发模式指定空闲端口。`);
   });
 }
 
-const webUp = await taken(WEB_PORT);
-const apiUp = await taken(API_PORT);
+function track(child) {
+  function exited(error) {
+    if (stop.signal.aborted) return;
+    console.error(error);
+    process.exitCode = 1;
+    stop.abort();
+  }
+  owned.push(child);
+  child.once('exit', (code, signal) => exited(`开发进程退出（${signal ?? code}）。`));
+  child.once('error', (error) => exited(error.message));
+}
 
-if (apiUp) {
-  let apiVersion;
+function signalGroup(pid, signal) {
   try {
-    const response = await fetch(`http://127.0.0.1:${API_PORT}/api/health`, { signal: AbortSignal.timeout(1500) });
-    if (response.ok) apiVersion = (await response.json()).apiVersion;
-  } catch {}
-  if (apiVersion !== 1) {
-    console.error(`端口 ${API_PORT} 已被占用，但不是兼容的题库服务（需要 API v1，检测到 ${apiVersion ?? '未知服务'}）。请先停止占用该端口的旧进程，再运行 npm run dev。`);
-    process.exit(1);
+    process.kill(-pid, signal);
+    return true;
+  } catch (error) {
+    if (error.code === 'ESRCH') return false;
+    throw error;
   }
 }
 
-const children = [];
-let closing = false;
-
-function shutdown(code = 0) {
-  if (closing) return;
-  closing = true;
-  for (const c of children) c.kill();
-  process.exit(code);
+async function closeTree(child) {
+  if (!child.pid) return;
+  if (windows) {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const exitCode = await new Promise((done, reject) => {
+      const kill = spawn('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+      kill.once('error', reject);
+      kill.once('exit', done);
+    });
+    if (exitCode !== 0 && child.exitCode === null && child.signalCode === null) {
+      throw new Error(`无法结束开发进程树 ${child.pid}（taskkill ${exitCode}）。`);
+    }
+    return;
+  }
+  if (!signalGroup(child.pid, 'SIGTERM')) return;
+  for (let attempts = 0; attempts < 40; attempts++) {
+    if (!signalGroup(child.pid, 0)) return;
+    await sleep(50);
+  }
+  signalGroup(child.pid, 'SIGKILL');
 }
 
-function track(p) {
-  // 半套环境最容易让人以为"代码坏了"：坏了一个就把另一个也收掉
-  p.on('exit', (code) => { if (!closing && code) shutdown(code); });
-  children.push(p);
+try {
+  if (Number(env.WEB_PORT) === Number(env.API_PORT)) throw new Error('WEB_PORT 和 API_PORT 必须使用不同端口。');
+  await Promise.all([checkPort('WEB_PORT'), checkPort('API_PORT')]);
+  if (!stop.signal.aborted) {
+    const stopping = new Promise((done) => stop.signal.addEventListener('abort', done, { once: true }));
+    track(startService(env.API_PORT, env, { isolated: true }));
+    track(spawn(process.execPath, [resolve(root, 'node_modules/vite/bin/vite.js'), '--host', host], {
+      cwd: root, env, stdio: 'inherit', detached: true, windowsHide: true,
+    }));
+    console.log('CogniRogue 开发模式');
+    console.log(`  游戏  http://${host}:${env.WEB_PORT}/`);
+    console.log(`  API   http://${host}:${env.API_PORT}/`);
+    await stopping;
+  }
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 1;
+} finally {
+  stop.abort();
+  for (const result of await Promise.allSettled(owned.map(closeTree))) {
+    if (result.status === 'rejected') {
+      console.error(result.reason.message);
+      process.exitCode = 1;
+    }
+  }
 }
-
-function start(cmd) {
-  track(spawn(cmd, { stdio: 'inherit', shell: true, env: process.env }));
-}
-
-if (!apiUp) track(startService(API_PORT));
-if (!webUp) start('npm run dev:web');
-
-console.log('CogniRogue 开发模式');
-console.log(`  游戏  http://localhost:${WEB_PORT}/      ${webUp ? '（已在跑，跳过）' : 'vite，改代码热更新'}`);
-console.log(`  服务  ${apiUp ? '本机服务已在运行' : '本机题库服务已启动'}（页面的 /api 由 Vite 转发）`);
-console.log('  浏览器只需打开游戏地址');
-
-if (!children.length) process.exit(0);
-
-process.on('SIGINT', () => shutdown(0));
-process.on('SIGTERM', () => shutdown(0));

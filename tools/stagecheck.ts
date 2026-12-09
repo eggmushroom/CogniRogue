@@ -3678,9 +3678,9 @@ C) 3
   answer(panelOf('question')!.view.answer);
   const firstTwo = answerHistory();
   ok(panelOf('question')?.qid === preview2.qid && G.enemy!.hp === startHp, '补题仍按整组先答后出牌');
-  ok(firstTwo[0]?.type === 'answer' && !firstTwo[0].right && firstTwo[0].completedTopicSize === 1
-    && firstTwo[1]?.type === 'answer' && firstTwo[1].completedTopicSize === undefined,
-    '答错最后一道也完成该主题，下一主题未答完则不发触发信号');
+  ok(firstTwo[0]?.type === 'answer' && !firstTwo[0].right && firstTwo[0].refill === true
+    && firstTwo[1]?.type === 'answer' && firstTwo[1].refill === true,
+    '文档章节新题见底时，首答无论对错都随作答发出补题信号');
   answer(panelOf('question')!.view.answer);
   ok(!G.combo && !panelOf('question') && G.studyTurnBlocked && G.turn === turn
     && G.hand.length === 2 && G.spentCards.length === 3 && G.stamina === BAL.staminaPerTurn - 1
@@ -3693,9 +3693,10 @@ C) 3
     '手动结束回合后，未掌握的错题可以再练');
   answer(panelOf('question')!.view.answer);
   const upload = takeAnswerUpload();
+  ok(upload?.v === 3, '带补题信号的作答使用新协议');
   ok(upload?.bankId === 'doc-auto-refresh' && upload.events.length === 4
-    && upload.events.filter(e => e.completedTopicSize !== undefined).map(e => `${e.topic}:${e.completedTopicSize}`).join()
-       === `${topicA}:1,${topicB}:2`, '仅按主题完成边沿随作答同步，错题重答不重复通知');
+    && upload.events.filter(e => e.refill).map(e => e.topic).join()
+       === `${topicA},${topicB},${topicB}`, '首答信号随作答同步，错题重答不重复通知');
   if (upload) finishAnswerUpload(upload, true);
 
   for (const mode of ['review', 'test']) {
@@ -3704,7 +3705,7 @@ C) 3
     else startEndlessTest([topicA]);
     G.hand[0] = 'base:guard';
     playCorrectAt(0);
-    ok(answerHistory().every(e => e.type !== 'answer' || e.completedTopicSize === undefined),
+    ok(answerHistory().every(e => e.type !== 'answer' || !e.refill),
       `${mode} 模式答完文档主题不触发自动补题`);
   }
   backToTitle();

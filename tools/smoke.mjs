@@ -502,6 +502,10 @@ if (CPU_RATE > 0) {
   console.log(`· 渲染节流 ×${CPU_RATE}`);
 }
 
+const setDesktopViewport = (width, height, deviceScaleFactor = 1) =>
+  send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor, mobile: false });
+// Pixel comparisons in the scene regressions use the 16:9 reference layout.
+await setDesktopViewport(1600, 900);
 await step('答题存档：旧版与离线回退可迁移，增量事件和归档重载不丢', async () => {
   const { identifier } = await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
     const mode = new URLSearchParams(location.search).get('study-smoke');
@@ -543,14 +547,45 @@ await step('答题存档：旧版与离线回退可迁移，增量事件和归�
       mem.markAnswersUploaded([{ id: 'old-answer', archived: false }]);
       want(mem.pendingAnswerEvents().some(r => r.id === 'old-answer' && r.archived), '过期确认删掉了归档中的事件');
       const sent = mem.pendingAnswerEvents().find(r => r.qid === 'new');
-      mem.markAnswersUploaded([{ id: sent.id, archived: false }]);
-      mem.clearQuestionMemory('words', topic, 'old');
-      mem.recordAnswer({ stageTopic: topic, qid: 'new', right: true, choice: 3 });
+      // 先占住真实数据库的写锁，刷新时再中断排队的事务，稳定复现尚未落盘的情况。
+      const db = await new Promise((resolve, reject) => {
+        const open = indexedDB.open('cognirogue-study');
+        open.onsuccess = () => resolve(open.result);
+        open.onerror = () => reject(open.error);
+      });
+      const gate = db.transaction('pending', 'readwrite');
+      const store = gate.objectStore('pending');
+      const hold = () => { store.get(sent.id).onsuccess = hold; };
+      hold();
+      const writes = [];
+      const transaction = IDBDatabase.prototype.transaction;
+      const release = () => {
+        clearTimeout(timer);
+        for (const tx of [...writes, gate]) {
+          try { tx.abort(); } catch { /* 事务已经结束 */ }
+        }
+        db.close();
+      };
+      const timer = setTimeout(release, 5000);
+      window.addEventListener('pagehide', release, { once: true });
+      IDBDatabase.prototype.transaction = function (...args) {
+        const tx = transaction.apply(this, args);
+        if (this.name === db.name && tx.mode === 'readwrite') writes.push(tx);
+        return tx;
+      };
+      try {
+        mem.markAnswersUploaded([{ id: sent.id, archived: false }]);
+        mem.clearQuestionMemory('words', topic, 'old');
+        mem.recordAnswer({ stageTopic: topic, qid: 'new', right: true, choice: 3 });
+      } finally {
+        IDBDatabase.prototype.transaction = transaction;
+      }
     `);
     await boot(URL_ + '?study-smoke=reload');
     await check(`
       const events = mem.pendingAnswerEvents();
       want(events.map(r => r.type).join() === 'answer,archive,reset,answer' && events[0].archived, '重载后事件缺失、未删或乱序');
+      want(!localStorage.getItem('cognirogue.study-recovery.v3'), '恢复后没有清理退出备份');
       want(mem.rightCount(topic, 'old') === 0, '重置后的旧记录复活');
       const entry = mem.stageMemOf(topic);
       want(entry.ok === 2 && entry.bad === 1 && entry.q.new.attempts.join() === '2,3', '重载后增量掌握数据不正确');
@@ -638,7 +673,7 @@ await step('战斗补题：失败时能在出牌区重试，结束回合始终�
     const { registerJobs } = await import('/src/scenes/jobstate.ts');
     const bankId = 'ui-refill-bank', topicId = 't_' + 'a'.repeat(24);
     const failed = { id:'ui-failed',state:'fail',bankId,topicId,taskType:'generate',title:'第一章',
-      trigger:'topic-complete',tail:'服务不可用',ms:0 };
+      trigger:'study-refill',tail:'服务不可用',ms:0 };
     const next = { ...failed, id:'ui-retry', state:'queued' };
     const original = window.fetch;
     window.refillRetries = 0;
@@ -662,6 +697,79 @@ await step('战斗补题：失败时能在出牌区重试，结束回合始终�
   for (let i = 0; i < 40 && !await evalJs('window.refillRetries === 1'); i++) await sleep(75);
   if (!await evalJs('window.refillRetries === 1')) throw Error('没有触发当前章节重试');
   if (!await waitFor('endturn')) throw Error('重试影响结束回合');
+}, async () => true);
+
+await step('选牌后题库停用最后一道可用题，仍可撤回或结束回合', async () => {
+  await boot(URL_ + '?dev=battle');
+  await evalJs(`(async () => {
+    const { useBank } = await import('/src/core/library/bank.ts');
+    const bankId = 'smoke-queued-card', topic = '测试章';
+    const first = { qid: 'already-asked', q: '第一题', options: ['甲', '乙'], answer: 0 };
+    const last = { ...first, qid: 'last-question', q: '第二题' };
+    const original = window.fetch;
+    window.disableLastQuestion = false;
+    window.fetch = (url, ...args) => new URL(url, location.href).pathname === '/api/banks/' + bankId
+      ? Promise.resolve(Response.json({
+        text: JSON.stringify({ byTopic: { [topic]: [first, { ...last, disabled: window.disableLastQuestion }] } }),
+      })) : original(url, ...args);
+    const result = await useBank(bankId);
+    if (!result.ok) throw Error(result.msg);
+    const pool = result.bank.byTopic[topic];
+    Object.assign(cog.state, { runBankId: bankId, topics: [topic], runQuestions: pool.slice(),
+      practice: { study: true, battle: 1, lastAsked: {} }, studyAskedThisTurn: new Set([pool[0].qid]),
+      runOk: 0, runBad: 1 });
+  })()`);
+  await selectCard(0);
+  if (!await waitFor('submit-combo') || !await waitHand()) throw Error('刷新前选牌不可提交');
+  const { x, y } = await S('cog.battleLayout().hud.queue');
+  if (await evalJs(`(async () => {
+    const { refreshBank } = await import('/src/core/library/bank.ts');
+    window.disableLastQuestion = true;
+    return refreshBank('smoke-queued-card');
+  })()`) !== 'ready') throw Error('未刷新测试题库');
+  await nextFrames(3);
+  if (!await S('cog.state.studyTurnBlocked && cog.state.selected.length === 1 && cog.state.runQuestions.length === 1')
+    || !await waitFor('endturn', 2000) || !await waitGone('submit-combo', 2000)) {
+    throw Error('停用最后一道可用题后未切换到结束回合');
+  }
+  await clickLogical(x, y);
+  if (!await S('cog.state.selected.length === 0')) throw Error('题池受限后无法撤回');
+  const turn = await S('cog.state.turn');
+  await clickLabel('endturn');
+  if (!await waitReady() || !await S(`cog.state.turn === ${turn + 1}`)) throw Error('题池受限后无法结束回合');
+}, async () => true);
+
+await step('血条只播放本场掉血残影，地图扣血进战斗时直接显示当前血量', async () => {
+  await boot(URL_ + '?dev=battle');
+  if (!await waitFor('endturn')) throw Error('战斗未就绪');
+  await evalJs(`(async () => {
+    const { HP_BAR, withAlpha } = await import('/src/gfx/theme.ts');
+    const ctx = document.querySelector('#game').getContext('2d');
+    const sample = document.createElement('canvas').getContext('2d');
+    sample.fillStyle = withAlpha(HP_BAR.trail, 0.4);
+    const trailColor = sample.fillStyle;
+    const { hpTop, hpY } = cog.battleLayout().hud;
+    const fillRect = ctx.fillRect;
+    window.hpTrailPaints = 0;
+    ctx.fillRect = function (x, y, w, h) {
+      if (x < 800 && y === hpTop && h === 2 * (hpY - hpTop) && this.fillStyle === trailColor) window.hpTrailPaints++;
+      return fillRect.call(this, x, y, w, h);
+    };
+    cog.state.hp -= 4;
+  })()`);
+  await nextFrames(6);
+  if (!await S('window.hpTrailPaints > 0')) throw Error('战斗内扣血没有播放残影');
+  await S('Object.assign(cog.state, { screen: "map", enemy: null, panel: { k: "none" } })');
+  await nextFrames(12);
+  await evalJs(`(async () => {
+    const { startBattle } = await import('/src/core/combat/play.ts');
+    const G = cog.state;
+    const node = G.map.flat().find((n) => n.type === 'fight');
+    G.hp -= 8;
+    window.hpTrailPaints = 0;
+    startBattle(node);
+  })()`);
+  if (!await waitFor('endturn') || !await S('window.hpTrailPaints === 0')) throw Error('新战斗沿用了上场血条残影');
 }, async () => true);
 
 await boot();
@@ -1006,7 +1114,7 @@ await step('后台任务：区分余额失败并且只重试这个主题', async
   await evalJs(`(async () => {
     const { registerJobs } = await import('/src/scenes/jobstate.ts');
     const originalFetch = window.fetch;
-    const old = { id: 'retry-old', bankId: 'demo', planId: 'demo-plan', topic: 1, title: '引用与借用',
+    const old = { id: 'retry-old', bankId: 'demo', planId: 'demo-plan', topic: 1, topicId: 'borrow', title: '引用与借用',
       taskType: 'generate', state: 'fail', ms: 1, tail: '', traceId: '1'.repeat(32),
       failure: { stage: 'generate', code: 'balance' } };
     const job = { ...old, id: 'retry-new', traceId: '2'.repeat(32), retryOfJobId: old.id, state: 'running', failure: undefined };
@@ -1067,7 +1175,8 @@ await step('出题 Agent：首次出题、混合更新、显式选用与删除',
     let jobs = [];
     const doc = { docId: 'saved-doc-test', name: '已保存文档.md', kind: 'md', chars: 100,
       createdAt: '2026-11-20', planId: 'saved-plan', importedPlanId: 'saved-plan' };
-    const topics = ['基础', '进阶', '附录'].map(title => ({ title, chars: 100, summary: '已保存的正文', summarized: 'none' }));
+    const topics = ['基础', '进阶', '附录'].map((title, index) => ({ id: 'chapter-' + index, title, chars: 100,
+      summary: '已保存的正文', summarized: 'none' }));
     const canvas = document.querySelector('canvas').getContext('2d');
     const fillText = canvas.fillText;
     const shown = new Set();
@@ -1114,9 +1223,12 @@ await step('出题 Agent：首次出题、混合更新、显式选用与删除',
         const body = JSON.parse(init.body);
         window.__topicRequests.push(body);
         const prefix = window.__topicRequests.length === 1 ? 'topic-job-' : 'topic-update-';
-        jobs = body.topics.map((topic, i) => ({ id: prefix + topic, topic, planId: doc.planId, title: topics[topic].title,
+        jobs = body.topics.map((topicId, i) => {
+          const topic = topics.findIndex(row => row.id === topicId);
+          return { id: prefix + topic, topic, topicId, planId: doc.planId, title: topics[topic].title,
           bankId: doc.docId, state: i ? 'queued' : 'running', ms: 0, taskType: 'generate', traceId: String(topic + 1).repeat(32),
-          tail: '', progress: { phase: 'topics', completed: 0, total: 1 } }));
+          tail: '', progress: { phase: 'topics', completed: 0, total: 1 } };
+        });
         return json({ ok: true, jobs });
       }
       return fetch(input, init);
@@ -1135,7 +1247,7 @@ await step('出题 Agent：首次出题、混合更新、显式选用与删除',
     await clickLabel('select-topic:2');
     await clickLabel('生成所选主题');
     const [body] = await S('window.__topicRequests');
-    if (!body || body.docId !== 'saved-doc-test' || body.plan !== 'saved-plan' || body.topics.join() !== '0,2') {
+    if (!body || body.docId !== 'saved-doc-test' || body.plan !== 'saved-plan' || body.topics.join() !== 'chapter-0,chapter-2') {
       throw new Error('批量提交未使用勾选的主题');
     }
     await nextFrames();
@@ -1243,7 +1355,7 @@ await step('出题 Agent：首次出题、混合更新、显式选用与删除',
     await clickLabel('select-topic:1');
     await clickLabel('生成所选主题');
     const [, update] = await S('window.__topicRequests');
-    if (update?.topics.join() !== '0,1') throw new Error('混合提交未使用勾选的主题');
+    if (update?.topics.join() !== 'chapter-0,chapter-1') throw new Error('混合提交未使用勾选的主题');
     await evalJs('window.__finishTopicJobs(); true');
     await clickLabel('返回');
     await clickLabel('删除生成题目');
@@ -1410,6 +1522,7 @@ await step('上传混合 PDF：保留漏读提示，手动分章后可导入主�
       pdfExtraction: { pageCount: 5, imagePages: [3], unreadablePages: [4], blankPages: [5] } };
     const requests = window.__importRequests = [];
     let savedPlan;
+    let failedPlanReads = 0;
     const planJobs = [];
     const plans = {
       auto: { tier: 'fixed', topics: [{ title: '段落预览', chars: 100, summary: '原文首句', summarized: 'none' }] },
@@ -1433,7 +1546,13 @@ await step('上传混合 PDF：保留漏读提示，手动分章后可导入主�
       }
       if (path === '/api/docs') return json([doc]);
       if (path === '/api/banks') return json([]);
-      if (path === '/api/docs/new-doc-test') return json({ ...doc, plan: savedPlan });
+      if (path === '/api/docs/new-doc-test') {
+        if (doc.planId === 'auto-plan' && failedPlanReads === 0) {
+          failedPlanReads++;
+          return Promise.resolve(new Response(null, { status: 503 }));
+        }
+        return json({ ...doc, plan: savedPlan });
+      }
       if (path === '/api/docs/new-doc-test/topics') {
         const body = JSON.parse(init.body);
         requests.push({ path, body });
@@ -1443,18 +1562,13 @@ await step('上传混合 PDF：保留漏读提示，手动分章后可导入主�
       if (path === '/api/plan') {
         const body = JSON.parse(init.body);
         requests.push({ path, body });
+        savedPlan = { ...plans[body.mode], chars: 100, notes: [] };
+        doc.planId = body.mode + '-plan';
         const job = { id: 'split-' + body.mode, taskType: 'plan', state: 'done', title: '目录解析', ms: 0, tail: '' };
         planJobs.push(job);
-        return json({ ok: true, job: job.id, planId: body.mode + '-plan' });
+        return json({ ok: true, job: job.id });
       }
       if (path === '/api/jobs') return json(planJobs);
-      if (path.startsWith('/api/jobs/split-')) {
-        const job = planJobs.find((row) => '/api/jobs/' + row.id === path);
-        const mode = path.slice('/api/jobs/split-'.length);
-        savedPlan = { ...plans[mode], chars: 100, notes: [] };
-        doc.planId = mode + '-plan';
-        return json({ ...job, plan: savedPlan });
-      }
       if (path === '/api/generate') {
         requests.push({ path, body: JSON.parse(init.body) });
         return json({ ok: false, error: '模拟生成请求' });
@@ -1466,7 +1580,7 @@ await step('上传混合 PDF：保留漏读提示，手动分章后可导入主�
   try {
     await clickLabel('题库');
     await clickLabel('从文档建题库');
-    if (!await waitFor('确认主题划分', 8000)) throw new Error('上传后没有出现划分确认');
+    if (!await waitFor('确认主题划分', 8000)) throw new Error('文档接口临时失败后没有自动读取划分结果');
     const fallback = await S('cog.state.panel.data');
     if (fallback.tier !== 'fixed' || !fallback.msg.includes('未识别到目录主题')) {
       throw new Error('没有标明目录解析回落');
@@ -2362,11 +2476,13 @@ await step('战斗操作区：顶栏牌组、左右牌堆和右侧回合按钮�
       return h && ['x', 'y', 'w', 'h'].every(k => h[k] === box[k]);
     };
     const { draw, discard, deck, stamina, end, submit } = controls;
-    return matches('draw-pile', draw) && matches('discard-pile', discard) && matches('endturn', end)
+    return matches('draw-pile', draw) && matches('discard-pile', discard)
       && matches('deck', deck) && deck.y + deck.h <= topbar.h && deck.x > topbar.w / 2
       && draw.x < topbar.w / 4 && discard.x > 3 * topbar.w / 4 && draw.y === discard.y
       && stamina.y + stamina.r < draw.y && end.y + end.h < discard.y
-      && (${queued} ? matches('submit-combo', submit) && submit.y + submit.h <= end.y : !find('submit-combo'));
+      // 出牌和结束回合共用右下角这一个按钮，同一时刻只该有一个热区。
+      && (${queued} ? matches('submit-combo', submit) && !find('endturn')
+        : matches('endturn', end) && !find('submit-combo'));
   })()`);
   if (!await checkControls(false)) throw new Error('战斗进场时四角操作区未按新布局呈现');
   await selectCard(0);
@@ -2628,7 +2744,8 @@ await step('战斗 HUD：左上增益、护盾蓝边、状态层数随值更新�
   await nextFrames(2);
   const blueFrame = (cx) => S(`(async () => {
     // 半透明护盾光的 RGB 不能当作屏幕上的颜色；取合成后的像素。
-    const {captureFrame, VW, VH} = await import('/src/gfx/canvas.ts');
+    const { VW, VH } = await import('/src/gfx/canvas.ts');
+    const captureFrame = cog.capture;
     const canvas = document.createElement('canvas');
     canvas.width = VW;
     canvas.height = VH;
@@ -2677,7 +2794,10 @@ await step('战斗顶栏：重答不重复计覆盖，作答详情按最近错�
     G.hand = Array(5).fill('base:guard');
   })()`);
   const assertTopbar = async () => {
-    if (!await S(`(() => {
+    if (!await S(`(async () => {
+      // 顶栏底色跟着色板走，不写死像素：换色板时这里不会悄悄变红。
+      const { ARCHIVE } = await import('/src/gfx/theme.ts');
+      const want = [1, 3, 5].map(i => parseInt(ARCHIVE.panel.slice(i, i + 2), 16)).join();
       const { topbar, power } = cog.battleLayout().hud;
       const canvas = document.querySelector('#game');
       const ctx = canvas.getContext('2d');
@@ -2687,7 +2807,7 @@ await step('战斗顶栏：重答不重复计覆盖，作答详情按最近错�
           const p = cog.toScreen(cx, 8);
           const x = Math.floor((p.x - box.left) * canvas.width / box.width);
           const y = Math.floor((p.y - box.top) * canvas.height / box.height);
-          return ctx.getImageData(x, y, 1, 1).data.slice(0, 3).join() === '38,46,43';
+          return ctx.getImageData(x, y, 1, 1).data.slice(0, 3).join() === want;
         });
     })()`)) throw new Error('进度栏没有贴住战斗画幅顶部并延伸至两侧');
   };
@@ -3000,18 +3120,20 @@ async function scrollMap(deltaY) {
 function hasMapInk(x1, y1, x2, y2) {
   return evalJs(`(() => {
     const a = cog.toScreen(${x1}, ${y1}), b = cog.toScreen(${x2}, ${y2});
-    const dpr = Math.min(devicePixelRatio, 2);
-    const ctx = document.querySelector('#game').getContext('2d');
-    const pixels = ctx.getImageData(a.x * dpr, a.y * dpr, (b.x - a.x) * dpr, (b.y - a.y) * dpr).data;
+    const canvas = document.querySelector('#game');
+    const rect = canvas.getBoundingClientRect();
+    const rx = canvas.width / rect.width, ry = canvas.height / rect.height;
+    const pixels = canvas.getContext('2d').getImageData((a.x - rect.left) * rx, (a.y - rect.top) * ry,
+      (b.x - a.x) * rx, (b.y - a.y) * ry).data;
     let ink = 0;
     for (let i = 3; i < pixels.length; i += 4) if (pixels[i] > 100) ink++;
     return ink > 12;
   })()`);
 }
 
-function mapPixel(x, y, background = false) {
+function mapPixel(x, y, paper = false) {
   return evalJs(`(() => {
-    const canvas = document.querySelector(${JSON.stringify(background ? '.game-backdrop' : '#game')});
+    const canvas = document.querySelector(${JSON.stringify(paper ? '.game-scene-layer' : '#game')});
     const point = cog.toScreen(${x}, ${y}), rect = canvas.getBoundingClientRect();
     const px = (point.x - rect.left) * canvas.width / rect.width;
     const py = (point.y - rect.top) * canvas.height / rect.height;
@@ -3023,9 +3145,9 @@ async function hasMapSurfaceEdge(insideY, outsideY) {
   const [inside, outside, side] = await Promise.all([
     mapPixel(800, insideY, true), mapPixel(800, outsideY, true), mapPixel(238, outsideY, true),
   ]);
-  // 浅米色草纸比深色外围亮，纸缘之外与侧边延续同一层背景。
-  if (!(inside[0] > 175 && inside[0] > inside[1] && inside[1] > inside[2] && outside[1] < 35
-    && Math.abs(outside[1] - side[1]) <= 12)) {
+  // 浅米色草纸的边缘之外显示下层桌面。
+  if (!(inside[0] > 175 && inside[0] > inside[1] && inside[1] > inside[2]
+    && inside[3] > 240 && outside[3] === 0 && side[3] === 0)) {
     throw new Error('地图纸缘和外围色差不正确：' + JSON.stringify({ insideY, inside, outsideY, outside, side }));
   }
 }
@@ -3174,7 +3296,8 @@ async function watchRunWipe() {
           && badge === pixel(31, 63);
         const mask = [110, 445, 801].map(y => Number(pixel(758, y) === '8,7,6,255')).join('');
         if (trace.covers.at(-1) !== mask) trace.covers.push(mask);
-        const middle = (cog.toScreen(0, 0).x - canvas.getBoundingClientRect().left) * Math.min(devicePixelRatio, 2);
+        const rect = canvas.getBoundingClientRect();
+        const middle = (cog.toScreen(0, 0).x - rect.left) * canvas.width / rect.width;
         trace.arrival ||= mask !== '111' && offsets.get(heroX) < middle - 2 && offsets.get(enemyX) > middle + 2;
       }
       if ((cog.state.screen !== from && !cog.locked()) || performance.now() >= until) {
@@ -4140,7 +4263,8 @@ await step('击败敌人 → 最后一击与退场播完后才显示奖励', asy
 await step('五幕战场 → 按幕换景，答题保留幕景，返回首页换成前厅', async () => {
   // 取队列、立绘和面板之外的布景像素；不把手牌随机性算进场景签名。
   const sample = (xs) => evalJs(`(async () => {
-    const {captureFrame, VW, VH} = await import('/src/gfx/canvas.ts');
+    const { VW, VH } = await import('/src/gfx/canvas.ts');
+    const captureFrame = cog.capture;
     const canvas = document.createElement('canvas');
     canvas.width = VW;
     canvas.height = VH;
@@ -4149,16 +4273,17 @@ await step('五幕战场 → 按幕换景，答题保留幕景，返回首页换
     return JSON.stringify([132, 318, 468, 583].map(y =>
       ${JSON.stringify(xs)}.map(x => Array.from(ctx.getImageData(x, y, 1, 1).data))));
   })()`);
-  const aligned = () => evalJs(`(async () => {
-    const {VW, VH} = await import('/src/gfx/canvas.ts');
+  const aligned = () => evalJs(`(() => {
     const layers = document.querySelectorAll('.game-backdrop');
     if (layers.length !== 1) return false;
     const box = layers[0].getBoundingClientRect();
     const a = cog.toScreen(0, 0);
-    const b = cog.toScreen(VW, VH);
-    return Math.abs(box.left - a.x) < 1 && Math.abs(box.top - a.y) < 1
-      && Math.abs(box.right - b.x) < 1 && Math.abs(box.bottom - b.y) < 1
-      && document.elementFromPoint((a.x + b.x) / 2, (a.y + b.y) / 2)?.id === 'game';
+    const b = cog.toScreen(1600, 900);
+    return box.left === 0 && box.top === 0 && box.right === innerWidth && box.bottom === innerHeight
+      && getComputedStyle(layers[0]).objectFit === 'cover'
+      && Math.abs((b.x - a.x) / 1600 - (b.y - a.y) / 900) < 0.001
+      && document.elementFromPoint(0, 0)?.id === 'game'
+      && document.elementFromPoint(innerWidth - 1, innerHeight - 1)?.id === 'game';
   })()`);
   const prints = new Set();
   for (let stage = 1; stage <= 5; stage++) {
@@ -4181,9 +4306,16 @@ await step('五幕战场 → 按幕换景，答题保留幕景，返回首页换
   }
   if (questionPrints.size !== 2) throw new Error('答题时丢失了所在幕的战场背景');
 
-  await send('Emulation.setDeviceMetricsOverride', { width: 1100, height: 950, deviceScaleFactor: 2, mobile: false });
+  await setDesktopViewport(1100, 950, 2);
   await nextFrames(3);
-  if (!await aligned()) throw new Error('缩放窗口后背景没有跟随战斗画幅');
+  if (!await aligned()) throw new Error('缩放窗口后战斗背景没有覆盖视口');
+  if (!await evalJs(`(() => {
+    const c = document.querySelector('#game');
+    const ctx = c.getContext('2d');
+    const left = ctx.getImageData(1, 8, 1, 1).data;
+    const right = ctx.getImageData(c.width - 2, 8, 1, 1).data;
+    return left[3] === 255 && left.every((value, i) => value === right[i]);
+  })()`)) throw new Error('缩放窗口后常驻顶栏没有贴在视口顶部');
   await evalJs(`Object.assign(cog.state, { screen: 'title', panel: { k: 'none' } }); true`);
   if (!await evalJs(`(async () => {
     const { titleBackdrop } = await import('/src/gfx/stage-backdrop.ts');
@@ -4199,7 +4331,101 @@ await step('五幕战场 → 按幕换景，答题保留幕景，返回首页换
     }
     return false;
   })()`)) throw new Error('返回首页后没有切换到前厅背景');
-  if (!await aligned()) throw new Error('前厅背景没有跟随首页画幅');
+  if (!await aligned()) throw new Error('前厅背景没有覆盖视口');
+  await clickLabel('设置');
+  if (!await evalJs("cog.state.panel.k === 'settings'")) throw new Error('窄窗口内设置按钮点击错位');
+}, async () => true);
+
+await step('桌面显示设置：档位随比例换算、记住选项、进入和退出全屏', async () => {
+  await clickLabel('显示');
+  const renderWidth = (h) => evalJs(`Math.round(innerWidth * ${h} / innerHeight)`);
+  const checkSize = (h) => evalJs(`(() => {
+    const canvas = document.querySelector('#game');
+    const rect = canvas.getBoundingClientRect();
+    return canvas.width === Math.round(innerWidth * ${h} / innerHeight) && canvas.height === ${h}
+      && rect.width === innerWidth && rect.height === innerHeight;
+  })()`);
+  for (const h of [720, 1440, 900, 1080]) {
+    const w = await renderWidth(h);
+    await clickLabel(`${w} × ${h}`);
+    if (!await checkSize(h)) throw new Error(`没有应用 ${w} × ${h}`);
+  }
+  for (const [w, h, label] of [[1600, 900, '1920 × 1080'], [1440, 900, '1728 × 1080'],
+    [1200, 900, '1440 × 1080'], [2100, 900, '2520 × 1080']]) {
+    await setDesktopViewport(w, h);
+    await nextFrames(3);
+    if (!await checkSize(1080) || !await waitFor(label, 1500)) throw new Error('窗口变化后没有更新分辨率和标签');
+  }
+  await send('Emulation.clearDeviceMetricsOverride');
+  await boot(URL_);
+  if (!await checkSize(1080)) throw new Error('刷新后未保留选中的分辨率');
+  await send('Page.bringToFront');
+  await clickLabel('设置');
+  await clickLabel('显示');
+  await clickLabel('进入全屏');
+  if (!await waitFor('退出全屏') || !await evalJs('document.fullscreenElement === document.documentElement')
+    || !await checkSize(1080)) throw new Error('桌面全屏没有生效');
+  await clickLabel('退出全屏');
+  if (!await waitFor('进入全屏') || !await evalJs('document.fullscreenElement === null')) {
+    throw new Error('无法退出全屏');
+  }
+}, async () => true);
+
+await step('非 16∶9 桌面：顶栏、地图纸、节点与战斗控件随窗口重新排版', async () => {
+  const distance = [];
+  for (const [width, height] of [[1200, 900], [1440, 900], [2100, 900]]) {
+    await setDesktopViewport(width, height);
+    await boot(URL_ + '?dev=map');
+    if (!await waitFor('node')) throw new Error('缺少地图起点');
+    const onPaper = await evalJs(`(() => {
+      const paper = document.querySelector('.game-scene-layer')?.getBoundingClientRect();
+      const { topbar } = cog.battleLayout().hud;
+      const barEnd = cog.toScreen(0, topbar.y + topbar.h).y;
+      const nodes = cog.hots().filter(h => h.label === 'node');
+      return paper && Math.abs(paper.top - barEnd) < 1 && Math.abs(paper.bottom - innerHeight) < 1
+        && paper.left > 0 && paper.right < innerWidth && nodes.length === cog.state.map[0].length
+        && nodes.every(h => {
+          const p = cog.toScreen(h.x + h.w / 2, h.y + h.h / 2);
+          return p.x > paper.left && p.x < paper.right && p.y > paper.top && p.y < paper.bottom;
+        });
+    })()`);
+    if (!onPaper) throw new Error('地图纸和起点位置不一致');
+    await scrollMap(-4000);
+    if (!await waitFor('回到当前位置') || !await evalJs('cog.mapCam().manual && cog.mapCam().cam > 0')) {
+      throw new Error('无法滚到地图顶端');
+    }
+    await clickLabel('回到当前位置');
+    if (!await waitFor('node')) throw new Error('返回后没有显示起点');
+    await clickLabel('node');
+    if (!await waitFor('endturn') || !await waitHand()) throw new Error('从自适应地图进入战斗失败');
+    const layout = await evalJs(`(() => {
+      const { cards, heroX, enemyX, hud: { topbar, controls } } = cog.battleLayout();
+      const screen = (x, y) => cog.toScreen(x, y);
+      const { draw, discard, deck, end } = controls;
+      const matches = (label, box) => cog.hots().some(h => h.label === label
+        && h.x === box.x && h.y === box.y && h.w === box.w && h.h === box.h);
+      const top = screen(topbar.x, topbar.y);
+      const dock = screen(draw.x, draw.y);
+      const right = screen(discard.x + discard.w, discard.y);
+      const scale = (screen(0, topbar.y + topbar.h).y - top.y) / topbar.h;
+      return { side: enemyX - heroX, aligned: Math.abs(top.x) < 1 && Math.abs(top.y) < 1
+        && dock.x > 0 && Math.abs(dock.x - (innerWidth - right.x)) < 1
+        && Math.abs(dock.y - right.y) < 1 && Math.abs(innerHeight - dock.y - 86 * scale) < 1
+        && matches('deck', deck) && matches('endturn', end) && matches('discard-pile', discard)
+        && cards.every(card => screen(card.x, card.y).y > innerHeight * 0.8) };
+    })()`);
+    if (!layout.aligned) throw new Error('战斗顶栏、操作区或手牌位置错误');
+    distance.push(layout.side);
+    await selectCard(0);
+    if (!await waitFor('submit-combo')) throw new Error('没有选中手牌');
+    await clickLabel('draw-pile');
+    if (!await evalJs("cog.state.panel.k === 'pile' && cog.state.panel.kind === 'draw'")) {
+      throw new Error('抽牌堆命中错位');
+    }
+  }
+  if (!(distance[0] === distance[1] && distance[1] < distance[2])) {
+    throw new Error('立绘未随可用宽度重新排布');
+  }
 }, async () => true);
 
 ws.close();

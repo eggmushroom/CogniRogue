@@ -1,16 +1,18 @@
-import { g, roundRect, wrapText, VH, VW } from '../gfx/canvas';
+import { g, roundRect, viewport, wrapText } from '../gfx/canvas';
 import { C, font, FONT_NUM, FONT_TITLE } from '../gfx/theme';
 import { iconAction, action, panel, text } from '../gfx/ui';
 import { hover, onBlock, onClick, onDismiss, consumeModalWheel } from '../input';
 import { jobTraceUrl, retryGeneration, type JobActivity, type JobState } from '../core/library';
-import { generationLabel, generationStep, jobFailureReason, jobsSnapshot, registerJobs } from './jobstate';
+import { generationLabel, generationStep, jobFailureReason, jobsSnapshot, refreshJobsSoon, registerJobs } from './jobstate';
 import { DrawerMotion, reduceMotion } from '../gfx/motion';
 import { drawScribe, drawScribeAtWork, type ScribeAction, type SpiritKind } from '../gfx/art/scribe';
 import type { ExitAction } from './exit-control';
 import { menuFace, menuFrame } from './overlay/common';
 import { openCandidateReview } from './questioneditor';
 
-const PANEL = { x: VW - 426, y: 78, w: 402, h: 754 };
+const DRAWER_WIDTH = 402;
+const rightEdge = () => viewport.x + viewport.w;
+const drawerLeft = () => rightEdge() - DRAWER_WIDTH - 24;
 const ROW_H = 80;
 const ROW_GAP = 8;
 const SPIRIT_NAMES = [
@@ -32,6 +34,7 @@ function openTaskbar() {
   selected = '';
   listScroll = 0;
   opened = true;
+  refreshJobsSoon();
 }
 export function openTaskDetail(id: string) {
   openTaskbar();
@@ -82,8 +85,8 @@ function stateColor(state: JobState['state']): string {
 }
 
 function drawHandle(running: number, onOpen: () => void) {
-  const x = VW - 160;
-  const y = 22;
+  const x = rightEdge() - 160;
+  const y = viewport.y + 22;
   iconAction(x, y, 76, 44, 'tasks', '后台任务', () => {
     if (opened) taskbarExit()?.run();
     else { onOpen(); openTaskbar(); }
@@ -144,11 +147,11 @@ function spiritOf(job: JobState): { name: string; kind: SpiritKind } {
 }
 
 const taskOrigin = (job: JobState): string =>
-  [job.trigger === 'topic-low-water' ? '提前补题' : job.trigger === 'topic-complete' ? '自动补题' : '', job.name].filter(Boolean).join(' · ');
+  [job.trigger ? '自动补题' : '', job.name].filter(Boolean).join(' · ');
 
 function drawTaskRow(job: JobState, y: number, t: number, listY: number, listBottom: number) {
-  const x = PANEL.x + 18;
-  const w = PANEL.w - 36;
+  const x = drawerLeft() + 18;
+  const w = DRAWER_WIDTH - 36;
   const top = Math.max(listY, y);
   const bottom = Math.min(listBottom, y + ROW_H);
   if (bottom <= top) return;
@@ -214,8 +217,8 @@ function drawGenerationProgress(job: JobState, x: number, y: number, w: number) 
 }
 
 function drawDetail(job: JobState, y: number, t: number) {
-  const x = PANEL.x + 24;
-  const w = PANEL.w - 48;
+  const x = drawerLeft() + 24;
+  const w = DRAWER_WIDTH - 48;
   if (job.taskType !== 'plan') {
     const spirit = spiritOf(job);
     const work = currentWork(job);
@@ -266,7 +269,7 @@ function drawDetail(job: JobState, y: number, t: number) {
 }
 
 function drawDrawer(t: number) {
-  const { x, y, w, h } = PANEL;
+  const x = drawerLeft(), y = viewport.y + 78, w = DRAWER_WIDTH, h = viewport.h - 146;
   // Keep active work visible even when recent finished jobs would fill the drawer.
   const rows = jobsSnapshot();
   const jobs = [...rows.filter((job) => job.state === 'running'), ...rows.filter((job) => job.state === 'queued'),
@@ -286,7 +289,7 @@ function drawDrawer(t: number) {
     if (selectedJob.taskType === 'generate' && (selectedJob.state === 'done' || selectedJob.state === 'fail')) {
       action(x + w - 117, y + h - 146, 94, 34, '候选题复核', () => void openCandidateReview(selectedJob.id), 'ghost', { size: 12 });
     }
-    if (selectedJob.state === 'fail' && selectedJob.taskType === 'generate' && selectedJob.topic != null) {
+    if (selectedJob.state === 'fail' && selectedJob.taskType === 'generate' && selectedJob.topicId) {
       const successor = jobs.find((job) => job.retryOfJobId === selectedJob.id);
       const pending = retrying.has(selectedJob.id);
       const retryY = y + h - 102;
@@ -338,7 +341,7 @@ function drawDrawer(t: number) {
 export function drawTaskbar(dt: number, t: number, onOpen: () => void, showHandle = true) {
   const jobs = jobsSnapshot();
   const pending = jobs.filter((job) => job.state === 'running' || job.state === 'queued').length;
-  if (taskbarOpen()) onDismiss(0, 0, VW, VH, () => closeTaskbar(), '任务抽屉遮罩');
+  if (taskbarOpen()) onDismiss(viewport.x, viewport.y, viewport.w, viewport.h, () => closeTaskbar(), '任务抽屉遮罩');
   if (showHandle) drawHandle(pending, onOpen);
   motion.draw(opened, dt, 1, () => drawDrawer(t));
 }

@@ -130,6 +130,7 @@ export const ART_ICONS = {
   records: { s: ['M5 3 H19 V21 H5 Z M8 3 V21 M11 8 H16 M11 12 H16 M11 16 H15'] },
   tasks: { s: ['M4 8 H10 L12 10 H20 V20 H4 Z M7 5 H19 V8 M8 15 H16'] },
   settings: { s: ['M4 7 H9 M13 7 H20 M11 4 V10 M4 17 H13 M17 17 H20 M15 14 V20'] },
+  monitor: { s: ['M3 5 H21 V16 H3 Z M12 16 V20 M8 20 H16'] },
   sound: { s: ['M4 9 H8 L13 5 V19 L8 15 H4 Z M16 9 Q19 12 16 15 M19 6 Q24 12 19 18'] },
   close: { s: ['M6 6 L18 18 M6 18 L18 6'] },
   back: { s: ['M14 5 L7 12 L14 19'] },
@@ -157,8 +158,10 @@ export type ArtIconName = keyof typeof ART_ICONS;
 const paths = new Map<ArtIconName, { strokes: Path2D[]; fills: Path2D[] }>();
 
 /**
- * 画一枚图标。cx/cy 是中心点，size 是外接方框边长；
- * lineWidth 定义在 24 坐标系里，随缩放走，小尺寸也不会糊成一团。
+ * 画一枚图标。cx/cy 是中心点，size 是外接方框边长。
+ *
+ * 线宽按 24 坐标系里的 1.6 取（与正文常规字重相当），圆头圆角；
+ * 放大到卡面水印那种尺寸时按光学尺寸收细，否则同一支笔在大图标上会显得过重。
  */
 export function drawArtIcon(
   name: ArtIconName, cx: number, cy: number, size: number, color: string,
@@ -171,15 +174,16 @@ export function drawArtIcon(
     paths.set(name, ic);
   }
   const k = size / 24;
+  const optical = size <= 30 ? 1 : Math.max(0.62, Math.sqrt(30 / size));
   g.save();
   g.translate(cx - 12 * k, cy - 12 * k);
   g.scale(k, k);
   if (opts.alpha !== undefined) g.globalAlpha *= opts.alpha;
-  g.lineCap = 'butt';
+  g.lineCap = 'round';
   g.lineJoin = 'round';
   g.strokeStyle = color;
   g.fillStyle = color;
-  g.lineWidth = 1.9;
+  g.lineWidth = 1.6 * optical;
   for (const d of ic.fills) g.fill(d);
   for (const d of ic.strokes) g.stroke(d);
   g.restore();

@@ -514,7 +514,7 @@ export type Panel =
   | { k: 'pack'; msg: string; ok: boolean; loading?: boolean;
     page?: BankPage;
     deletion?: { id: string; name: string; fromDocument: boolean; pending: boolean } }
-| { k: 'settings'; msg: string; ok: boolean; form?: ModelForm }
+  | { k: 'settings'; msg: string; ok: boolean; display?: true; form?: ModelForm }
   | { k: 'plan'; data: PlanView; returnPage?: BankPage }
   | { k: 'report'; data: ReportData };
 
@@ -545,18 +545,12 @@ export type QuestionSourceView = { qid: string } & (
 
 /** 划分计划里的一节：候选主题。 */
 export interface PlanTopicView {
+  id: string;
   title: string;
-  chars: number;
   pageFrom?: number;
   pageTo?: number;
   summary: string;
   subtopics?: Array<{ title: string; summary: string; pageFrom?: number; pageTo?: number }>;
-  /** 摘要来自模型还是回落到首句 —— 界面上要标出来，不然玩家以为摘要一定准。 */
-  summarized: 'model' | 'none';
-  /** 合并过几节（> 1 才有意义）。 */
-  merged?: number;
-  /** 合并时两段摘要的相似度（整数百分比）。 */
-  sim?: number;
 }
 
 /** 预览与题库复用同一份主题清单；只有已导入的计划可以提交出题。 */

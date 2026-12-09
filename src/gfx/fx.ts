@@ -1,4 +1,4 @@
-import { g } from './canvas';
+import { fillViewport, g } from './canvas';
 import { C, CARD_PAPER, font, FONT_NUM, PRINT, withAlpha } from './theme';
 import { paperFace } from './foreground';
 import { roll } from '../core/infra/util';
@@ -220,15 +220,6 @@ export function heroWardMotion() {
     still: reduceMotion(),
   };
 }
-/** 火星落地后发射器才恢复亮色。 */
-let lampDimT = 0;
-const LAMP_DIM = 0.34;
-
-/** 答错时暂时压暗发射器。 */
-export function lampDim(): number {
-  return Math.max(0, Math.min(1, lampDimT / LAMP_DIM));
-}
-
 const HERO_WINDUP = 0.075;
 const HERO_RELEASE = 0.127;
 const HERO_FOLLOW_THROUGH = 0.167;
@@ -382,20 +373,6 @@ export function attack(o: {
     eStrikeLeadIn = leadIn;
     eLungeT = 0;
   }
-}
-
-/** 答错的那一手：不朝敌人飞任何东西，反馈只落在出手的地方。 */
-export function fizzle(o: { at: () => Vec; color?: string }) {
-  playBattleSound('fizzle');
-  const p = o.at();
-  const col = o.color ?? C.red;
-  // 亮屑只窜起来一点就熄：力量没能离开手
-  burst(p.x, p.y, col, 15, { speed: 150, size: 5, grav: -170, life: 0.45 });
-  // 暗屑往下掉，是"泄掉"的那一半
-  burst(p.x, p.y, 'rgba(126,90,72,.9)', 13, { speed: 92, size: 6, grav: 470, life: 0.55 });
-  ring(p.x, p.y, withAlpha(C.red, 0.45), 58, 0.28);
-  lampDimT = 0.34;
-  shake(3);
 }
 
 function bezPath(s: Strike, u: number): Vec {
@@ -663,7 +640,6 @@ export function update(dt: number) {
     if (d.t > d.delay + d.fly + 0.18) debris.splice(i, 1);
   }
   poseT = Math.min(9, poseT + dt);
-  lampDimT = Math.max(0, lampDimT - dt);
   eKnock = Math.max(0, eKnock - dt * 4.2);
   eFlash = Math.max(0, eFlash - dt * 3.4);
   for (let i = texts.length - 1; i >= 0; i--) {
@@ -697,7 +673,7 @@ export function drawFlash() {
   g.save();
   g.globalAlpha = flashA;
   g.fillStyle = flashColor;
-  g.fillRect(-200, -200, 2000, 1300);
+  fillViewport();
   g.restore();
 }
 
@@ -1051,7 +1027,6 @@ export function clearFx() {
   heroGuardT = 9;
   enemyGuardT = 9;
   resetWards();
-  lampDimT = 0;
   eKnock = 0;
   eFlash = 0;
   hFlash = 0;

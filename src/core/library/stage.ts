@@ -1,8 +1,8 @@
 import { G } from '../infra/state';
 import { BAL } from '../model/data';
 import type { ChapterRef, Question, QuestionBank } from '../model/types';
-import { activeBankId, allQuestions, flattenBank, sourceBank } from './bank';
-import { questionProgress, readStageMemory } from './stagemem';
+import { activeBankId, allQuestions, bankSnapshot, flattenBank, sourceBank } from './bank';
+import { questionProgress, readStageMemory, runMemoryBank, studyMemoryRevision } from './stagemem';
 import { hasMastered, isReviewDue, lastResult } from './draw';
 import { selectRunQuestions } from './pool';
 
@@ -31,32 +31,54 @@ export function isRetired(q: Question, bankId?: string): boolean {
 
 export const neverAnswered = (q: Question, bankId?: string): boolean => lastResult(questionProgress(q.topic, q.qid, bankId)) === undefined;
 
-/** 提交本主题最后一道首答时附带题量；服务端仍须核对覆盖范围。 */
-export function completedStudyTopicSize(q: Question): number | undefined {
-  if (!/^t_[a-f0-9]{24}$/.test(q.topic)) return undefined;
-  let count = 0;
-  for (const candidate of runPool()) {
-    if (candidate.topic !== q.topic) continue;
-    if (candidate.qid !== q.qid && neverAnswered(candidate)) return undefined;
-    count++;
+/** 文档章节的新题剩下一手牌时，由本次首答发出补题信号。 */
+export function studyRefillTrigger(q: Question): boolean {
+  if (!/^t_[a-f0-9]{24}$/.test(q.topic)) return false;
+  const questions = bankSnapshot(G.runBankId)?.byTopic[q.topic] ?? G.runQuestions;
+  let unseen = 0;
+  for (const candidate of questions) {
+    if (candidate.topic === q.topic && candidate.qid !== q.qid && !candidate.disabled
+      && neverAnswered(candidate) && ++unseen > BAL.drawPerTurn) return false;
   }
-  return count || undefined;
+  return true;
 }
 
 /** 当前章节只表示首轮进度，不和掌握度、楼层或 Boss 绑定。 */
+let chapter: { questions: Question[]; topics: string[]; bankId: string; revision: number; value?: ChapterRef } | undefined;
 export function currentStudyChapter(questions = G.runQuestions, topics = G.topics): ChapterRef | undefined {
+  const bankId = runMemoryBank();
+  const revision = studyMemoryRevision();
+  if (chapter?.questions === questions && chapter.topics === topics && chapter.bankId === bankId && chapter.revision === revision) {
+    return chapter.value;
+  }
   const first = questions.find(q => neverAnswered(q));
-  if (!first) return undefined;
-  return { index: topics.indexOf(first.topic) + 1, total: topics.length, title: first.topicTitle ?? first.topic };
+  const value = first && { index: topics.indexOf(first.topic) + 1, total: topics.length, title: first.topicTitle ?? first.topic };
+  chapter = { questions, topics, bankId, revision, value };
+  return value;
 }
 
 export const studyIsComplete = (): boolean => G.runQuestions.every(q => isRetired(q));
 
+let directPlay: { pool: Question[]; bank?: QuestionBank; revision: number; asked: Set<string>; count: number;
+  now: number; until: number; value: boolean } | undefined;
 export function studyCanPlayDirectly(now = Date.now()): boolean {
-  return G.runQuestions.every(({ topic, qid }) => {
-    const progress = questionProgress(topic, qid);
-    return hasMastered(progress) && (G.studyAskedThisTurn.has(qid) || !isReviewDue(progress, now));
-  });
+  const bankId = runMemoryBank();
+  const bank = bankSnapshot(bankId);
+  const revision = studyMemoryRevision();
+  const { runQuestions: pool, studyAskedThisTurn: asked } = G;
+  if (directPlay?.pool === pool && directPlay.bank === bank && directPlay.revision === revision
+    && directPlay.asked === asked && directPlay.count === asked.size && now >= directPlay.now && now < directPlay.until) return directPlay.value;
+  let until = Infinity;
+  let value = true;
+  for (const { topic, qid } of pool) {
+    const progress = questionProgress(topic, qid, bankId, now);
+    const returnsAt = bank?.agentQuestions?.[topic]?.[qid]?.dueAt ?? Infinity;
+    if (returnsAt > now) until = Math.min(until, returnsAt);
+    if (!hasMastered(progress) || (!asked.has(qid) && isReviewDue(progress, now))) { value = false; break; }
+    if (!asked.has(qid)) until = Math.min(until, progress?.reviewDueAt ?? Infinity);
+  }
+  directPlay = { pool, bank, revision, asked, count: asked.size, now, until, value };
+  return value;
 }
 
 export const studyTopicLabel = (): string =>
@@ -69,13 +91,21 @@ export const studyTopicLabel = (): string =>
  * 只数所查看题库的进度：同名章节属于不同题库时互不影响。
  * 只读记忆，不 `stageMemOf()`（那是写路径，会顺手建空条目）。
  */
-export function bankProgress(bank: QuestionBank = sourceBank(), bankId = activeBankId()): { total: number; mastered: number; answers: number; ok: number } {
+interface BankProgress { total: number; mastered: number; answers: number; ok: number }
+let bankStats: { bank: QuestionBank; bankId: string; revision: number; until: number; value: BankProgress } | undefined;
+export function bankProgress(bank: QuestionBank = sourceBank(), bankId = activeBankId()): BankProgress {
+  const revision = studyMemoryRevision();
+  const now = Date.now();
+  if (bankStats?.bank === bank && bankStats.bankId === bankId && bankStats.revision === revision && now < bankStats.until) return bankStats.value;
   const all = flattenBank(bank);
   const topics = new Set<string>();
   let mastered = 0;
+  let until = Infinity;
   for (const q of all) {
     topics.add(q.topic);
-    if (isRetired(q, bankId)) mastered += 1;
+    if (hasMastered(questionProgress(q.topic, q.qid, bankId, now))) mastered += 1;
+    const returnsAt = bank.agentQuestions?.[q.topic]?.[q.qid]?.dueAt ?? Infinity;
+    if (returnsAt > now) until = Math.min(until, returnsAt);
   }
 
   let answers = 0;
@@ -86,7 +116,9 @@ export function bankProgress(bank: QuestionBank = sourceBank(), bankId = activeB
     answers += e.ok + e.bad;
     ok += e.ok;
   }
-  return { total: all.length, mastered, answers, ok };
+  const value = { total: all.length, mastered, answers, ok };
+  bankStats = { bank, bankId, revision, until, value };
+  return value;
 }
 
 /**
@@ -108,10 +140,15 @@ export function runPool(): Question[] {
 }
 
 /** 顶栏只统计本局选定的题：答错也算已答，抽过但未提交不算。 */
+let runStats: { pool: Question[]; answers: typeof G.qAnswered; count: number; value: { answered: number; unanswered: number } } | undefined;
 export function runQuestionProgress(): { answered: number; unanswered: number } {
+  const { runQuestions: pool, qAnswered: answers, runAnswers } = G;
+  if (runStats?.pool === pool && runStats.answers === answers && runStats.count === runAnswers.length) return runStats.value;
   let answered = 0;
-  for (const { qid } of G.runQuestions) if (Object.hasOwn(G.qAnswered, qid)) answered += 1;
-  return { answered, unanswered: G.runQuestions.length - answered };
+  for (const { qid } of pool) if (Object.hasOwn(answers, qid)) answered += 1;
+  const value = { answered, unanswered: pool.length - answered };
+  runStats = { pool, answers, count: runAnswers.length, value };
+  return value;
 }
 
 /**

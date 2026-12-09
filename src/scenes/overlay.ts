@@ -1,7 +1,7 @@
-import { g, roundRect, VH, VW, wrapText } from '../gfx/canvas';
-import { ARCHIVE, C, PRINT, UI_EDGE, font, FONT_NUM, FONT_TITLE, FONT_UI, topicColor, withAlpha } from '../gfx/theme';
+import { fillViewport, g, roundRect, VH, VW, wrapText } from '../gfx/canvas';
+import { ARCHIVE, C, CARD_PAPER, UI_EDGE, font, FONT_NUM, FONT_TITLE, FONT_UI, topicColor, withAlpha } from '../gfx/theme';
 import { paperFace, paperSurface } from '../gfx/foreground';
-import { BATTLE_UI, battleRule, choicePanel } from '../gfx/battle-ui';
+import { BATTLE_UI, choicePanel } from '../gfx/battle-ui';
 import { action, choiceCard, cutRule, drawCard, paperLabel, text } from '../gfx/ui';
 import { drawPowerIcon } from '../gfx/art/powers';
 import { playBattleSound } from '../gfx/battle-audio';
@@ -84,7 +84,7 @@ export function drawOverlay(t: number, entry: QuestionMotion | null, age: number
 function drawRunHome(p: Extract<Panel, { k: 'run-home' }>) {
   const w = 560, h = 246;
   const x = (VW - w) / 2, y = (VH - h) / 2;
-  box(x, y, w, h, C.gold);
+  box(x, y, w, h);
   const note = G.endless ? '本次测试会结束，已提交的答案会保留。'
     : runSaveFailed() || !runSaveInfo() ? '本次最新进度尚未存档，已提交的答案会保留。'
       : G.screen === 'battle' ? '续玩时从上一处断点开始，本场需要重打。'
@@ -151,7 +151,7 @@ function dimQuestion(k = 1) {
   lg.addColorStop(0.55, withAlpha(C.void, 0.48 * k));
   lg.addColorStop(1, withAlpha(C.void, 0.66 * k));
   g.fillStyle = lg;
-  g.fillRect(0, 0, VW, VH);
+  fillViewport();
 }
 
 /** 面板和牌面共用同一个变换，过侧边时只换内容，不换位置、尺寸或角度。 */
@@ -198,14 +198,17 @@ function drawQuestion(idx: number, q: Question, view: QView, entry: QuestionMoti
     g.restore();
     return;
   }
-  paperSurface(x, y, w, gm.h);
-  battleRule(x + QUIZ_PAD, gm.bodyY - 19, w - QUIZ_PAD * 2);
+  paperSurface(x, y, w, gm.h, CARD_PAPER.face, false, CARD_PAPER.edge);
+  g.save();
+  g.fillStyle = withAlpha(CARD_PAPER.ink, 0.22);
+  g.fillRect(x + QUIZ_PAD, gm.bodyY - 19, w - QUIZ_PAD * 2, 1);
+  g.restore();
   const headX = x + QUIZ_PAD;
-  paperLabel(`${card.name}${isUpgraded(ent) ? '+' : ''}`, headX, y + 38, 21, w - 252);
+  paperLabel(`${card.name}${isUpgraded(ent) ? '+' : ''}`, headX, y + 38, 21, w - 252, false, true);
   const line = G.combo;
   if (line && line.cards.length > 1) {
     text(`题目 ${line.at + 1} / ${line.cards.length}`, x + w - QUIZ_PAD, y + 38,
-      { size: BATTLE_UI.label, color: C.ink2, align: 'right', weight: 500 });
+      { size: BATTLE_UI.label, color: CARD_PAPER.body, align: 'right', weight: 500 });
   }
 
   drawQuizBody(gm, quizFrameInfo.entry === 'ready');
@@ -219,7 +222,7 @@ function drawQuizBody(gm: ReturnType<typeof quizPanel>, interactive: boolean) {
   const width = w - QUIZ_PAD * 2;
   const bodyH = footer - bodyY;
   const view = scrollArea(left, bodyY, width, bodyH, contentH, 'quiz-body', interactive ? consumeWheel() : 0);
-  drawMarkdown(stem, left, view.y);
+  drawMarkdown(stem, left, view.y, CARD_PAPER.ink);
   let nextY = view.y + stem.h + 26;
 
   choices.forEach(({ layout, h: rowH }, i) => {
@@ -230,19 +233,19 @@ function drawQuizBody(gm: ReturnType<typeof quizPanel>, interactive: boolean) {
     if (hitH <= 0) return;
     const mid = by + rowH / 2;
     const hv = interactive && hover(left, top, width, hitH);
-    choicePanel(left, by, width, rowH, hv);
-    paperFace(left + 16, mid - 19, 40, 38, hv ? ARCHIVE.labelHover : ARCHIVE.label, ARCHIVE.labelEdge, 1);
+    choicePanel(left, by, width, rowH, hv, true);
+    paperFace(left + 16, mid - 19, 40, 38, C.panel, UI_EDGE.control, 0);
     text('ABCD'[i] ?? String(i + 1), left + 36, mid, {
-      size: 21, family: FONT_NUM, weight: 700, align: 'center', color: PRINT.ink,
+      size: 21, family: FONT_NUM, weight: 700, align: 'center', color: C.ink,
     });
 
-    drawMarkdown(layout, left + QUIZ_OPTION_INSET, mid - layout.h / 2);
+    drawMarkdown(layout, left + QUIZ_OPTION_INSET, mid - layout.h / 2, CARD_PAPER.ink);
     if (interactive) onClick(left, top, width, hitH, () => { if (G.panel === question) answer(i); }, 'opt');
   });
   view.restore();
-  overflowAffordance(view, left, width, { interactive });
+  overflowAffordance(view, left, width, { interactive, fill: CARD_PAPER.face });
   if (view.max > 0) {
-    text('滚动查看完整题目', left, footer + QUIZ_FOOTER / 2, { size: 17, color: C.dim });
+    text('滚动查看完整题目', left, footer + QUIZ_FOOTER / 2, { size: 17, color: CARD_PAPER.body });
   }
 }
 
@@ -257,8 +260,8 @@ function drawReward(age: number) {
   const h = 640;
   const x = (VW - w) / 2;
   const y = 130;
-  box(x, y, w, h, C.gold, { kind: 'close', run: skipReward });
-  revealRule(x + 44, y + 122, w - 88, C.gold, age);
+  box(x, y, w, h, C.lineHi, { kind: 'close', run: skipReward });
+  revealRule(x + 44, y + 122, w - 88, C.lineHi, age);
 
   heading('战斗结束', x + 44, y + 66,
     isElite ? '精英倒下了。选牌之后领取宝物。'
@@ -383,7 +386,7 @@ function drawCardGet() {
   const h = top + chh + (lines.length ? 34 + lines.length * 24 : 0) + 134;
   const x = (VW - w) / 2;
   const y = (VH - h) / 2;
-  box(x, y, w, h, C.gold, null);
+  box(x, y, w, h, C.lineHi, null);
 
   heading(p.title ?? (n === 1 ? '拿到一张卡' : `拿到 ${n} 张卡`), x + 44, y + 66);
 
@@ -413,7 +416,7 @@ function drawRest() {
   const h = 412;
   const x = (VW - w) / 2;
   const y = (VH - h) / 2;
-  box(x, y, w, h, C.cyan, null);
+  box(x, y, w, h, C.lineHi, null);
 
   heading('复习', x + 44, y + 66, `第 ${curFloor()} 层 · 休息，或者动一动牌组。`);
 
@@ -564,7 +567,7 @@ function drawUpPreview(i: number) {
   const h = 640;
   const x = (VW - w) / 2;
   const y = (VH - h) / 2;
-  box(x, y, w, h, C.gold);
+  box(x, y, w, h);
   heading('精炼这张？', x + 40, y + 66, '左边是现在，右边是精炼后；确认了才会改牌组。');
 
   const cw = 300;
@@ -601,7 +604,7 @@ function drawEvent() {
   const optH = p.ev.opts.length * 88;
   const h = 130 + bodyH + 26 + optH + 24;
   const y = Math.max(80, (VH - h) / 2);
-  box(x, y, w, h, C.purple, null);
+  box(x, y, w, h, C.lineHi, null);
 
   // 层号只从 curFloor() 出：这里原来读 G.node.r + 1，在第三幕事件面板上会
   // 显示「第 3 层」，而同一屏地图抬头写着「第 43 / 100 层」。

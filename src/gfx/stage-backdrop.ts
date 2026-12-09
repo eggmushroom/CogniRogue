@@ -1,33 +1,131 @@
 import { stageOf } from '../core/model';
-import { VH, VW } from './canvas';
-import { C, withAlpha } from './theme';
+import { BACKDROP_PAD, VH, VW } from './canvas';
+import { paperGrain } from './paper-grain';
+import { withAlpha } from './theme';
 
 // 前厅和五幕共用一套版画材质，各自构图。场景在首次进入时落版。
 const prints = new Map<string, HTMLCanvasElement>();
 type Brush = ReturnType<typeof brush>;
 type Palette = readonly [shadow: string, wall: string, floor: string, material: string, edge: string, light: string];
 const HORIZON = 535;
+const PAD = BACKDROP_PAD;
+const W = VW + PAD * 2;
+const H = VH + PAD * 2;
+/** 受光侧露出的纸白：纸片有厚度，边缘比面亮一档。 */
+const RIM = 'rgba(250,243,226,0.50)';
+/** 罩层压暗用的暖黑：冷黑压在暖纸调上会发青。 */
+const VEIL = '#140f0b';
+/** 超过这个面积的纸片才用模糊投影；更小的用错位硬影，省掉逐片模糊。 */
+const BLUR_AREA = 40_000;
+/**
+ * flat：整张平铺（首页）。
+ * mid / near：同一套绘制代码分两遍落到中景、近景两层纸片上，
+ * 场景函数用 `to()` 标出换层处，两遍各画各的，叠起来才是完整的场景。
+ */
+type Mode = 'flat' | 'mid' | 'near';
 
-function brush(ctx: CanvasRenderingContext2D, p: Palette, seed: number) {
+function brush(ctx: CanvasRenderingContext2D, p: Palette, seed: number, mode: Mode = 'flat') {
   const [ink, wall, floor, wood, edge, light] = p;
-  const rand = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
-  const box = (x: number, y: number, w: number, h: number, c: string | CanvasGradient) => {
-    ctx.fillStyle = c; ctx.fillRect(x, y, w, h);
+  let state = seed >>> 0;
+  const rand = () => (state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 4294967296;
+  const paper = mode !== 'flat';
+  let phase: 'mid' | 'near' = 'mid';
+  let lift = 0;
+  /** 场景函数在换层处调用：此后的绘制落到另一层纸片上。 */
+  const to = (next: 'mid' | 'near') => { phase = next; };
+  const setLift = (value: number) => { lift = value; };
+  const on = () => mode === 'flat' || mode === phase;
+
+  /**
+   * 一片纸：投影 → 纸白垫底 → 纸面。
+   * 形状始终留在当前路径里，后面的 ctx.clip() 才能裁到同一块形体。
+   * 小纸片用两层错位硬影叠出柔边——逐片模糊在软件画布上会把启动卡死，
+   * 只有大块面才付得起真正的模糊投影。
+   */
+  const sheet = (build: () => void, c: string | CanvasGradient, area: number) => {
+    ctx.beginPath();
+    build();
+    if (!on()) return;
+    if (!paper || lift <= 0 || area < 120) {
+      ctx.fillStyle = c;
+      ctx.fill();
+      return;
+    }
+    const k = Math.min(1.4, 0.6 + 0.45 * lift);
+    if (area > BLUR_AREA) {
+      ctx.save();
+      ctx.shadowColor = `rgba(20,13,8,${Math.min(0.62, 0.42 * k)})`;
+      ctx.shadowBlur = 9 * lift;
+      ctx.shadowOffsetX = 2.4 * lift;
+      ctx.shadowOffsetY = 5.4 * lift;
+      ctx.fillStyle = c;
+      ctx.fill();
+      ctx.restore();
+    } else {
+      for (const [dx, dy, a] of [[3.4, 7.2, 0.26], [1.6, 3.4, 0.38]]) {
+        ctx.save();
+        ctx.shadowColor = `rgba(20,13,8,${a * k})`;
+        ctx.shadowBlur = 0;
+        ctx.shadowOffsetX = dx * lift;
+        ctx.shadowOffsetY = dy * lift;
+        ctx.beginPath();
+        build();
+        ctx.fillStyle = c;
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+    // 纸厚：同一块形体往左上挪一点用纸白垫底，纸面盖上去后只露出受光侧的一线。
+    const rim = 1.1 + 0.55 * lift;
+    ctx.save();
+    ctx.translate(-rim, -rim);
+    ctx.beginPath();
+    build();
+    ctx.fillStyle = RIM;
+    ctx.fill();
+    ctx.restore();
+    ctx.beginPath();
+    build();
+    ctx.fillStyle = c;
+    ctx.fill();
   };
+  const box = (x: number, y: number, w: number, h: number, c: string | CanvasGradient) =>
+    sheet(() => ctx.rect(x, y, w, h), c, w * h);
   const line = (xy: number[], c: string, width = 1) => {
     ctx.beginPath(); ctx.moveTo(xy[0], xy[1]);
     for (let i = 2; i < xy.length; i += 2) ctx.lineTo(xy[i], xy[i + 1]);
+    if (!on()) return;
     ctx.strokeStyle = c; ctx.lineWidth = width; ctx.stroke();
   };
-  const shape = (xy: number[], c: string) => {
-    ctx.beginPath(); ctx.moveTo(xy[0], xy[1]);
+  const trace = (xy: number[]) => {
+    ctx.moveTo(xy[0], xy[1]);
     for (let i = 2; i < xy.length; i += 2) ctx.lineTo(xy[i], xy[i + 1]);
-    ctx.closePath(); ctx.fillStyle = c; ctx.fill();
+    ctx.closePath();
   };
-  const ellipse = (x: number, y: number, rx: number, ry: number, c: string) => {
-    ctx.beginPath(); ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2); ctx.fillStyle = c; ctx.fill();
+  const extent = (xy: number[]) => {
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (let i = 0; i < xy.length; i += 2) {
+      x0 = Math.min(x0, xy[i]); x1 = Math.max(x1, xy[i]);
+      y0 = Math.min(y0, xy[i + 1]); y1 = Math.max(y1, xy[i + 1]);
+    }
+    return (x1 - x0) * (y1 - y0);
+  };
+  const shape = (xy: number[], c: string) => sheet(() => trace(xy), c, extent(xy));
+  /** 光斑和影子不是纸片：只平涂，不投影也不留边。 */
+  const glow = (xy: number[], c: string) => {
+    ctx.beginPath(); trace(xy);
+    if (!on()) return;
+    ctx.fillStyle = c; ctx.fill();
+  };
+  const ellipse = (x: number, y: number, rx: number, ry: number, c: string) =>
+    sheet(() => ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2), c, rx * ry * 4);
+  const stain = (x: number, y: number, rx: number, ry: number, c: string) => {
+    ctx.beginPath(); ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+    if (!on()) return;
+    ctx.fillStyle = c; ctx.fill();
   };
   const wash = (x: number, y: number, rx: number, ry: number, c: string, alpha: number) => {
+    if (!on()) return;
     ctx.save();
     ctx.translate(x, y); ctx.scale(rx, ry);
     const fade = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
@@ -38,9 +136,11 @@ function brush(ctx: CanvasRenderingContext2D, p: Palette, seed: number) {
   };
   const arch = (x: number, top: number, w: number, base: number, c: string) => {
     const r = w / 2;
-    ctx.beginPath(); ctx.moveTo(x, base);
-    ctx.lineTo(x, top + r); ctx.arc(x + r, top + r, r, Math.PI, 0);
-    ctx.lineTo(x + w, base); ctx.closePath(); ctx.fillStyle = c; ctx.fill();
+    sheet(() => {
+      ctx.moveTo(x, base);
+      ctx.lineTo(x, top + r); ctx.arc(x + r, top + r, r, Math.PI, 0);
+      ctx.lineTo(x + w, base); ctx.closePath();
+    }, c, w * (base - top));
   };
   const panel = (x: number, y: number, w: number, h: number, c = wood) => {
     box(x, y, w, h, ink);
@@ -48,12 +148,14 @@ function brush(ctx: CanvasRenderingContext2D, p: Palette, seed: number) {
     line([x + 2, y + h - 3, x + 2, y + 2, x + w - 3, y + 2], withAlpha(edge, .52));
   };
   const wear = (x: number, y: number, w: number, h: number, count: number, strength = .2) => {
+    if (!on()) return;
     for (let j = 0; j < count; j++) {
       const a = rand() * w, d = rand() * h, n = Math.min(w - a, 3 + rand() * 28);
       line([x + a, y + d, x + a + n, y + d - n * .19], withAlpha(j % 3 ? ink : light, strength * rand()));
     }
   };
   const shelf = (x: number, y: number, w: number, h: number, rows: number, ragged = false) => {
+    if (!on()) return;
     box(x, y, w, h, ink);
     const dy = h / rows;
     for (let row = 0; row < rows; row++) {
@@ -78,7 +180,11 @@ function brush(ctx: CanvasRenderingContext2D, p: Palette, seed: number) {
     panel(x + w - 7, y, 12, h + 4);
     panel(x - 9, y - 9, w + 18, 15);
   };
-  return { ctx, ink, wall, floor, wood, edge, light, rand, box, line, shape, ellipse, wash, arch, panel, wear, shelf };
+  return {
+    ctx, ink, wall, floor, wood, edge, light, rand,
+    box, line, shape, glow, ellipse, stain, wash, arch, panel, wear, shelf,
+    to, setLift,
+  };
 }
 
 function entrance(b: Brush) {
@@ -148,7 +254,7 @@ function entrance(b: Brush) {
 }
 
 function catalogue(b: Brush) {
-  const { ink, wall, wood, edge, light, box, line, shape, wash, arch, panel, wear, rand, ctx } = b;
+  const { ink, wall, wood, edge, light, box, line, shape, glow, wash, arch, panel, wear, rand, ctx } = b;
   for (const x of [188, 704, 1220]) {
     arch(x - 19, 95, 230, 491, wood);
     arch(x - 8, 106, 208, 488, ink);
@@ -163,8 +269,10 @@ function catalogue(b: Brush) {
     ctx.restore();
     box(x - 17, 476, 226, 10, ink);
     line([x - 17, 476, x + 209, 476], edge, 2);
-    shape([x + 10, 485, x + 176, 485, x + 288, 588, x + 53, 588], withAlpha(light, .048));
+    glow([x + 10, 485, x + 176, 485, x + 288, 588, x + 53, 588], withAlpha(light, .048));
   }
+  // 目录柜立在最前面，单独进近景层。
+  b.to('near');
   for (const [x, y, cols] of [[-34, 346, 5], [372, 437, 4], [1010, 430, 4], [1353, 337, 5]]) {
     const w = cols * 62;
     shape([x + 6, y, x + w, y, x + w + 24, y + 10, x - 9, y + 10], edge);
@@ -183,10 +291,13 @@ function catalogue(b: Brush) {
 }
 
 function stacks(b: Brush) {
-  const { ctx, ink, wood, edge, light, line, shape, wash, shelf, rand, wear, ellipse, box } = b;
+  const { ctx, ink, wood, edge, light, line, shape, stain, wash, shelf, rand, wear, box } = b;
   // 顶部断梁与中央夹缝；潮痕、菌斑和歪斜书架打破目录厅的规整。
+  // 断梁压在最前面，歪斜书架留在中景，地上的碎书和菌斑再回到近景。
+  b.to('near');
   shape([0, 0, 670, 0, 760, 126, 650, 189, 430, 126, 0, 190], ink);
   shape([965, 0, VW, 0, VW, 158, 1300, 106, 1070, 178, 877, 141], ink);
+  b.to('mid');
   wash(740, 455, 480, 216, light, .26);
   for (const [x, y, w, h, angle] of [[467, 248, 218, 289, -.12], [931, 215, 173, 328, .085],
     [172, 135, 282, 432, -.15], [1164, 162, 313, 400, .10], [-103, 78, 280, 513, -.062], [1460, 57, 249, 538, .10]]) {
@@ -195,6 +306,7 @@ function stacks(b: Brush) {
     for (let k = 0; k < 5; k++) wear(3, (k + 1) * h / 5 - 13, w - 6, 14, 32, .52);
     ctx.restore();
   }
+  b.to('near');
   line([-20, 182, 199, 104, 425, 65, 658, 185], wood, 28);
   line([1003, 139, 1198, 65, 1620, 165], wood, 30);
   line([480, 103, 453, 173, 435, 216, 446, 254, 431, 288], withAlpha(edge, .63), 3);
@@ -203,7 +315,7 @@ function stacks(b: Brush) {
   for (let i = 0; i < 165; i++) {
     const x = rand() * VW, y = 493 + rand() * 120;
     if (rand() > .84) shape([x, y, x + 17, y - 3, x + 29, y + 5, x + 7, y + 8], wood);
-    else ellipse(x, y, 1 + rand() * 15, 1 + rand() * 4, withAlpha(edge, rand() * .48));
+    else stain(x, y, 1 + rand() * 15, 1 + rand() * 4, withAlpha(edge, rand() * .48));
   }
   for (const [x, y, a] of [[207, 558, -.17], [577, 575, .16], [1330, 586, -.17]]) {
     ctx.save(); ctx.translate(x, y); ctx.rotate(a);
@@ -213,14 +325,14 @@ function stacks(b: Brush) {
 }
 
 function periodicals(b: Brush) {
-  const { ink, wood, edge, light, box, line, panel, shape, ellipse, wash, rand } = b;
+  const { ink, wood, edge, light, box, line, panel, shape, glow, ellipse, wash, rand } = b;
   // 冷光来自高侧窗；深处的重复样报指向滚筒印刷机。
   for (const x of [75, 290, 1082, 1297]) {
     panel(x, 101, 189, 229, wood);
     box(x + 10, 116, 169, 186, edge);
     line([x + 94, 113, x + 94, 307], wood, 7);
     line([x + 8, 196, x + 180, 196], wood, 6);
-    shape([x + 12, 304, x + 181, 304, x + 277, 514, x + 108, 490], withAlpha(light, .07));
+    glow([x + 12, 304, x + 181, 304, x + 277, 514, x + 108, 490], withAlpha(light, .07));
   }
   for (const x of [265, 800, 1335]) {
     line([x, 48, x, 142], ink, 4);
@@ -236,6 +348,8 @@ function periodicals(b: Brush) {
       box(x + w * .53, y + 23 + j * 7, w * (.31 + rand() * .07), 1.5, withAlpha(ink, .57));
     }
   };
+  // 两侧的样报架贴着镜头，滚筒印刷机留在中景。
+  b.to('near');
   for (const x of [-32, 1255]) {
     panel(x, 303, 361, 244);
     line([x, 311, x + 361, 330], edge, 4);
@@ -245,6 +359,7 @@ function periodicals(b: Brush) {
     }
     b.wear(x, 309, 360, 233, 340, .34);
   }
+  b.to('mid');
   panel(613, 426, 386, 128, wood);
   shape([583, 469, 997, 469, 1034, 492, 611, 492], edge);
   panel(628, 353, 45, 207);
@@ -266,7 +381,7 @@ function periodicals(b: Brush) {
 }
 
 function bindery(b: Brush) {
-  const { ctx, ink, wood, wall, edge, light, box, ellipse, arch, wash, line, shape, panel, wear, rand } = b;
+  const { ctx, ink, wood, wall, edge, light, box, ellipse, arch, wash, line, shape, glow, panel, wear, rand } = b;
   // 熔炉偏右，把热源与中央出牌队列错开。左侧压书机，近处是分割过的皮革。
   for (let y = 136; y < 541; y += 41) {
     line([0, y, VW, y], withAlpha(ink, .64), 2);
@@ -292,13 +407,15 @@ function bindery(b: Brush) {
   for (let i = 0; i < 48; i++) {
     const x = 1073 + rand() * 239, y = 517 - rand() * 64;
     const n = 4 + rand() * 26;
-    shape([x, y, x + 5, y - n, x + 9, y - 3, x + 18, y + 2], withAlpha(i % 4 ? edge : light, .32 + rand() * .39));
+    glow([x, y, x + 5, y - n, x + 9, y - 3, x + 18, y + 2], withAlpha(i % 4 ? edge : light, .32 + rand() * .39));
   }
   for (const y of [417, 464, 509]) box(1069, y, 249, 7, ink);
   for (const x of [1092, 1141, 1190, 1239, 1288]) box(x, 337, 8, 188, ink);
   ctx.restore();
   panel(1016, 524, 358, 27);
   wash(1186, 551, 335, 104, light, .21);
+  // 三张工作台压在最前面，熔炉和压书机留在中景。
+  b.to('near');
   for (const [x, w, y] of [[-38, 328, 434], [259, 424, 464], [1398, 256, 462]]) {
     panel(x + 18, y + 14, 25, 547 - y);
     panel(x + w - 47, y + 14, 25, 547 - y);
@@ -307,6 +424,7 @@ function bindery(b: Brush) {
     shape([x + w / 3, y - 13, x + w * .64, y - 11, x + w * .59, y + 56, x + w * .40, y + 42], '#55362e');
     wear(x + w / 3, y, w / 4, 32, 50, .35);
   }
+  b.to('mid');
   for (const x of [320, 584]) panel(x, 295, 24, 166);
   panel(298, 286, 332, 28);
   panel(452, 269, 20, 149, edge);
@@ -357,6 +475,8 @@ function forbidden(b: Brush) {
   ellipse(800, 449, 5, 5, ink); box(798, 450, 4, 12, ink);
   box(545, 533, 516, 14, ink);
   line([545, 534, 1061, 534], edge, 2);
+  // 地上的碎纸片散在门前，单独进近景层。
+  b.to('near');
   for (let i = 0; i < 19; i++) {
     const x = 130 + rand() * 1360, y = 510 + rand() * 77;
     if (x > 620 && x < 985 && rand() > .3) continue;
@@ -366,22 +486,41 @@ function forbidden(b: Brush) {
 }
 
 type Scene = { paint: (b: Brush) => void; colors: Palette; seed: number; floor: 'tile' | 'plank' | 'slab' };
+/**
+ * 五幕背景留在同一个暖色纸调家族里，只靠色相的细微偏移区分场景：
+ * 目录厅偏赭、书库偏琥珀、报刊室偏报纸灰褐、修整室偏皮革红、禁书区偏暖茄紫。
+ * 整体压在中明度而不是压到黑：背景太暗会把卡面顶成一块发光的亮片，
+ * 也容易让画面显得压抑。
+ */
 const scenes: Readonly<Record<string, Scene>> = {
-  catalogue: { paint: catalogue, colors: ['#171912', '#3b3628', '#383529', '#423726', '#69563b', '#a08757'], seed: 12611, floor: 'tile' },
-  stacks: { paint: stacks, colors: ['#141a17', '#2f3b31', '#28362f', '#384137', '#525e46', '#82916d'], seed: 23939, floor: 'plank' },
-  periodicals: { paint: periodicals, colors: ['#151b20', '#29363d', '#333e43', '#334047', '#68747a', '#93a1a0'], seed: 34847, floor: 'slab' },
-  bindery: { paint: bindery, colors: ['#1b1715', '#372d29', '#3d2d26', '#4a3830', '#78513a', '#be7952'], seed: 44657, floor: 'plank' },
-  forbidden: { paint: forbidden, colors: ['#1a151c', '#33262f', '#352932', '#44333e', '#644554', '#946577'], seed: 55411, floor: 'slab' },
+  catalogue: { paint: catalogue, colors: ['#1e1711', '#4d4034', '#52453a', '#5e4e40', '#947b62', '#cbb596'], seed: 12611, floor: 'tile' },
+  stacks: { paint: stacks, colors: ['#1c1610', '#493d31', '#4e4135', '#5a4a3c', '#8f775f', '#c5ae8f'], seed: 23939, floor: 'plank' },
+  periodicals: { paint: periodicals, colors: ['#1d1813', '#4b4239', '#50463c', '#5c5146', '#93806a', '#c8b69c'], seed: 34847, floor: 'slab' },
+  bindery: { paint: bindery, colors: ['#1f1712', '#513f33', '#564437', '#634d3e', '#9c8167', '#d0b89c'], seed: 44657, floor: 'plank' },
+  forbidden: { paint: forbidden, colors: ['#1d1614', '#473a37', '#4c3f3b', '#584945', '#8e7a72', '#c4aea3'], seed: 55411, floor: 'slab' },
 };
 const entranceScene: Scene = { paint: entrance, colors: scenes.catalogue.colors, seed: 7633, floor: 'tile' };
 
-function paintPrint(ctx: CanvasRenderingContext2D, scene: Scene) {
-  const b = brush(ctx, scene.colors, scene.seed);
-  const { ink, wall, floor, edge, light, box, line, wash, wear, rand } = b;
-  box(0, 0, VW, VH, wall);
+/** 墙面这张底纸：整幅平涂 + 受光 + 潮痕。 */
+function paintWall(b: Brush) {
+  const { wall, light, box, wash, wear } = b;
+  box(-PAD, -PAD, VW + PAD * 2, VH + PAD * 2, wall);
   wash(800, 352, 690, 275, light, .13);
   wear(0, 55, VW, HORIZON, 2600, .25);
-  box(0, HORIZON, VW, VH - HORIZON, floor);
+}
+
+/** 粗颗粒是固定印痕而不是每帧噪点。压住四角、顶部队列和手牌背后。 */
+function paintGrain(b: Brush) {
+  const { ink, light, box, rand } = b;
+  for (let i = 0; i < 12500; i++) {
+    const x = rand() * VW, y = rand() * VH;
+    box(x, y, 1 + rand() * 2, 1 + rand(), withAlpha(i % 3 ? ink : light, rand() * .22));
+  }
+}
+
+function paintFloor(b: Brush, scene: Scene) {
+  const { ink, floor, edge, light, box, line, wash, wear } = b;
+  box(-PAD, HORIZON, VW + PAD * 2, VH - HORIZON + PAD, floor);
   box(0, HORIZON - 16, VW, 15, ink);
   line([0, HORIZON + 2, VW, HORIZON + 2], withAlpha(edge, .45), 2);
   wash(798, 612, 889, 130, light, .20);
@@ -401,24 +540,33 @@ function paintPrint(ctx: CanvasRenderingContext2D, scene: Scene) {
     y += step;
   }
   wear(0, HORIZON, VW, VH - HORIZON, 3000, .30);
-  scene.paint(b);
-  // 粗颗粒是固定印痕而不是每帧噪点。压住四角、顶部队列和手牌背后。
-  for (let i = 0; i < 12500; i++) {
-    const x = rand() * VW, y = rand() * VH;
-    box(x, y, 1 + rand() * 2, 1 + rand(), withAlpha(i % 3 ? ink : light, rand() * .22));
-  }
-  const corner = ctx.createRadialGradient(800, 481, 260, 800, 481, 930);
-  corner.addColorStop(0, withAlpha(C.void, 0));
-  corner.addColorStop(1, withAlpha(C.void, .42));
-  box(0, 0, VW, VH, corner);
+}
+
+/** 暗角和上下压暗：压在最上面一层，HUD 背后的明暗才稳定。压得很轻，别把画面压成一片黑。 */
+function paintVeil(b: Brush) {
+  const { ctx, box } = b;
+  const corner = ctx.createRadialGradient(800, 481, 300, 800, 481, 930);
+  corner.addColorStop(0, withAlpha(VEIL, 0));
+  corner.addColorStop(1, withAlpha(VEIL, .30));
+  box(-PAD, -PAD, VW + PAD * 2, VH + PAD * 2, corner);
   const shade = ctx.createLinearGradient(0, 0, 0, VH);
-  shade.addColorStop(0, withAlpha(C.void, .72));
-  shade.addColorStop(.22, withAlpha(C.void, .35));
-  shade.addColorStop(.5, withAlpha(C.void, .02));
-  shade.addColorStop(.68, withAlpha(C.void, .01));
-  shade.addColorStop(.82, withAlpha(C.void, .48));
-  shade.addColorStop(1, withAlpha(C.void, .91));
-  box(0, 0, VW, VH, shade);
+  shade.addColorStop(0, withAlpha(VEIL, .46));
+  shade.addColorStop(.2, withAlpha(VEIL, .16));
+  shade.addColorStop(.5, withAlpha(VEIL, 0));
+  shade.addColorStop(.72, withAlpha(VEIL, 0));
+  shade.addColorStop(.86, withAlpha(VEIL, .18));
+  shade.addColorStop(1, withAlpha(VEIL, .42));
+  box(-PAD, -PAD, VW + PAD * 2, VH + PAD * 2, shade);
+}
+
+/** 首页仍是一整张平铺版画：纸片动画只留给战场。 */
+function paintPrint(ctx: CanvasRenderingContext2D, scene: Scene) {
+  const b = brush(ctx, scene.colors, scene.seed);
+  paintWall(b);
+  paintFloor(b, scene);
+  scene.paint(b);
+  paintGrain(b);
+  paintVeil(b);
 }
 
 function printBackdrop(key: string, scene: Scene) {
@@ -438,7 +586,101 @@ export function titleBackdrop() {
   return printBackdrop('entrance', entranceScene);
 }
 
+function layerCanvas() {
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('无法创建纸片层画布');
+  ctx.translate(PAD, PAD);
+  return { canvas, ctx };
+}
+
+/** 给整层纸贴上纤维纹理：只落在已有像素上，透明处保持透明。 */
+function fiber(canvas: HTMLCanvasElement) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalCompositeOperation = 'source-atop';
+  ctx.fillStyle = paperGrain(ctx);
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.restore();
+}
+
+/** 整层纸的受光或压暗：越靠前的纸片越亮，层次靠明度拉开，不只靠影子。 */
+function tint(canvas: HTMLCanvasElement, color: string) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalCompositeOperation = 'source-atop';
+  ctx.fillStyle = color;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.restore();
+}
+
+/**
+ * 战场拆成四层纸片：远景墙、地面、中景建筑、近景道具，再压一张罩层。
+ * 每层自带投影和纸边，落版时按顺序叠进同一张画布 —— 背景是静态的，
+ * 层次靠纸边、投影和层间明度交代，不靠镜头或摆动。
+ */
+function paintLayers(scene: Scene) {
+  const far = layerCanvas();
+  const bFar = brush(far.ctx, scene.colors, scene.seed);
+  paintWall(bFar);
+  paintGrain(bFar);
+
+  const ground = layerCanvas();
+  const bGround = brush(ground.ctx, scene.colors, scene.seed + 101);
+  // 地面这张纸的上沿在墙上落一道影，墙和地才是两张纸。
+  const lip = ground.ctx.createLinearGradient(0, HORIZON - 24, 0, HORIZON);
+  lip.addColorStop(0, 'rgba(18,12,8,0)');
+  lip.addColorStop(1, 'rgba(18,12,8,.5)');
+  ground.ctx.fillStyle = lip;
+  ground.ctx.fillRect(-PAD, HORIZON - 24, VW + PAD * 2, 24);
+  paintFloor(bGround, scene);
+
+  const mid = layerCanvas();
+  const bMid = brush(mid.ctx, scene.colors, scene.seed + 211, 'mid');
+  bMid.setLift(1);
+  scene.paint(bMid);
+
+  const near = layerCanvas();
+  const bNear = brush(near.ctx, scene.colors, scene.seed + 307, 'near');
+  bNear.setLift(1.7);
+  scene.paint(bNear);
+
+  const veil = layerCanvas();
+  paintVeil(brush(veil.ctx, scene.colors, scene.seed + 401));
+
+  // 远景压暗、近景提亮：纸片的前后关系先由明度交代，影子只是补足。
+  tint(far.canvas, 'rgba(18,12,8,0.12)');
+  tint(mid.canvas, 'rgba(255,240,214,0.05)');
+  tint(near.canvas, 'rgba(255,240,214,0.11)');
+  for (const layer of [far.canvas, ground.canvas, mid.canvas, near.canvas]) fiber(layer);
+  return [far.canvas, ground.canvas, mid.canvas, near.canvas, veil.canvas];
+}
+
+const battleCache = new Map<string, HTMLCanvasElement>();
+
+/** 战斗背景：四层纸片叠成一张静态版画。只留最近两幕，再多就白占内存。 */
 export function battleBackdrop(stage: number) {
   const key = stageOf(stage).key;
-  return printBackdrop(key, scenes[key] ?? scenes.catalogue);
+  const cached = battleCache.get(key);
+  if (cached) {
+    battleCache.delete(key);
+    battleCache.set(key, cached);
+    return cached;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = VW;
+  canvas.height = VH;
+  const ctx = canvas.getContext('2d', { alpha: false });
+  if (!ctx) return;
+  // 各层带着 PAD 的余量画，叠进画幅时按余量往回挪，边缘的影子才不会被切掉。
+  for (const layer of paintLayers(scenes[key] ?? scenes.catalogue)) ctx.drawImage(layer, -PAD, -PAD);
+  battleCache.set(key, canvas);
+  while (battleCache.size > 2) battleCache.delete(battleCache.keys().next().value as string);
+  return canvas;
 }

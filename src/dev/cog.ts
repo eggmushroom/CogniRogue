@@ -1,4 +1,4 @@
-import { beginFrame, g, toScreen, VH, VW } from '../gfx/canvas';
+import { beginFrame, captureFrame, g, toScreen, VH, VW } from '../gfx/canvas';
 import * as FX from '../gfx/fx';
 import { C } from '../gfx/theme';
 import { text } from '../gfx/ui';
@@ -12,7 +12,7 @@ import { planStrike } from '../core/combat/strike';
 import { ackPower, saveRun } from '../core/journey';
 import { EFFS } from '../core/model';
 import type { Feedback, StrikeBoost } from '../core/model';
-import { battleLayout, DISCARD_TO, ENEMY, enemyAttackStyle, enemyHand, enemyTarget, fxCount, handSettled, HERO, heroHand, heroHitTarget, heroWardTarget } from '../scenes/battle';
+import { battleLayout, discardTarget, enemyAttackStyle, enemyHand, enemyTarget, fxCount, handSettled, heroHand, heroHitTarget, heroTarget, heroWardTarget } from '../scenes/battle';
 import { mapCam } from '../scenes/map';
 import { quizFrame } from '../scenes/overlay';
 /* 这些是 main.ts 的时钟 / 锁状态，dev 模块只通过 hooks 读写，不反向依赖组合根。 */
@@ -42,6 +42,8 @@ declare global {
       /** 最近一次真正被接受的点击，用来确认"这一下点的是谁" */
       lastClick: () => { label: string; idx?: number } | null;
       toScreen: (x: number, y: number) => { x: number; y: number };
+      /** Reuse the app's live frame compositor: a second Vite copy has no canvas to read. */
+      capture: typeof captureFrame;
       /** 演示/截图用：单独放一次打击动画，不改变任何数值 */
       strike: (kind?: FX.StrikeKind, target?: 'enemy' | 'hero') => void;
       /** 调试用：内置卡牌库（恒定，导入题库不会变） */
@@ -90,6 +92,7 @@ export function installCog(hooks: CogHooks) {
     mapCam,
     lastClick: lastClickInfo,
     toScreen,
+    capture: captureFrame,
     strike: (kind = 'strike', target: 'enemy' | 'hero' = 'enemy') => {
       const follow = target === 'enemy' ? heroHand : enemyHand;
       const hitTarget = target === 'enemy' ? enemyTarget : heroHitTarget;
@@ -111,8 +114,8 @@ export function installCog(hooks: CogHooks) {
     guardPose: () => ({ hero: FX.heroGuard(), enemy: FX.enemyGuard() }),
     wards: () => ({ hero: FX.wardPower('hero'), enemy: FX.wardPower('enemy') }),
     enemyAct: (k: FX.EnemyActKind = 'atk', taken = 9) => {
-      const from = { x: ENEMY.x, y: ENEMY.y };
-      const to = { x: HERO.x, y: HERO.y };
+      const from = enemyTarget();
+      const to = heroTarget();
       // 调试入口演的是「一段」：多段由真实敌人回合的执行器逐段发出。
       if (k === 'atk') {
         const absorbed = taken === 0 ? 12 : 0;
@@ -124,7 +127,7 @@ export function installCog(hooks: CogHooks) {
       }
       const n = k === 'jam' ? 2 : k === 'def' ? 12 : k === 'buff' ? 2 : 12;
       const dur = FX.enemyAct({
-        k, n, from, to, discard: DISCARD_TO,
+        k, n, from, to, discard: discardTarget(),
       });
       hooks.holdEnemy(dur);
     },

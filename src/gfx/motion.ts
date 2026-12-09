@@ -1,4 +1,4 @@
-import { captureFrame, g, renderLayer, VH, VW } from './canvas';
+import { captureFrame, fillViewport, g, renderLayer, VH, viewport, VW } from './canvas';
 import { clamp01, easeOut } from './geom';
 import { C } from './theme';
 import { inputScope } from '../input';
@@ -36,6 +36,7 @@ let transition: { kind: TransitionKind; started: number } | undefined;
 let elapsed = 0;
 let snapshot: CanvasRenderingContext2D | null = null;
 let sheetBuffer: CanvasRenderingContext2D | null = null;
+let previousViewport = viewport;
 
 function layerBuffer() {
   const canvas = document.createElement('canvas');
@@ -48,7 +49,9 @@ function layerBuffer() {
 export function beginTransition(screen: string, sheet: string, now: number, enabled: boolean): boolean {
   const from = previousScreen;
   previousScreen = screen;
-  if (reduceMotion()) {
+  const resized = viewport !== previousViewport;
+  previousViewport = viewport;
+  if (reduceMotion() || resized) {
     previous = transition = undefined;
     return true;
   }
@@ -97,26 +100,29 @@ export function battleArrival() {
 }
 
 /** 下扫遮住上一帧，停在全黑，再向上收起。HUD 由调用方在幕布之上绘制。 */
-export function drawRunWipe(top: number) {
+export function drawRunWipe(hudHeight: number) {
   if (!runWipeActive()) return;
   const closing = runWipeClosing();
   const p = closing ? elapsed / WIPE_DOWN_MS
     : 1 - clamp01((elapsed - WIPE_DOWN_MS - WIPE_HOLD_MS) / WIPE_UP_MS);
   if (!closing && p <= 0) return;
+  const { x, y, w, h } = viewport;
+  const top = y + hudHeight;
+  const height = h - hudHeight;
   g.save();
   g.beginPath();
-  g.rect(0, top, VW, VH - top);
+  g.rect(x, top, w, height);
   g.clip();
   if (closing) drawSnapshot(1);
   const feather = 72;
-  const edge = top + (VH - top + feather) * p;
+  const edge = top + (height + feather) * p;
   g.fillStyle = '#080706';
-  g.fillRect(0, top, VW, Math.max(0, edge - feather - top));
+  g.fillRect(x, top, w, Math.max(0, edge - feather - top));
   const fade = g.createLinearGradient(0, edge - feather, 0, edge);
   fade.addColorStop(0, '#080706');
   fade.addColorStop(1, 'rgba(8,7,6,0)');
   g.fillStyle = fade;
-  g.fillRect(0, edge - feather, VW, feather);
+  g.fillRect(x, edge - feather, w, feather);
   g.restore();
 }
 
@@ -124,7 +130,7 @@ function drawSnapshot(alpha: number) {
   if (!snapshot || alpha <= 0) return;
   g.save();
   g.globalAlpha = alpha;
-  g.drawImage(snapshot.canvas, 0, 0, VW, VH);
+  g.drawImage(snapshot.canvas, viewport.x, viewport.y, viewport.w, viewport.h);
   g.restore();
 }
 
@@ -142,7 +148,7 @@ export function drawTransition(draw: () => void) {
     renderLayer(sheetBuffer, () => inputScope(0, y, true, draw));
     g.save();
     g.globalAlpha = alpha;
-    g.drawImage(sheetBuffer.canvas, 0, y, VW, VH);
+    g.drawImage(sheetBuffer.canvas, viewport.x, viewport.y + y, viewport.w, viewport.h);
     g.restore();
     return;
   }
@@ -154,12 +160,12 @@ export function drawTransition(draw: () => void) {
     const phase = elapsed / half;
     g.fillStyle = C.void;
     if (phase < 1) {
-      g.fillRect(0, 0, VW, VH);
+      fillViewport();
       drawSnapshot(1 - easeOut(phase));
     } else {
       g.save();
       g.globalAlpha = 1 - easeOut(phase - 1);
-      g.fillRect(0, 0, VW, VH);
+      fillViewport();
       g.restore();
     }
   } else if (transition?.kind === 'return') {
