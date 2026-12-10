@@ -8,6 +8,7 @@ import { requestSettle } from './pending';
 import { discardHand, startTurn } from './deck';
 import { foeSettlement, planHeroHits, settle } from './settlement';
 import type { Settlement } from './settlement';
+import { foeActionTime } from './foe-timing';
 
 /**
  * combat/foe：敌人模板、意图公示、敌人回合。招式是循环表，玩家能看见下一步。
@@ -126,7 +127,7 @@ function splitDamage(total: number, times: number): number[] {
   return Array.from({ length: n }, (_, i) => (i === n - 1 ? total - base * (n - 1) : base));
 }
 
-export function endTurn() {
+export function endTurn(beforeAction?: (act: () => void) => void) {
   if (G.panel.k !== 'none' || G.combo || G.pending || !G.enemy || G.busy) return;
   const e = G.enemy;
   // 回合结束：不管这几张牌用没用过、能不能用，一律回弃牌堆。
@@ -186,15 +187,13 @@ export function endTurn() {
     s.events.push({ t: 'enemyAct', k: 'buff', n });
   }
 
-  e.mv = (e.mv || 0) + 1;
-  // 加速：每回合自己变强，拖一回合更贵。
-  if (e.mech === 'haste') {
-    e.dmg += mechAmt(e);
-  }
-
+  const action = s.events.find(event => event.t === 'enemyAct');
   G.busy = true;
-  settle(s, {
+  const act = () => settle(s, {
+    finishDelay: action ? foeActionTime(action.k, action.n) : undefined,
     onDone: () => {
+      e.mv = (e.mv || 0) + 1;
+      if (e.mech === 'haste') e.dmg += mechAmt(e);
       // 索引贴：没花完的格挡带一点进下一回合；重设而非累加，startTurn 会先清格挡。
       const carry = R.carryBlock;
       G.carryBlock = carry > 0 ? Math.min(G.block, carry) : 0;
@@ -202,7 +201,9 @@ export function endTurn() {
       // 战斗在这一回合结束（打完 / 倒下）时不再开新回合，但手牌已经在上面清干净了。
       if (!G.pending) { G.turn += 1; startTurn(handLeft); }
       G.busy = false;
-      if (G.pending === 'dead') after(700, () => { if (G.pending === 'dead') requestSettle(); });
+      if (G.pending === 'dead') after(430, () => { if (G.pending === 'dead') requestSettle(); });
     },
   });
+  if (beforeAction) beforeAction(act);
+  else act();
 }

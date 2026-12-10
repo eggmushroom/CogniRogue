@@ -169,10 +169,19 @@ export function answer(choice: number) {
 let lastFb: Feedback | null = null;
 export function lastFeedback() { return lastFb; }
 
-export const COMBO_STAMP_MS = 250;
-export const COMBO_SWEEP_MS = 320;
-export const comboSweepGap = (count: number) => Math.min(35, 180 / Math.max(1, count - 1));
-const sweepWait = (count: number) => 64 + (count ? COMBO_SWEEP_MS + comboSweepGap(count) * (count - 1) : 0);
+export const COMBO_STAMP_MS = 220;
+export const COMBO_SWEEP_MS = 360;
+export const CARD_DRAW_MS = 380;
+export const comboSweepGap = (count: number) => Math.min(48, 190 / Math.max(1, count - 1));
+export const cardDrawGap = (count: number) => Math.min(66, 220 / Math.max(1, count - 1));
+const CARD_LEAD_MS = 135;
+const sweepWait = (count: number) => 40 + (count ? COMBO_SWEEP_MS + comboSweepGap(count) * (count - 1) : 0);
+
+function cardRecovery(s: Settlement) {
+  const recover = s.budget.blk + s.budget.blkEarly > 0 ? 390 : s.hits.length ? 305 : 230;
+  const draw = s.budget.draw;
+  return draw ? Math.max(recover, CARD_DRAW_MS + cardDrawGap(draw) * (draw - 1)) : recover;
+}
 
 export const keepsComboCard = (card: ComboCard) => card.result === 'right' || card.result === 'direct';
 
@@ -208,6 +217,10 @@ export function replayCombo(line: Combo) {
     // 失误代价仍按原顺序结算，但错牌不属于行动队列。已分出胜负时不再触发牌效或失误反应。
     if (card.result === 'wrong') loseStamina();
     if (G.pending || card.result === 'skipped') return advance();
+    if (playable) later(CARD_LEAD_MS, () => commit(card, line.slots[order], advance));
+    else commit(card, line.slots[order], advance);
+  };
+  const commit = (card: Combo['cards'][number], slot: number, advance: () => void) => {
     if (card.result === 'direct') {
       const s = buildSettlement(card.id);
       planThorns(s);
@@ -217,7 +230,7 @@ export function replayCombo(line: Combo) {
           if (!current()) return;
           card.applied = appliedCardFace(s);
           lastFb = null;
-          later(viewOf(s).blk > 0 ? 540 : 430, advance);
+          later(cardRecovery(s), advance);
         },
       });
       return;
@@ -225,7 +238,7 @@ export function replayCombo(line: Combo) {
     if (!card.response) return advance();
     const { choice, q, view } = card.response;
     const right = card.result === 'right';
-    const ctx = new AnswerCtx(line.slots[order], q.qid, choice, card.id, defOf(card.id), q, view, right);
+    const ctx = new AnswerCtx(slot, q.qid, choice, card.id, defOf(card.id), q, view, right);
     if (right) resolveRight(ctx);
     else resolveWrong(ctx);
     if (ctx.backToHand) card.recover = true;
@@ -236,11 +249,8 @@ export function replayCombo(line: Combo) {
       onDone: () => {
         if (!current()) return;
         if (right) card.applied = appliedCardFace(ctx.s);
-        const fb = feedbackOf(ctx);
-        lastFb = fb;
-        // 给光刃或举盾留出完整的动作时间。
-        if (fb.blk > 0) later(540, advance);
-        else if (right) later(430, advance);
+        lastFb = feedbackOf(ctx);
+        if (right) later(cardRecovery(ctx.s), advance);
         else advance();
       },
     });

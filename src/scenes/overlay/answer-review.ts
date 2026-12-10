@@ -1,7 +1,7 @@
 import type { Question } from '../../core/model';
 import { viewport } from '../../gfx/canvas';
 import { drawMarkdown, layoutMarkdown } from '../../gfx/markdown';
-import { ARCHIVE, C, FONT_NUM, UI_EDGE, withAlpha } from '../../gfx/theme';
+import { ARCHIVE, C, CARD_PAPER, FONT_NUM } from '../../gfx/theme';
 import { paperFace } from '../../gfx/foreground';
 import { cutRule, action, text } from '../../gfx/ui';
 import { consumeModalWheel, onBlock, onDismiss } from '../../input';
@@ -60,32 +60,24 @@ function drawQuestionDetail(record: ReviewEntry, { question, missing, retry }: Q
     const mark = correct && chosen ? '正确答案 · 你的选择' : correct ? '正确答案' : chosen ? '你的选择' : '';
     const letter = question.noShuffle ? String.fromCharCode(65 + i) : '';
     const md = layoutMarkdown(value, width - 2 * optionPad - letterW - (mark ? 200 : 0), 21);
-    return { md, letter, mark, color: correct ? C.green : C.red, h: Math.max(60, md.h + 24) };
+    return { md, letter, mark, color: correct ? CARD_PAPER.heal : CARD_PAPER.attack, h: Math.max(60, md.h + 24) };
   }) : [];
-  const explain = layoutMarkdown(answer ? question.explain : '', width, 21);
   const hint = !answer ? '' : !choiceKnown ? '这条记录未保留所选选项。'
     : typeof answer.right === 'boolean' && (choice === question.answer) !== answer.right ? '当前题库答案与历史判定不同。' : '';
   const contentH = stem.h + 24 + options.reduce((sum, o) => sum + o.h + 10, 0)
-    + (hint ? 34 : 0) + (explain.h ? explain.h + 52 : 0);
+    + (hint ? 34 : 0);
   const view = scrollArea(left, top, width, viewH, contentH, DETAIL, wheel);
   drawMarkdown(stem, left, view.y);
   let cy = view.y + stem.h + 24;
   for (const opt of options) {
-    paperFace(left, cy, width, opt.h, ARCHIVE.inset, opt.mark ? withAlpha(opt.color, 0.58) : UI_EDGE.control);
+    paperFace(left, cy, width, opt.h, opt.mark ? CARD_PAPER.hi : CARD_PAPER.lit, opt.mark ? opt.color : CARD_PAPER.edge);
     const mid = cy + opt.h / 2;
-    if (opt.letter) text(opt.letter, left + optionPad, mid, { size: 19, color: C.ink2, family: FONT_NUM });
-    drawMarkdown(opt.md, left + optionPad + letterW, mid - opt.md.h / 2);
+    if (opt.letter) text(opt.letter, left + optionPad, mid, { size: 19, color: CARD_PAPER.body, family: FONT_NUM });
+    drawMarkdown(opt.md, left + optionPad + letterW, mid - opt.md.h / 2, CARD_PAPER.ink);
     if (opt.mark) text(opt.mark, left + width - optionPad, mid, { size: 18, weight: 600, color: opt.color, align: 'right' });
     cy += opt.h + 10;
   }
-  if (hint) {
-    text(hint, left, cy + 15, { size: 16, color: C.dim, maxW: width });
-    cy += 34;
-  }
-  if (explain.h) {
-    text('解析', left, cy + 20, { size: 20, weight: 600, color: C.ink });
-    drawMarkdown(explain, left, cy + 42, C.ink2);
-  }
+  if (hint) text(hint, left, cy + 15, { size: 16, color: C.dim, maxW: width });
   view.restore();
   overflowAffordance(view, left, width, { fill: ARCHIVE.panel });
 }
@@ -98,7 +90,7 @@ export function drawAnswerReview<T extends ReviewEntry>(
   const left = x + MENU_PAD, width = w - 2 * MENU_PAD;
   onDismiss(viewport.x, viewport.y, viewport.w, viewport.h, close, '作答详情遮罩');
   onBlock(x, y, w, h, '作答详情窗口');
-  menuFrame(x, y, w, h, '作答详情', { sub: subtitle, exit: { kind: 'close', run: close } });
+  menuFrame(x, y, w, h, '作答详情', { aside: subtitle, exit: { kind: 'close', run: close } });
 
   const wheel = consumeModalWheel();
   if (run.loading) {

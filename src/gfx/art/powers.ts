@@ -1,5 +1,6 @@
 import type { PowerId } from '../../core/model/types';
-import { g } from '../canvas';
+import { g, withContext } from '../canvas';
+import { cut, drawPaperCutout, inkAccent, line } from '../creature-paper';
 import { PRINT as P } from '../theme';
 
 type Material = 'paper' | 'bronze' | 'sage' | 'steel' | 'plum' | 'jade';
@@ -13,10 +14,10 @@ const PRINTS = {
   mirrorcard: ['plum', 'M45 17 66 15 82 29 89 27 103 40 101 68 87 81 66 79 56 71 43 73 26 61 21 39 29 24Z',
     'M43 23 64 21 76 31 74 53 60 66 44 67 31 58 27 40 34 28Z M87 32 98 42 96 65 85 75 70 75 63 71 78 56 81 35Z',
     'M49 28 34 43 M61 28 39 50 M65 36 54 47 M93 50 83 61 M91 61 84 69 M37 21 34 14 M29 66 22 70 M104 30 109 24', 'M69 59 76 55 82 60 78 68 72 68Z'],
-  lamp: ['bronze', 'M36 76 44 64 44 48 34 35 39 24 52 19 67 19 81 26 86 37 75 49 75 64 84 76 81 83 39 83Z',
-    'M44 26 52 22H67L76 27 79 34 63 44H54L40 34Z M49 47H70V66L77 75H43L49 65Z M40 77H80L78 81H42Z',
-    'M43 35Q60 29 76 35 M45 36 53 41 M76 36 68 41 M51 52V63 M69 52V63 M48 71H72 M34 23 28 17 M61 14V7 M86 24 93 18',
-    'M58 39Q51 32 61 25 59 31 65 33 68 38 61 42Z M44 74H77V76H44Z'],
+  lamp: ['bronze', 'M31 76 40 68 38 35 32 31 34 23 48 16 50 9 68 9 72 16 86 23 89 29 82 35 79 68 88 76 84 86 35 87Z',
+    'M38 25 52 19 69 19 82 25 78 31 43 31Z M45 36 75 35 73 65 48 67Z M39 77 81 76 80 82 39 83Z',
+    'M53 14H66 M49 37 52 66 M69 36 67 65 M45 72 74 71 M44 79l6 -2 M56 79l6 -2 M68 79l6 -2',
+    'M60 40 63 46 67 50 66 56 61 61 55 59 52 54 54 49 58 51Z'],
   paperweight: ['steel', 'M19 59 37 45 91 38 103 49 104 65 87 77 34 84 19 72Z',
     'M24 59 39 48 90 42 98 50 83 61 34 68Z M35 71 83 64 99 53 99 63 85 72 35 79Z',
     'M39 54 86 47 M36 61 82 54 M41 75 48 74 M53 74 60 73 M68 71 75 70 M21 82 31 86 89 79 105 73', 'M63 53 70 49 78 51 72 56 65 57Z'],
@@ -135,40 +136,52 @@ const PRINTS = {
     'M32 40 49 47 M74 47 91 39 M40 65 52 61 M74 61 82 69', 'M54 40 66 40 73 53 65 65 54 65 47 53Z'],
 } satisfies Record<PowerId, Print>;
 
-const paths = new Map<PowerId, Path2D[]>();
+const PRINT_SIZE = 112;
+const PRINT_DENSITY = 2;
+const smallPrints = new Map<PowerId, HTMLCanvasElement>();
+const detailedPrints = new Map<PowerId, HTMLCanvasElement>();
+
+function renderPrint(id: PowerId, detailed: boolean) {
+  const print = document.createElement('canvas');
+  print.width = print.height = PRINT_SIZE * PRINT_DENSITY;
+  const ctx = print.getContext('2d')!;
+  ctx.scale(PRINT_DENSITY, PRINT_DENSITY);
+  const [material, body, planes, engraving, accent] = PRINTS[id];
+  const [shadow, base, light, edge, mark] = P[material];
+  const center = PRINT_SIZE / 2;
+
+  // 每件宝物只缓存详图和缩略图。小图省去刻线，保留裁纸轮廓和主要色块。
+  withContext(ctx, () => {
+    drawPaperCutout({ size: PRINT_SIZE }, { x: center, y: center }, () => {
+      g.translate(center - 60, center - 50);
+      g.lineCap = 'round';
+      cut(body, detailed ? shadow : base, edge, detailed ? 2.65 : 3.3, 0.35, detailed);
+      cut(planes, light, edge, detailed ? 1.65 : 0, 0.26, detailed);
+      if (accent) inkAccent(accent, mark);
+      if (detailed) {
+        g.globalAlpha *= 0.77;
+        line(engraving, P.ink, 1.45);
+      }
+    }, { pad: 0.5, hatching: { gap: 4, minSpan: 18, ink: 1, accents: 1 } });
+  });
+  if (detailed) return print;
+
+  // 先高质量缩成 HUD 的两倍大小，避免逐帧从大画布取样时细轮廓断开。
+  const thumbnail = document.createElement('canvas');
+  thumbnail.width = thumbnail.height = 64;
+  const thumbnailCtx = thumbnail.getContext('2d')!;
+  thumbnailCtx.imageSmoothingQuality = 'high';
+  thumbnailCtx.drawImage(print, 0, 0, thumbnail.width, thumbnail.height);
+  return thumbnail;
+}
 
 export function drawPowerIcon(x: number, y: number, size: number, id: PowerId) {
-  let print = paths.get(id);
+  const detailed = size >= 40;
+  const cache = detailed ? detailedPrints : smallPrints;
+  let print = cache.get(id);
   if (!print) {
-    const [, ...cuts] = PRINTS[id];
-    print = cuts.map((cut) => new Path2D(cut));
-    paths.set(id, print);
+    print = renderPrint(id, detailed);
+    cache.set(id, print);
   }
-  const [body, planes, lines, accent] = print;
-  const m = P[PRINTS[id][0]];
-  const s = size / 112;
-
-  g.save();
-  g.translate(x + size / 2, y + size / 2);
-  g.scale(s, s);
-  g.translate(-60, -50);
-  g.lineJoin = 'round';
-  g.lineCap = 'round';
-  g.fillStyle = m[1];
-  g.fill(body);
-  g.fillStyle = m[2];
-  g.fill(planes);
-  if (accent) {
-    g.fillStyle = m[4];
-    g.fill(accent);
-  }
-  g.strokeStyle = m[3];
-  g.lineWidth = Math.max(1.5, 0.8 / s);
-  g.stroke(body);
-  // Keeping only the larger shapes at HUD size prevents the ink lines from merging.
-  if (size >= 36) {
-    g.lineWidth = 1;
-    g.stroke(lines);
-  }
-  g.restore();
+  g.drawImage(print, x, y, size, size);
 }

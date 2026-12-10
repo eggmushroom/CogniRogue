@@ -464,6 +464,7 @@ interface ShopPanel {
 }
 
 type QuestionPanel = { k: 'question'; idx: number; qid: string; topic: string; q: Question; view: QView };
+export type HomeReturnPanel = QuestionPanel | ShopPanel | { k: 'none' | 'rest' } | { k: 'event'; ev: EventDef };
 
 export interface RunAnswer {
   type: 'answer';
@@ -483,7 +484,7 @@ export type Panel =
   | { k: 'topic'; mode: 'review' | 'test'; picks: string[]; msg?: string }
   | { k: 'test-deck'; picks: string[]; deck: CardId[]; msg?: string }
   | { k: 'test-end'; from: QuestionPanel | { k: 'none' } }
-  | { k: 'run-home'; from: QuestionPanel | { k: 'none' } }
+  | { k: 'run-home'; from: HomeReturnPanel }
   /** `q` 是点开那一刻抽到的题目快照，答题期间不随题库变。 */
   | QuestionPanel
   | { k: 'answer-review'; entries: RunAnswer[]; index: number }
@@ -496,14 +497,14 @@ export type Panel =
    * `cards` 是宝物当场放进牌组的卡：这一屏先展示宝物本身，
    * 关掉之后再把那几张牌的牌面摆出来，否则玩家只知道「藏书 生效」。
    */
-  | { k: 'powerdrop'; id: PowerId; cards?: CardId[]; gold?: number }
+  | { k: 'powerdrop'; id: PowerId; cards?: CardId[]; gold?: number; nextStageGold?: number }
   /**
    * 白送进牌组的卡。
    *
    * 早先只把卡名塞进一句会飘走的提示里，玩家读完也不知道那张牌打出来是几点 ——
    * 名字不等于牌面。这一屏把卡本身摆出来，看过才回到节点。
    */
-  | { k: 'cardget'; ids: CardId[]; note?: string; title?: string; returnShop?: ShopPanel }
+  | { k: 'cardget'; ids: CardId[]; note?: string; title?: string; returnShop?: ShopPanel; nextStageGold?: number }
   | { k: 'rest' }
   | { k: 'cardpick'; mode: CardPickMode; from?: CardPickFrom; pick?: number }
   | { k: 'event'; ev: EventDef }
@@ -580,7 +581,7 @@ export interface PlanView {
 }
 
 export interface GameState {
-  screen: 'title' | 'map' | 'battle' | 'report' | 'atlas';
+  screen: 'title' | 'map' | 'battle' | 'rest' | 'shop' | 'event' | 'report' | 'atlas';
   /** 开局模式，决定初始宝物。 */
   mode: ModeId | null;
   /** 当前幕（1..5）；地图只装这一幕的 20 行，层号由 `floorOf()` 换算成 1..100。 */

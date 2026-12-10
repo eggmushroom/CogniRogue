@@ -1,9 +1,10 @@
 import { fillViewport, g, roundRect, VH, VW, wrapText } from '../gfx/canvas';
 import { ARCHIVE, C, CARD_PAPER, UI_EDGE, font, FONT_NUM, FONT_TITLE, FONT_UI, topicColor, withAlpha } from '../gfx/theme';
-import { paperFace, paperSurface } from '../gfx/foreground';
+import { cardStock, cutOutline, paperFace, paperSurface } from '../gfx/foreground';
 import { BATTLE_UI, choicePanel } from '../gfx/battle-ui';
-import { action, choiceCard, cutRule, drawCard, paperLabel, text } from '../gfx/ui';
+import { action, CARD_SEALS, choiceCard, cutRule, drawCard, paperLabel, text } from '../gfx/ui';
 import { drawPowerIcon } from '../gfx/art/powers';
+import { drawArtIcon } from '../gfx/art/icons';
 import { playBattleSound } from '../gfx/battle-audio';
 import { consumeWheel, hover, onClick } from '../input';
 import { drawMarkdown, layoutMarkdown } from '../gfx/markdown';
@@ -14,26 +15,25 @@ import { clamp, G, shuffle } from '../core/infra';
 import { curFloor } from '../core/map';
 import { bankTopicTitle, isRetired, sourceBank } from '../core/library';
 import {
-  BASICS, basicDeck, defOf, isUpgraded, upgradedId,
+  BASICS, basicDeck, cardKind, cardType, defOf, isUpgraded, upgradedId,
   rulesStatic, UP_MARK,
 } from '../core/cards';
 import { answer } from '../core/combat';
 import { basicsSummary, planStrike } from '../core/combat/strike';
 import {
   ackCardGet, ackPower, cancelPreview, cardPickSlots, chooseEventOption,
-  confirmReturnHome, copyPickedCard, eventOptionBlocker, forgetCard,
-  openCardPick, previewUpgrade,
-  restHeal, restWanted, runSaveFailed, runSaveInfo, startReview, startStudy, skipReward, takeCard, upgradeCard,
+  acknowledgeStageReward, confirmReturnHome, copyPickedCard, eventOptionBlocker, forgetCard,
+  previewUpgrade,
+  runSaveFailed, runSaveInfo, startReview, startStudy, skipReward, takeCard, upgradeCard,
 } from '../core/journey';
 import type { CardPickMode, Panel, Question, QView } from '../core/model';
 import { drawPackPanel, drawPlanPanel, drawSettingsPanel } from './overlay/library';
 import { box, heading, menuFrame, overflowAffordance, resetScroll, scrollArea } from './overlay/common';
-import { drawShop } from './overlay/shop';
 import { drawEndTest, drawTestDeck, TEST_CATALOG_SCROLL } from './overlay/test';
 import { drawRelicList, RELIC_SCOPE } from './overlay/relics';
 import { drawReport } from './report';
 import { drawGrowth } from './growth';
-import { questionCard, type QuizFlipCard } from './battle';
+import { questionCard, returnQuestionCard } from './battle';
 import { drawAnswerReview } from './overlay/answer-review';
 import { panelExit } from './navigation';
 
@@ -61,13 +61,10 @@ export function drawOverlay(t: number, entry: QuestionMotion | null, age: number
     case 'test-end': return drawEndTest(p);
     case 'run-home': return drawRunHome(p);
     case 'reward': return drawReward(age);
-    case 'shop': return drawShop(p);
     case 'relics': return drawRelicList(p.from?.powers ?? G.powers);
     case 'powerdrop': return drawPowerDrop(age);
     case 'cardget': return drawCardGet();
-    case 'rest': return drawRest();
     case 'cardpick': return drawCardPick(p.mode);
-    case 'event': return drawEvent();
     case 'deck': return drawGallery('牌组', G.deck);
     case 'pile': return drawGallery(p.kind === 'draw' ? '抽牌堆' : '弃牌堆',
       p.kind === 'draw' ? G.draw.slice().reverse() : [...G.discard, ...G.spentCards]);
@@ -82,16 +79,20 @@ export function drawOverlay(t: number, entry: QuestionMotion | null, age: number
 }
 
 function drawRunHome(p: Extract<Panel, { k: 'run-home' }>) {
-  const w = 560, h = 246;
+  const w = 560, h = 224;
   const x = (VW - w) / 2, y = (VH - h) / 2;
-  box(x, y, w, h);
-  const note = G.endless ? '本次测试会结束，已提交的答案会保留。'
-    : runSaveFailed() || !runSaveInfo() ? '本次最新进度尚未存档，已提交的答案会保留。'
+  const left = x + 32, content = w - 64;
+  paperSurface(x, y, w, h);
+  const note = G.endless ? '本次测试将结束，已提交的答案会保留。'
+    : runSaveFailed() || !runSaveInfo() ? '最新进度尚未存档，已提交的答案会保留。'
       : G.screen === 'battle' ? '续玩时从上一处断点开始，本场需要重打。'
-        : '已保留当前断点，可以从首页继续本局。';
-  heading('回到首页？', x + 34, y + 63, note);
-  action(x + 34, y + 151, 232, 50, '留下', () => { G.panel = p.from; });
-  action(x + 294, y + 151, 232, 50, '确认返回首页', confirmReturnHome, 'primary');
+        : '已保存断点，可从首页继续。';
+  paperLabel('回到首页？', left, y + 52, 24, content);
+  text(note, left, y + 98, { size: 17, color: C.ink2, maxW: content });
+  cutRule(left, y + 124, content);
+  const buttonW = (content - 16) / 2;
+  action(left, y + 144, buttonW, 48, '留下', () => { G.panel = p.from; });
+  action(left + buttonW + 16, y + 144, buttonW, 48, '确认返回首页', confirmReturnHome, 'primary');
 }
 /* ── 答题 ─────────────────────────────────────────────────── */
 
@@ -102,8 +103,8 @@ const QX = (VW - QW) / 2;
 export interface QuizFrameInfo {
   drawn: boolean;
   phase: 'idle' | 'ask';
-  entry: 'front' | 'question' | 'ready';
-  flipAt?: { x: number; y: number };
+  entry: 'travel' | 'ready';
+  travelAt?: { x: number; y: number };
   optionBottom?: number;
   geom: { x: number; y: number; w: number; h: number };
 }
@@ -123,7 +124,7 @@ let lastQuiz: { question: string; options: readonly string[]; layout: ReturnType
 function quizPanel(question: string, options: readonly string[]) {
   if (lastQuiz?.options !== options) resetScroll('quiz-body');
   else if (lastQuiz.question === question) return lastQuiz.layout;
-  // 题面是出题快照。悬停、滚动、翻面时重用布局，不在每帧重新处理长题干与代码。
+  // 题面是出题快照。悬停、滚动和转场时重用布局。
   const layout = layoutQuiz(question, options);
   lastQuiz = { question, options, layout };
   return layout;
@@ -154,32 +155,6 @@ function dimQuestion(k = 1) {
   fillViewport();
 }
 
-/** 面板和牌面共用同一个变换，过侧边时只换内容，不换位置、尺寸或角度。 */
-function drawQuizFlip({ x, y, w, h }: QuizFrameInfo['geom'], origin: QuizFlipCard, motion: QuestionMotion) {
-  const p = motion.progress;
-  const cx = x + w / 2;
-  const cy = y + h / 2;
-  const lerp = (from: number, to: number, k: number) => from + (to - from) * k;
-  const width = lerp(origin.w, w, p);
-  const height = lerp(origin.h, h, p);
-  const face = Math.cos(Math.PI * p);
-  const at = { x: lerp(origin.x, cx, p), y: lerp(origin.y, cy, p) };
-  quizFrameInfo.flipAt = at;
-  g.translate(at.x, at.y);
-  g.rotate(origin.rotation * (1 - p));
-  g.scale(Math.max(0.01, Math.abs(face)), 1);
-  if (face > 0) {
-    quizFrameInfo.entry = 'front';
-    g.scale(width / origin.w, height / origin.h);
-    origin.drawFront();
-    return false;
-  }
-  quizFrameInfo.entry = 'question';
-  g.scale(width / w, height / h);
-  g.translate(-cx, -cy);
-  return true;
-}
-
 function drawQuestion(idx: number, q: Question, view: QView, entry: QuestionMotion | null) {
   const ent = G.hand[idx];
   if (!ent) return;
@@ -188,34 +163,62 @@ function drawQuestion(idx: number, q: Question, view: QView, entry: QuestionMoti
   const options = view.options;
   const gm = quizPanel(q.q, options);
   const { x, y, w } = gm;
+  const seal = CARD_SEALS[cardKind(card) === 'junk' ? 'junk' : cardType(card)];
   const geom = { x, y, w, h: gm.h };
   quizFrameInfo = { drawn: true, phase: 'ask', geom, entry: 'ready', optionBottom: gm.footer };
 
   const origin = questionCard();
   dimQuestion(entry?.progress ?? 1);
   g.save();
-  if (origin && entry && !entry.ready && !drawQuizFlip(geom, origin, entry)) {
-    g.restore();
-    return;
+  if (origin && entry && !entry.ready) {
+    const p = entry.progress;
+    const cx = x + w / 2, cy = y + gm.h / 2;
+    const at = { x: origin.x + (cx - origin.x) * p, y: origin.y + (cy - origin.y) * p };
+    const blend = clamp((p - 0.25) / 0.5, 0, 1);
+    const scale = 1 + (gm.h / origin.h - 1) * p;
+    quizFrameInfo.entry = 'travel';
+    quizFrameInfo.travelAt = at;
+    g.translate(at.x, at.y);
+    if (blend < 1) {
+      g.save();
+      g.globalAlpha *= 1 - blend;
+      g.rotate(origin.rotation * (1 - p));
+      g.scale(scale, scale);
+      origin.drawFront();
+      g.restore();
+    }
+    if (blend === 0) { g.restore(); return; }
+    g.globalAlpha *= blend;
+    const panelScale = (origin.h / gm.h) * (1 - p) + p;
+    g.scale(panelScale, panelScale);
+    g.translate(-cx, -cy);
   }
-  paperSurface(x, y, w, gm.h, CARD_PAPER.face, false, CARD_PAPER.edge);
+  cardStock(x, y, w, gm.h, CARD_PAPER.face, CARD_PAPER.edge, seal.ink);
   g.save();
+  g.beginPath();
+  cutOutline(g, x, y, w, gm.h);
+  g.clip();
+  g.fillStyle = withAlpha(seal.ink, 0.1);
+  g.fillRect(x, y, w, gm.bodyY - y - 18);
   g.fillStyle = withAlpha(CARD_PAPER.ink, 0.22);
   g.fillRect(x + QUIZ_PAD, gm.bodyY - 19, w - QUIZ_PAD * 2, 1);
   g.restore();
   const headX = x + QUIZ_PAD;
-  paperLabel(`${card.name}${isUpgraded(ent) ? '+' : ''}`, headX, y + 38, 21, w - 252, false, true);
+  paperFace(headX, y + 18, 40, 40, seal.ink, CARD_PAPER.edge, 2);
+  drawArtIcon(seal.icon, headX + 20, y + 38, 23, CARD_PAPER.lit);
+  text(`${card.name}${isUpgraded(ent) ? '+' : ''}`, headX + 52, y + 38,
+    { size: 21, weight: 700, family: FONT_TITLE, color: CARD_PAPER.ink, maxW: w - 304 });
   const line = G.combo;
   if (line && line.cards.length > 1) {
     text(`题目 ${line.at + 1} / ${line.cards.length}`, x + w - QUIZ_PAD, y + 38,
       { size: BATTLE_UI.label, color: CARD_PAPER.body, align: 'right', weight: 500 });
   }
 
-  drawQuizBody(gm, quizFrameInfo.entry === 'ready');
+  drawQuizBody(gm, seal, quizFrameInfo.entry === 'ready');
   g.restore();
 }
 
-function drawQuizBody(gm: ReturnType<typeof quizPanel>, interactive: boolean) {
+function drawQuizBody(gm: ReturnType<typeof quizPanel>, seal: typeof CARD_SEALS[keyof typeof CARD_SEALS], interactive: boolean) {
   const question = G.panel;
   const { x, w, bodyY, footer, gap, stem, choices, contentH } = gm;
   const left = x + QUIZ_PAD;
@@ -234,19 +237,18 @@ function drawQuizBody(gm: ReturnType<typeof quizPanel>, interactive: boolean) {
     const mid = by + rowH / 2;
     const hv = interactive && hover(left, top, width, hitH);
     choicePanel(left, by, width, rowH, hv, true);
-    paperFace(left + 16, mid - 19, 40, 38, C.panel, UI_EDGE.control, 0);
+    paperFace(left + 16, mid - 19, 40, 38, seal.ink, CARD_PAPER.edge, 2);
     text('ABCD'[i] ?? String(i + 1), left + 36, mid, {
-      size: 21, family: FONT_NUM, weight: 700, align: 'center', color: C.ink,
+      size: 21, family: FONT_NUM, weight: 700, align: 'center', color: CARD_PAPER.lit,
     });
 
     drawMarkdown(layout, left + QUIZ_OPTION_INSET, mid - layout.h / 2, CARD_PAPER.ink);
-    if (interactive) onClick(left, top, width, hitH, () => { if (G.panel === question) answer(i); }, 'opt');
+    if (interactive) onClick(left, top, width, hitH, () => {
+      if (G.panel === question) returnQuestionCard(() => answer(i));
+    }, 'opt');
   });
   view.restore();
   overflowAffordance(view, left, width, { interactive, fill: CARD_PAPER.face });
-  if (view.max > 0) {
-    text('滚动查看完整题目', left, footer + QUIZ_FOOTER / 2, { size: 17, color: CARD_PAPER.body });
-  }
 }
 
 /* ── 奖励 ─────────────────────────────────────────────────── */
@@ -309,8 +311,7 @@ function drawReward(age: number) {
     }, 'rewardcard');
   });
 
-  action(x + w / 2 - 340, y + h - 74, 300, 54, '跳过，不要卡', () => skipReward());
-  text('牌组会变厚。', x + w / 2 + 40, y + h - 46, { size: 17, color: C.dim });
+  action(x + w / 2 - 150, y + h - 74, 300, 54, '跳过，不要卡', () => skipReward());
 }
 
 /* ── 宝物掉落 ─────────────────────────────────────────────── */
@@ -327,22 +328,20 @@ function drawPowerDrop(age: number) {
   if (!pw) return;
   const w = 640;
   const pad = 36;
-  const size = 72;
+  const size = 112;
   const gap = 24;
   const width = w - pad * 2 - size - gap;
   g.font = font(17);
   const effect = wrapText(pw.card, width);
-  g.font = font(14);
-  const details = pw.desc ? wrapText(pw.desc, width) : [];
   const earnings = [
     p.gold ? `金币 +${p.gold}` : '',
     G.lastBattleXp > 0 ? `经验 +${G.lastBattleXp} XP` : '',
   ].filter(Boolean).join(' · ');
-  if (earnings) details.push(earnings);
   const rowTop = 99;
   const effectTop = 42;
   const detailTop = effectTop + effect.length * 24 + 4;
-  const rowH = Math.max(size, details.length ? detailTop + (details.length - 1) * 21 + 10 : detailTop - 18);
+  const textH = earnings ? detailTop + 10 : detailTop - 18;
+  const rowH = Math.max(size, textH);
   const h = rowTop + rowH + 78;
   const x = (VW - w) / 2;
   const y = (VH - h) / 2;
@@ -352,13 +351,15 @@ function drawPowerDrop(age: number) {
 
   const tx = x + pad + size + gap;
   const ty = y + rowTop;
-  drawPowerIcon(x + pad, ty, size, pw.id);
-  text(pw.name, tx, ty + 12, { size: 24, weight: 700, family: FONT_TITLE, color: pw.color });
-  effect.forEach((ln, i) => text(ln, tx, ty + effectTop + i * 24, { size: 17 }));
-  details.forEach((ln, i) => text(ln, tx, ty + detailTop + i * 21, {
-    size: 14, color: earnings && i === details.length - 1 ? C.gold : C.dim,
-  }));
-  action(x + w / 2 - 92, y + h - 62, 184, 44, '知道了', () => ackPower(), 'primary');
+  const textY = ty + (rowH - textH) / 2;
+  drawPowerIcon(x + pad, ty + (rowH - size) / 2, size, pw.id);
+  text(pw.name, tx, textY + 12, { size: 24, weight: 700, family: FONT_TITLE, color: C.ink });
+  effect.forEach((ln, i) => text(ln, tx, textY + effectTop + i * 24, { size: 17 }));
+  if (earnings) text(earnings, tx, textY + detailTop, { size: 14, color: C.gold });
+  action(x + w / 2 - 92, y + h - 62, 184, 44, '知道了', () => {
+    if (p.nextStageGold !== undefined) acknowledgeStageReward();
+    else ackPower();
+  }, 'primary');
 }
 
 /* ── 白送的卡 ─────────────────────────────────────────────── */
@@ -398,7 +399,10 @@ function drawCardGet() {
     drawCard(cx, cy, cw, chh, defOf(id), planStrike(id, { noBoost: true }), {
       up: isUpgraded(id), highlighted: hv,
     });
-    onClick(cx, cy, cw, chh, () => ackCardGet(), `cardget:${i}`);
+    onClick(cx, cy, cw, chh, () => {
+      if (p.nextStageGold !== undefined) acknowledgeStageReward();
+      else ackCardGet();
+    }, `cardget:${i}`);
   });
 
   g.font = font(14, 400, FONT_UI);
@@ -406,53 +410,10 @@ function drawCardGet() {
     text(ln, x + 60, y + top + chh + 34 + i * 24, { size: 14, color: C.ink2 });
   });
 
-  action(x + w / 2 - 110, y + h - 84, 220, 50, p.returnShop ? '返回商店' : '知道了', ackCardGet, 'primary');
-}
-
-/* ── 复习点 ───────────────────────────────────────────────── */
-
-function drawRest() {
-  const w = 1000;
-  const h = 412;
-  const x = (VW - w) / 2;
-  const y = (VH - h) / 2;
-  box(x, y, w, h, C.lineHi, null);
-
-  heading('复习', x + 44, y + 66, `第 ${curFloor()} 层 · 休息，或者动一动牌组。`);
-
-  const opts: Array<{ t: string; s: string; fn: () => void; col: string }> = [
-    // 回复量走 restWanted()：它和 restHeal() 是同一个算法，修书胶、地图册都算进去了。
-    // 近似满血时会被当前生命截断，但那是结算时的事，这里报的是「这一下给多少」。
-    { t: '休息', s: `最多回复 ${restWanted()} 点生命`, col: C.green, fn: restHeal },
-    // 下面两条说明都压在两行内：wrapText 按 240px 折，长句会把最后一个
-    // 括号挤成孤零零一行（以前「遗忘」末尾只剩「删）」两个字）。
-    // 精炼的方向由每张牌自己的 `up` 决定，界面不承诺具体加多少。
-    { t: '精炼一张卡', s: '按这张牌自己的方向变强，同名的其余几张不变', col: C.gold, fn: () => openCardPick('up', { k: 'rest' }) },
-    { t: '遗忘', s: '永久移除一张卡；只剩 4 张时不可删', col: C.purple, fn: () => openCardPick('rm', { k: 'rest' }) },
-  ];
-
-  const bw = 288;
-  const bh = 200;
-  const gap = 32;
-  const totalW = opts.length * bw + (opts.length - 1) * gap;
-  const bx0 = x + (w - totalW) / 2;
-
-  opts.forEach((o, i) => {
-    const bx = bx0 + i * (bw + gap);
-    const by = y + 170;
-    const hv = hover(bx, by, bw, bh);
-    choicePanel(bx, by, bw, bh, hv);
-
-    text(o.t, bx + bw / 2, by + 80, { size: 25, weight: 700, align: 'center', color: hv ? o.col : C.ink, family: FONT_TITLE });
-    g.font = font(17, 400, FONT_UI);
-    g.fillStyle = C.ink2;
-    wrapText(o.s, bw - 48).slice(0, 3).forEach((ln, k) => {
-      g.textAlign = 'center';
-      g.fillText(ln, bx + bw / 2, by + 122 + k * 23);
-    });
-    g.textAlign = 'left';
-    onClick(bx, by, bw, bh, o.fn, o.t);
-  });
+  action(x + w / 2 - 110, y + h - 84, 220, 50, p.returnShop ? '返回商店' : '知道了', () => {
+    if (p.nextStageGold !== undefined) acknowledgeStageReward();
+    else ackCardGet();
+  }, 'primary');
 }
 
 /* ── 选一张牌 ─────────────────────────────────────────────── */
@@ -476,14 +437,14 @@ function drawCardPick(mode: CardPickMode) {
   const x = (VW - w) / 2;
   const y = 90;
   const copy = mode === 'copy';
-  box(x, y, w, h, mode === 'up' ? C.gold : C.purple);
-
   const pending = G.pendingCost;
-  heading(mode === 'up' ? '精炼哪一张' : copy ? '复制哪一张' : '遗忘哪一张', x + 44, y + 66,
-    mode === 'up'
-      ? '只显示未精炼的牌。点选后可预览强化效果。'
-      : copy ? '点选即复制，副本保留精炼状态。'
-        : '移除后这张卡本局不会再出现。牌组会更薄，也更好抽；基础牌也能丢。');
+  if (mode === 'up') {
+    menuFrame(x, y, w, h, '选择要精炼的卡牌');
+  } else {
+    box(x, y, w, h, C.purple);
+    heading(copy ? '复制哪一张' : '遗忘哪一张', x + 44, y + 66,
+      copy ? '点选即复制，副本保留精炼状态。' : '选中的卡牌将从本局牌组移除。');
+  }
   if (pending > 0) {
     // heading 的副标题基线在 y+100，代价提示要和它同一行、靠右对齐。
     // 早先放在 (x+44, y+106)，两行只差 6px，带代价的事件里会直接叠成一团。
@@ -567,12 +528,11 @@ function drawUpPreview(i: number) {
   const h = 640;
   const x = (VW - w) / 2;
   const y = (VH - h) / 2;
-  box(x, y, w, h);
-  heading('精炼这张？', x + 40, y + 66, '左边是现在，右边是精炼后；确认了才会改牌组。');
+  menuFrame(x, y, w, h, '精炼预览');
 
   const cw = 300;
   const chh = 372;
-  const cy = y + 132;
+  const cy = y + 114;
   const lx = x + w / 2 - cw - 44;
   const rx = x + w / 2 + 44;
 
@@ -592,11 +552,19 @@ function drawUpPreview(i: number) {
 
 /* ── 事件 ─────────────────────────────────────────────────── */
 
-function drawEvent() {
+function sceneChoicePanel(x: number, y: number, w: number, h: number, lit: boolean) {
+  choicePanel(x, y, w, h, lit);
+  g.save();
+  g.fillStyle = withAlpha(C.gold, lit ? .9 : .52);
+  g.fillRect(x + 1, y + 12, 3, h - 24);
+  g.restore();
+}
+
+export function drawEventScene() {
   const p = G.panel;
   if (p.k !== 'event') return;
   const w = 980;
-  const x = (VW - w) / 2;
+  const x = 520;
 
   g.font = font(20, 400, FONT_UI);
   const body = wrapText(p.ev.text, w - 130);
@@ -622,7 +590,7 @@ function drawEvent() {
     // 规则入口与界面共用限制；不可选时在副标题解释原因。
     const blocked = eventOptionBlocker(o);
     const hv = !blocked && hover(x + 44, by, w - 88, 74);
-    choicePanel(x + 44, by, w - 88, 74, hv);
+    sceneChoicePanel(x + 44, by, w - 88, 74, hv);
     text(o.t, x + 70, by + 26, {
       size: 21, weight: 600, color: blocked ? C.dim : C.ink,
     });
@@ -638,12 +606,11 @@ function drawGallery(title: string, list: string[]) {
   const h = 740;
   const x = (VW - w) / 2;
   const y = 80;
-  box(x, y, w, h, C.line);
-
   const nCards = list.filter((id) => defOf(id).kind !== 'junk').length;
   const nJunk = list.length - nCards;
-  heading(title, x + 44, y + 66,
-    `${list.length} 张${nJunk ? `（含 ${nJunk} 张杂念）` : ''} · 抽到关键卡的概率随牌组变厚而下降`);
+  menuFrame(x, y, w, h, title, {
+    aside: `${list.length} 张${nJunk ? `（含 ${nJunk} 张杂念）` : ''}`,
+  });
 
   const cols = 5;
   const cw = 196;
@@ -858,7 +825,7 @@ function drawHelp() {
 
   const blocks: Array<[string, string[]]> = [
     ['先排牌，再答题', [
-      `默认牌组有 ${BASICS.length} 张基础牌（${basicsSummary()}）。每张牌对应一道题。`,
+      `默认牌组有 ${BASICS.length} 张卡牌（${basicsSummary()}）。每打出一张牌，就答一道题。`,
       '按想要的顺序点选手牌；再点一次取消，重新选会排到末尾。提交后锁定顺序。',
       '整组答完才逐张盖章。悬停队列金色标记，可看这一组全答对时的牌效。',
       '攻击、格挡的蓄势各自叠加，留给下一张有对应效果的牌；答错不消耗，换场清空。',
@@ -874,10 +841,10 @@ function drawHelp() {
       '新题用完会复用旧题，不会堵住连招；体力耗尽后没问的牌不计入答题记录。',
     ]],
     ['战后奖励与宝物', [
-      '基础牌可精炼或遗忘。知识卡从战后奖励、商店、事件和部分宝物中随机获得。',
+      '卡牌可精炼或遗忘，也可从战后奖励、商店、事件和部分宝物中获得。',
       '学习开局有课表与镇纸，复习只有课表，测试没有初始宝物。',
       '宝物不进牌组，同种只能持有一件。精英与过幕首领会掉落，商店也会出售。',
-      `商店最多陈列 ${BAL.economy.relicStock} 件未拥有的宝物，每件 ${BAL.economy.relicPrice} 金币，每家限购一件。`,
+      `商店提供当前尚未拥有的宝物，每件 ${BAL.economy.relicPrice} 金币，可购买多件。`,
       `开局有 ${BAL.economy.start} 金币；普通战、精英和过幕各给 ${BAL.economy.fight} / ${BAL.economy.elite} / ${BAL.economy.boss} 金币。余额跨幕保留。`,
     ]],
     ['地图与无尽测试', [

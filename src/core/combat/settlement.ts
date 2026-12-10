@@ -12,6 +12,8 @@ import { commitLink } from './link';
 import { cardDrawBlock, planCardStrike } from './strike';
 import type { StrikeOpts } from './strike';
 import { drawCards } from './deck';
+import { FOE_IMPACT_MS, FOE_RECOVERY_MS, FOE_STRIKE_GAP_MS } from './foe-timing';
+import { heroStrikeTiming } from './hero-timing';
 
 /**
  * 一次出手 = 一份 Settlement（计划）+ 一个执行器（settle）。
@@ -33,9 +35,6 @@ import { drawCards } from './deck';
  * 执行器走 infra/schedule.ts：浏览器按毫秒排队，无头模拟换同步调度器，
  * 所以「core 同步可跑」和「逐段可见」不冲突，不需要为测试留后门。
  */
-
-/** 多段之间隔多久落地。表现层的光刃时长按 seq 拉长，两者共用这个节奏。 */
-export const SEG_MS = 150;
 
 /** 一段伤害的预演结果：raw 是卡面段值，dealt 是真正打进去的血。 */
 export interface Hit {
@@ -235,11 +234,12 @@ interface SettleOpts {
   onCommit?: () => void;
   /** 全部段与尾部资源都落地之后才调用（解锁输入、推进胜负）。 */
   onDone?: () => void;
+  finishDelay?: number;
 }
 
 /**
  * 唯一执行器：答题出牌与敌人攻击共用。
- * 每段的 hp / block 写入和它的 dmg 事件在**同一个调度点**发生；
+ * 每段先发出手事件，在命中时写入 hp / block 并发命中事件；
  * instant 在本帧同步跑完，尾部资源在最后一段的飘字之后落地。
  */
 export function settle(s: Settlement, opts: SettleOpts = {}) {
@@ -273,7 +273,11 @@ export function settle(s: Settlement, opts: SettleOpts = {}) {
   for (const ev of s.events) emit(ev);
 
   const last = s.hits.length - 1;
-  if (hasHits) {
+  const foeAttack = s.target === 'hero' && s.hits.length > 0;
+  const timing = heroStrikeTiming(s.eff, s.hits.length);
+  const segmentDelay = foeAttack ? FOE_STRIKE_GAP_MS : timing.gap;
+  const impactDelay = foeAttack ? FOE_IMPACT_MS : hasHits ? timing.impact : 0;
+  if (hasHits || foeAttack) {
     let guardLeft = s.guardCap ?? G.block;
     const totalAbsorbed = s.hits.reduce((n, h) => n + h.absorbed, 0);
     s.hits.forEach((h, i) => {
@@ -282,7 +286,7 @@ export function settle(s: Settlement, opts: SettleOpts = {}) {
           const e = G.enemy;
           if (!e) return;
           const r = applyHit(e, h.raw, s.pierce);
-          emit({ t: 'dmg', n: r.dealt, absorbed: r.absorbed, eff: s.eff, seq: i });
+          emit({ t: 'dmg', n: r.dealt, absorbed: r.absorbed, seq: i });
           if (r.killed) {
             const got = healHp(rulesOf().healOnKill);
             if (got) {
@@ -292,8 +296,10 @@ export function settle(s: Settlement, opts: SettleOpts = {}) {
         } else {
           const absorbed = Math.max(0, Math.min(guardLeft, h.raw));
           guardLeft -= absorbed;
-          setBlock(guardLeft);
-          loseHp(h.raw - absorbed);
+          if (hasHits) {
+            setBlock(guardLeft);
+            loseHp(h.raw - absorbed);
+          }
           emit({
             t: 'enemyHit', n: h.raw - absorbed, absorbed,
             seq: i, times: s.hits.length, totalAbsorbed,
@@ -301,7 +307,18 @@ export function settle(s: Settlement, opts: SettleOpts = {}) {
         }
         if (i === last) checkPending();
       };
-      if (i === 0) land(); else after(i * SEG_MS, land);
+      const delay = i * segmentDelay;
+      const windup = () => {
+        if (foeAttack) {
+          emit({ t: 'enemyWindup', n: h.dealt, absorbed: h.absorbed,
+            seq: i, breaksWard: h.absorbed > 0 && h.absorbed === guardLeft });
+        } else {
+          emit({ t: 'heroWindup', raw: h.raw, n: h.dealt, absorbed: h.absorbed,
+            eff: s.eff, seq: i, hits: s.hits.length });
+        }
+      };
+      if (delay) after(delay, windup); else windup();
+      after(delay + impactDelay, land);
     });
   }
 
@@ -329,5 +346,6 @@ export function settle(s: Settlement, opts: SettleOpts = {}) {
   // 普通失误没有延后的状态写入；即时反应已落地，不为空结算再开一个计时器。
   const { blk, heal, hurt } = s.budget;
   if (s.wrong && !hasHits && blk <= 0 && heal <= 0 && hurt <= 0) return finish();
-  after(Math.max(last * SEG_MS, 0) + (s.wrong ? 220 : 60), finish);
+  const tail = opts.finishDelay ?? (foeAttack ? FOE_RECOVERY_MS : hasHits ? 60 : s.wrong ? 220 : 140);
+  after(Math.max(last * segmentDelay, 0) + impactDelay + tail, finish);
 }

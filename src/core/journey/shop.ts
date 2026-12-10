@@ -10,7 +10,7 @@ import { finishNode } from './nodes';
 import { acquireRelic, availableRelics } from './relics';
 
 export function openShop() {
-  const { stock, cardPrice, growthPrice, relicStock, relicPrice } = BAL.economy;
+  const { stock, cardPrice, growthPrice, relicPrice } = BAL.economy;
   const copies = deckCopies();
   const cap = rulesStatic().maxCopies;
   const cards = availableRewardCards().filter(({ id }) => (copies[id] ?? 0) < cap);
@@ -18,16 +18,15 @@ export function openShop() {
     ...shuffle(cards).slice(0, stock).map(({ id }) => ({
       k: 'card' as const, id, price: isGrowthCard(id) ? growthPrice : cardPrice,
     })),
-    ...shuffle(availableRelics()).slice(0, relicStock).map(({ id }) => ({ k: 'relic' as const, id, price: relicPrice })),
+    ...shuffle(availableRelics()).map(({ id }) => ({ k: 'relic' as const, id, price: relicPrice })),
   ];
   G.panel = { k: 'shop', offers };
 }
 
-export function shopOfferBlocker(offer: ShopOffer): 'sold' | 'copies' | 'owned' | 'relicLimit' | 'gold' | null {
+export function shopOfferBlocker(offer: ShopOffer): 'sold' | 'copies' | 'owned' | 'gold' | null {
   if (offer.sold) return 'sold';
   if (offer.k === 'relic') {
     if (G.powers.includes(offer.id) || !Object.hasOwn(POWER_BY_ID, offer.id)) return 'owned';
-    if (G.panel.k === 'shop' && G.panel.offers.some(o => o.k === 'relic' && o.sold)) return 'relicLimit';
   } else if ((deckCopies()[offer.id] ?? 0) >= rulesStatic().maxCopies) return 'copies';
   return G.gold < offer.price ? 'gold' : null;
 }

@@ -50,7 +50,7 @@ export function devJump() {
     enterNode(shop.key);
     return;
   }
-  if (d === 'rest') { startRun(); gotoStage(stageArg); G.panel = { k: 'rest' }; return; }
+  if (d === 'rest') { startRun(); gotoStage(stageArg); G.screen = 'rest'; G.panel = { k: 'rest' }; return; }
   // `?dev=event&ev=notebook`：指定事件。选牌类事件（旧笔记本 / 守夜人）才有
   // "打开面板 → 取消 → 回到事件"这条路径，冒烟测试要能稳定落到它上面。
   if (d === 'event') {
@@ -58,6 +58,7 @@ export function devJump() {
     gotoStage(stageArg);
     const want = new URLSearchParams(location.search).get('ev');
     const ev = EVENTS.find((e) => e.id === want) ?? EVENTS[0];
+    G.screen = 'event';
     G.panel = { k: 'event', ev };
     return;
   }

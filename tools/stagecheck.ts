@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { BAL, FOES, LINK_POWER, MODES, POWERS, STAGES, STAGE_ROWS, effSummaryOf } from '../src/core/model';
 import type { MapNode, NodeType, PowerId, Question } from '../src/core/model';
 import {
-  EVENTS, G, answer, askCard, canAsk, canPayHp, cancelPanel, ackCardGet, chooseEventOption, clearRun, defOf,
+  EVENTS, G, answer, askCard, canAsk, canPayHp, cancelPanel, ackCardGet, acknowledgeStageReward, chooseEventOption, clearRun, defOf,
   endTurn, forgetCard, intentText, requestSettle, submitCombo, toggleCard,
   runSaveFailed, runSaveInfo, saveRun, skipReward, takeCard, startBattle, startTurn, upgradeCard, openReward, openPowerDrop,
   loadQuestionBank, PACK, startRun, ackPower, mergePacks, genStage, floorOf,
@@ -330,6 +330,14 @@ G.pending = 'win';
 const bump = rulesOf().stageMaxHp;
 requestSettle();
 
+ok(G.stage === 1 && (!!panelOf('powerdrop') || !!panelOf('cardget')),
+  '首领奖励先在战斗界面展示，确认后才过幕');
+ok(G.gold === BAL.economy.start + BAL.economy.boss
+  && (panelOf('powerdrop')?.gold === BAL.economy.boss || !!panelOf('cardget')),
+  '击败过幕首领后金币与宝物奖励先展示');
+if (panelOf('powerdrop') || panelOf('cardget')) acknowledgeStageReward();
+if (panelOf('cardget')) acknowledgeStageReward();
+
 ok(G.stage === 2, `过幕后进入第 ${G.stage} 幕`);
 ok(G.hp === G.maxHp, `过幕回满血（${G.hp}/${G.maxHp}）`);
 // 过幕这一屏还会随机掉一个增益，其中只有书脊是当场加上限的（见 DROP_HP）。
@@ -351,14 +359,10 @@ ok(G.maxHp === 40 + bump + dropHp,
 }
 ok(G.map.length === STAGE_ROWS && G.pos === null, '换了一张新图，位置在入口');
 ok(G.screen === 'map', '过幕后回到地图而不是结算页');
-ok(G.panel.k === 'powerdrop', '幕 Boss 掉一个增益（拾取即生效）');
+ok(G.panel.k === 'none', '确认幕间奖励后关闭面板');
 ok(G.seen && Object.keys(G.seen).length === 0, '走过标记按幕清空');
 const gotPower = G.powers.length;
-ok(G.gold === BAL.economy.start + BAL.economy.boss && panelOf('powerdrop')?.gold === BAL.economy.boss,
-  '击败过幕首领：金币跨幕累加，增益面板显示收入');
-ackPower();
-ackCardGet();
-ok(G.panel.k === 'none', '领完奖励回到地图');
+ok(G.gold === BAL.economy.start + BAL.economy.boss, '过幕后金币余额保留');
 ok(gotPower === 1, `过幕真的拿到一个增益（${gotPower} 个）`);
 
 // ── 4. 终局 ──
@@ -958,24 +962,24 @@ function missGain(eff: string) {
     startRun(mode.id);
     ok(G.deck.length === 10 && G.deck.filter(id => id === 'base:strike').length === 4
       && G.deck.filter(id => id === 'base:guard').length === 4 && G.deck.filter(id => id === 'base:heavy').length === 2,
-    `${mode.name}：开局 4 张基础斩击、4 张基础格挡、2 张重击`);
+    `${mode.name}：开局 4 张活塞冲拳、4 张展开护板、2 张双联脉冲`);
     startBattle(G.map[0][0]);
     ok(G.hand.length === BAL.drawPerTurn && G.hand.every(isBasicId), `${mode.name}：首战不发固定联动牌，正常抽牌`);
   }
   // 基础牌不在 PACK，奖励与事件不会产出。
-  ok(!PACK.cards.some((c) => isBasicId(c.id)), '重击和其他基础牌都不进随机知识卡池');
+  ok(!PACK.cards.some((c) => isBasicId(c.id)), '基础牌不进随机知识卡池');
 
   const enemy = battle(1, 'shard');
   G.hand = ['base:heavy', 'base:heavy'];
   const before = enemy.hp;
   const stamina = G.stamina;
-  ok(planStrike('base:heavy').hits.join() === '10', '重击的卡面数值为单段 10 点伤害');
+  ok(planStrike('base:heavy').hits.join() === '4,4', '旧重击 ID 读取双联脉冲，两段各 4 点伤害');
   playCorrectAt(0);
-  ok(enemy.hp === before - 10 && G.stamina === stamina, '重击答对造成 10 点伤害，不消耗体力');
+  ok(enemy.hp === before - 8 && G.stamina === stamina, '双联脉冲答对造成 8 点伤害，不消耗体力');
   askCard(0);
   const q = panelOf('question')!;
   answer((q.view.answer + 1) % q.view.options.length);
-  ok(enemy.hp === before - 10 && G.stamina === stamina - 1, '重击答错不造成伤害，扣 1 点体力');
+  ok(enemy.hp === before - 8 && G.stamina === stamina - 1, '双联脉冲答错不造成伤害，扣 1 点体力');
 }
 
 // ── 10c. 精炼
@@ -983,9 +987,9 @@ function missGain(eff: string) {
 {
   startRun();
   const strikes = G.deck.filter((id) => id === 'base:strike');
-  ok(strikes.length === 4, `牌组里有 4 张基础斩击（${strikes.length}）`);
+  ok(strikes.length === 4, `牌组里有 4 张活塞冲拳（${strikes.length}）`);
   // 同名副本是同一个 id。
-  ok(new Set(strikes).size === 1, '四张基础斩击是同一个 id（没有 per-copy 状态）');
+  ok(new Set(strikes).size === 1, '四张活塞冲拳共用同一个卡牌 ID');
 
   // 精炼只改挑中的一张。
   G.panel = { k: 'event', ev: EVENTS.find((e) => e.id === 'notebook')! };
@@ -993,12 +997,12 @@ function missGain(eff: string) {
   const idx = G.deck.indexOf('base:strike');
   upgradeCard(idx);
   ok(G.deck[idx] === 'base:strike+', `挑中的那一张换成精炼 id（${G.deck[idx]}）`);
-  ok(statOf('base:strike+').atk === statOf('base:strike+').atk,
+  ok(statOf('base:strike+').atk === 9,
     `精炼后 ${statOf('base:strike+').atk} 伤（按这张牌的 up 算）`);
   ok(statOf('base:strike').atk === 4, `同名的另一张仍是 4 伤（${statOf('base:strike').atk}）`);
   const plain = G.deck.filter((id) => id === 'base:strike').length;
   ok(plain === 3, `另外三张基础斩击没被强化（${plain}/3 仍是白板）`);
-  ok(defOf('base:strike+').name === '基础斩击', '精炼版仍能还原出同一张卡面');
+  ok(defOf('base:strike+').name === '活塞冲拳', '精炼版仍能还原出同一张卡面');
 
   // 两张精炼版可以共存，不会叠成 ++。
   upgradeCard(G.deck.indexOf('base:strike'));
@@ -1120,7 +1124,7 @@ function missGain(eff: string) {
     ['wish', `${BAL.wishHp} 点生命`],
     ['spine', `最大生命 +${BAL.spineHp}`],
     ['exlibris', `获得 ${BAL.exlibrisCards} 张`],
-    ['slim', `移除 ${BAL.slimRemove} 张`],
+    ['slim', `移除至多 ${BAL.slimRemove} 张`],
     ['feather', `获得 ${BAL.featherBlock} 点格挡`],
     ['ink', `自伤减少 ${LINK_POWER.selfHpCut} 点`],
     ['archive', `获得 ${BAL.archiveBlock} 点格挡`],
@@ -1788,11 +1792,11 @@ function missGain(eff: string) {
   };
   G.pending = 'win';
   requestSettle();
+  if (panelOf('powerdrop') || panelOf('cardget')) acknowledgeStageReward();
+  if (panelOf('cardget')) acknowledgeStageReward();
   ok(G.maxHp === 40 + BAL.stageMaxHp + BAL.teaMaxHp + DROP_HP_GAINED(['tea']),
     `茶：过幕上限 +${BAL.stageMaxHp} +${BAL.teaMaxHp}`
     + `${DROP_HP_GAINED(['tea']) ? ` +${DROP_HP_GAINED(['tea'])}（掉落）` : ''}（40 → ${G.maxHp}）`);
-  if (panelOf('powerdrop')) ackPower();
-
   // 便签：选卡屏从三张变四张。
   startRun('test');
   G.powers = [];
@@ -1949,11 +1953,15 @@ function missGain(eff: string) {
 
   startRun('test');
   G.powers = ['slim'];
-  const basics0 = G.deck.filter((id) => isBasicId(baseIdOf(id))).length;
+  G.deck = ['base:strike', 'c04+', 'c04', 'c04', 'base:guard', 'base:guard+', 'c08'];
   applyInstant('slim');
-  const basics1 = G.deck.filter((id) => isBasicId(baseIdOf(id))).length;
-  ok(basics1 === basics0 - BAL.slimRemove,
-    `裁纸刀：基础牌 ${basics0} → ${basics1} 张（-${BAL.slimRemove}）`);
+  ok(G.deck.join() === 'base:strike,c04+,base:guard,base:guard+,c08',
+    '裁纸刀：同名牌优先移除未精炼副本，保留精炼牌和五张牌的下限');
+  applyInstant('slim');
+  ok(G.deck.length === 5, '裁纸刀：牌组只剩五张时不移除');
+  G.deck = ['base:strike', 'base:guard', 'c04', 'c08', 'c01', 'c02'];
+  applyInstant('slim');
+  ok(G.deck.length === 6, '裁纸刀：没有重复牌时保留整个牌组');
 
   startRun('test');
   G.deck = ['base:strike', 'c04', 'c04', 'base:guard+'];
@@ -2349,7 +2357,7 @@ function missGain(eff: string) {
   ok(resumeRun() && G.pos?.r === shop.r && G.pos?.i === shop.i && G.gold === 0 && G.deck[1] === offer.id,
     '离店后推进路线，余额与购买的牌一起保存');
 
-  const { relicPrice, relicStock } = BAL.economy;
+  const { relicPrice } = BAL.economy;
   const nonOwnedStock = (ids: PowerId[], gold: number) => {
     put({ ...base, gold, powers: POWERS.filter(p => !ids.includes(p.id)).map(p => p.id) });
     resumeRun();
@@ -2357,24 +2365,28 @@ function missGain(eff: string) {
     enterNode(shop.key);
     return panelOf('shop')!;
   };
-  const relicShop = nonOwnedStock(['board', 'spine'], relicPrice - 1);
+  const poorRelicShop = nonOwnedStock(['board'], relicPrice - 1);
+  const poorBoard = poorRelicShop.offers.findIndex(o => o.id === 'board');
+  ok(!buyShopOffer(poorBoard) && G.gold === relicPrice - 1 && !G.powers.includes('board'),
+    '金币不足时不能购买宝物');
+  const relicShop = nonOwnedStock(['board', 'spine'], relicPrice * 2);
   const relicOffers = relicShop.offers.filter(o => o.k === 'relic');
-  ok(relicOffers.length === relicStock && new Set(relicOffers.map(o => o.id)).size === relicStock
+  ok(relicOffers.length === 2 && new Set(relicOffers.map(o => o.id)).size === relicOffers.length
     && relicOffers.every(o => !G.powers.includes(o.id) && o.price === relicPrice),
-    '商店只陈列未持有的宝物，不重复摆货');
+    '商店陈列全部尚未拥有的宝物，不重复摆货');
   const board = relicShop.offers.findIndex(o => o.id === 'board');
   const other = relicShop.offers.findIndex(o => o.id === 'spine');
   const oldDraw = rulesOf().draw, oldHp = G.hp, oldMax = G.maxHp;
-  ok(!buyShopOffer(board) && G.gold === relicPrice - 1 && !G.powers.includes('board'),
-    '金币不足时不能购买宝物');
-  grantGold(1);
   ok(buyShopOffer(board) && G.powers.includes('board') && rulesOf().draw === oldDraw + BAL.boardDraw
-    && G.gold === 0 && G.deck.length === base.deck.length,
+    && G.gold === relicPrice && G.deck.length === base.deck.length,
     '常驻宝物买到立刻改变规则，不加入牌组');
-  grantGold(relicPrice);
   ok(!buyShopOffer(board) && G.gold === relicPrice, '已售宝物不能重复购买');
-  ok(shopOfferBlocker(relicShop.offers[other]) === 'relicLimit' && !buyShopOffer(other) && G.gold === relicPrice,
-    '每家店只允许购买一件宝物，即使仍有余额');
+  const hpBeforeSpine = G.hp, maxHpBeforeSpine = G.maxHp;
+  ok(shopOfferBlocker(relicShop.offers[other]) === null && buyShopOffer(other)
+    && G.powers.includes('spine') && G.gold === 0,
+    '同一家商店可以连续购买多件宝物');
+  ok(G.hp === hpBeforeSpine + BAL.spineHp && G.maxHp === maxHpBeforeSpine + BAL.spineHp,
+    '第二件拾取型宝物只执行一次效果');
   const spineShop = nonOwnedStock(['spine'], relicPrice);
   const spine = spineShop.offers.findIndex(o => o.id === 'spine');
   ok(buyShopOffer(spine) && G.hp === oldHp + BAL.spineHp && G.maxHp === oldMax + BAL.spineHp && G.gold === 0,
@@ -2949,6 +2961,10 @@ C) 3
   play([0, 1]);
   ok(expectHits(3, 6), '添锋只多一段，五页飞刃打 3×6');
 
+  e = setup(['c97', 'c19']);
+  play([0, 1]);
+  ok(expectHits(5, 4) && e.hp === 979, '三缸活塞替换高单段落锤：追加脉冲仍完整追加一段，合计 20 伤');
+
   for (const start of [['c85', 'c97'], ['c97', 'c85']]) {
     const ids = [...start, 'c84', 'c94'];
     e = setup(ids);
@@ -3048,7 +3064,7 @@ C) 3
   play([0]);
   ok(e.hp === 999 && e.block === 5 && lastFeedback()?.absorbed === 4, '普通攻击自然打掉格挡，无需独立卸甲');
   play([0]);
-  ok(e.hp === 986 && e.block === 5, '穿透直接伤血，不同时削减格挡');
+  ok(e.hp === 990 && e.block === 5, '穿甲探针直接伤血，不同时削减格挡');
 
   // 机制覆盖：prepare.blockMultiplier
   e = setup(['c00', 'c85', 'base:strike', 'c93', 'c84']);
@@ -3231,7 +3247,7 @@ C) 3
   const hurt = PACK.cards.find((c) => c.id === 'c87')!;
   G.hand = [hurt.id];
   playCorrect();
-  ok(G.hp === 57, `焚稿的自伤落到血量上（60 → ${G.hp}，应 57）`);
+  ok(G.hp === 57, `过热排气的自伤落到血量上（60 → ${G.hp}，应 57）`);
 
   // 档案盒：洗牌时补 2 点格挡。直接制造“抽牌堆空、弃牌堆有牌”的洗牌条件。
   G.powers = ['archive'];
@@ -3561,8 +3577,8 @@ C) 3
     G.node = G.map.at(-1)![0];
     G.pending = 'win';
     requestSettle();
-    if (panelOf('powerdrop')) ackPower();
-    if (panelOf('cardget')) ackCardGet(); // 随机掉落藏书票时还要确认附赠卡牌。
+    if (panelOf('powerdrop') || panelOf('cardget')) acknowledgeStageReward();
+    if (panelOf('cardget')) acknowledgeStageReward(); // 藏书票附赠卡牌确认后才进入下一幕。
     return panelOf('report')?.data;
   };
 

@@ -1,29 +1,24 @@
-import { g, roundRect, viewport, wrapText } from '../gfx/canvas';
-import { C, font, FONT_NUM, FONT_TITLE } from '../gfx/theme';
+import { g, viewport, wrapText } from '../gfx/canvas';
+import { ARCHIVE, C, font, FONT_NUM } from '../gfx/theme';
 import { iconAction, action, panel, text } from '../gfx/ui';
 import { hover, onBlock, onClick, onDismiss, consumeModalWheel } from '../input';
 import { jobTraceUrl, retryGeneration, type JobActivity, type JobState } from '../core/library';
 import { generationLabel, generationStep, jobFailureReason, jobsSnapshot, refreshJobsSoon, registerJobs } from './jobstate';
-import { DrawerMotion, reduceMotion } from '../gfx/motion';
-import { drawScribe, drawScribeAtWork, type ScribeAction, type SpiritKind } from '../gfx/art/scribe';
+import { DrawerMotion } from '../gfx/motion';
+import { drawScribe, scribeOf } from '../gfx/art/scribe';
+import { drawArtIcon } from '../gfx/art/icons';
 import type { ExitAction } from './exit-control';
-import { menuFace, menuFrame } from './overlay/common';
+import { menuFace, menuFrame, overflowAffordance, resetScroll, scrollArea } from './overlay/common';
 import { openCandidateReview } from './questioneditor';
 
 const DRAWER_WIDTH = 402;
 const rightEdge = () => viewport.x + viewport.w;
 const drawerLeft = () => rightEdge() - DRAWER_WIDTH - 24;
-const ROW_H = 80;
+const ROW_H = 72;
 const ROW_GAP = 8;
-const SPIRIT_NAMES = [
-  '墨墨', '焰豆', '泡泡', '青团', '栗子', '团团',
-  '小砚', '灯芯', '雨点', '苔苔', '豆沙', '卷卷',
-  '墨丸', '赤豆', '水滴', '芽芽', '松果', '糯米',
-  '乌云', '火苗', '浪花', '叶片', '山核', '圆仔',
-] as const;
 let opened = false;
 let selected = '';
-let listScroll = 0;
+const TASK_SCROLL = 'tasks:list';
 const retrying = new Set<string>();
 let retryError: { id: string; text: string } | undefined;
 const motion = new DrawerMotion();
@@ -32,7 +27,7 @@ export const taskbarOpen = () => motion.visible(opened);
 function openTaskbar() {
   if (opened) return;
   selected = '';
-  listScroll = 0;
+  resetScroll(TASK_SCROLL);
   opened = true;
   refreshJobsSoon();
 }
@@ -90,29 +85,7 @@ function drawHandle(running: number, onOpen: () => void) {
   iconAction(x, y, 76, 44, 'tasks', '后台任务', () => {
     if (opened) taskbarExit()?.run();
     else { onOpen(); openTaskbar(); }
-  }, { count: running || undefined });
-}
-
-function currentWork(job: JobState): { action: ScribeAction; label: string; active: boolean } {
-  const label = generationLabel(job);
-  if (job.state === 'done') return { action: 'bind', label, active: false };
-  if (job.state !== 'running') return { action: 'idle', label, active: false };
-  if (job.progress?.phase === 'commit' || job.progress?.phase === 'complete') {
-    return { action: 'bind', label: job.progress.label ?? label, active: job.progress.phase === 'commit' };
-  }
-  const latest = job.activity?.at(-1);
-  if (latest) {
-    if (!latest.active) {
-      const detail = latest.kind === 'source' ? `已读取《${latest.title}》` :
-        latest.kind === 'reviewed' ? `核验完成 · ${latest.passed} 道通过 · ${latest.rejected} 道拒绝` : label;
-      return { action: 'idle', label: detail, active: false };
-    }
-    if (latest.kind === 'index') return { action: 'read', label: '查找参考章节', active: true };
-    if (latest.kind === 'draft') return { action: 'draft', label: '构思题目中', active: true };
-    if (latest.kind === 'review') return { action: 'review', label, active: true };
-  }
-  if (generationStep(job) === 1) return { action: 'review', label, active: true };
-  return { action: 'idle', label: job.progress?.phase === 'starting' ? '准备中' : label, active: false };
+  }, { count: running || undefined, tooltip: !opened });
 }
 
 function activityLabel(event: JobActivity): string {
@@ -139,46 +112,39 @@ function drawActivity(job: JobState, x: number, y: number, w: number, limit: num
   });
 }
 
-function spiritOf(job: JobState): { name: string; kind: SpiritKind } {
-  let hash = 0;
-  for (const char of job.id) hash = (Math.imul(hash, 31) + char.charCodeAt(0)) >>> 0;
-  const kind = (hash % SPIRIT_NAMES.length) as SpiritKind;
-  return { name: SPIRIT_NAMES[kind], kind };
-}
-
 const taskOrigin = (job: JobState): string =>
   [job.trigger ? '自动补题' : '', job.name].filter(Boolean).join(' · ');
 
-function drawTaskRow(job: JobState, y: number, t: number, listY: number, listBottom: number) {
-  const x = drawerLeft() + 18;
-  const w = DRAWER_WIDTH - 36;
+function taskType(job: JobState) {
+  return job.taskType === 'plan' ? '文档处理' : job.taskType === 'review' ? '题目重审' : '出题';
+}
+
+function taskState(job: JobState) {
+  return job.taskType === 'plan' ? stateText(job.state) : generationLabel(job);
+}
+
+function drawTaskRow(job: JobState, y: number, listY: number, listBottom: number) {
+  const x = drawerLeft() + 24;
+  const w = DRAWER_WIDTH - 48;
   const top = Math.max(listY, y);
   const bottom = Math.min(listBottom, y + ROW_H);
   if (bottom <= top) return;
-  const agent = job.taskType !== 'plan';
-  const active = agent && job.state === 'running';
-  const spirit = agent ? spiritOf(job) : null;
+  const active = job.state === 'running';
   const lit = hover(x, top, w, bottom - top);
   menuFace(x, y, w, ROW_H, lit, active);
-  const tx = x + (agent ? 72 : 16);
-  const work = agent ? currentWork(job) : null;
-  if (spirit && work) {
-    if (active && work?.active) {
-      g.save();
-      g.translate(x + 36, y + 40);
-      g.scale(0.54, 0.54);
-      drawScribeAtWork(0, 0, work.action, t, spirit.kind, !reduceMotion());
-      g.restore();
-    } else {
-      drawScribe(x + 36, y + 40, 48, 'idle', t, spirit.kind);
-    }
+  if (job.taskType === 'plan') {
+    drawArtIcon('records', x + 36, y + 36, 24, C.ink2);
+  } else {
+    const scribe = scribeOf(job.id);
+    drawScribe(x + 36, y + 29, 72, active, scribe);
+    text(scribe.name, x + 36, y + 58, { size: 12, weight: 600, color: C.gold, align: 'center' });
   }
-  text(spirit?.name ?? '文档处理', tx, y + 22, { size: 13, weight: 600, color: agent ? C.gold : C.dim });
-  text(work?.label ?? stateText(job.state),
-    x + w - 16, y + 22, { size: 12, align: 'right', color: stateColor(job.state) });
-  text(job.title, tx, y + 43, { size: 14, weight: 600, maxW: x + w - 16 - tx });
-  const origin = taskOrigin(job);
-  if (origin) text(origin, tx, y + 63, { size: 11, color: C.dim, maxW: x + w - 16 - tx });
+  const tx = x + 72;
+  const right = x + w - 40;
+  text(job.title, tx, y + 24, { size: 16, weight: 600, maxW: right - tx });
+  text(taskOrigin(job) || taskType(job), tx, y + 49, { size: 12, color: C.dim, maxW: right - tx - 112 });
+  text(taskState(job), right, y + 49, { size: 13, align: 'right', color: stateColor(job.state), maxW: 104 });
+  drawArtIcon('forward', x + w - 20, y + 36, 18, lit ? C.ink : C.dim);
   onClick(x, top, w, bottom - top, () => openTaskDetail(job.id), `任务:${job.id}`);
 }
 
@@ -216,59 +182,60 @@ function drawGenerationProgress(job: JobState, x: number, y: number, w: number) 
   }
 }
 
-function drawDetail(job: JobState, y: number, t: number) {
+function drawDetail(job: JobState, y: number) {
   const x = drawerLeft() + 24;
   const w = DRAWER_WIDTH - 48;
-  if (job.taskType !== 'plan') {
-    const spirit = spiritOf(job);
-    const work = currentWork(job);
-    menuFace(x, y, w, 164);
-    g.save();
-    g.translate(x + w / 2, y + 56);
-    g.scale(1.28, 1.28);
-    drawScribeAtWork(0, 0, work.action, t, spirit.kind, work.active && !reduceMotion());
-    g.restore();
-    text(spirit.name, x + w / 2, y + 116, { size: 24, family: FONT_TITLE, align: 'center', color: C.gold });
-    text(work.label, x + w / 2, y + 144, { size: 14, align: 'center', color: stateColor(job.state) });
+  const origin = taskOrigin(job);
+  const tx = x + 106, tw = w - 122;
+  g.save();
+  g.font = font(18, 600);
+  const title = wrapText(job.title, tw);
+  g.restore();
+  const extra = title.length > 1 ? 22 : 0;
+  menuFace(x, y, w, 116 + extra);
+  if (job.taskType === 'plan') {
+    drawArtIcon('records', x + 52, y + 56 + extra / 2, 34, C.ink2);
+  } else {
+    const scribe = scribeOf(job.id);
+    drawScribe(x + 52, y + 49 + extra / 2, 122, job.state === 'running', scribe);
+    text(scribe.name, x + 52, y + 96 + extra / 2, { size: 16, weight: 600, color: C.gold, align: 'center' });
+  }
+  title.slice(0, 2).forEach((line, i) => text(i === 1 && title.length > 2 ? line + '…' : line,
+    tx, y + 29 + i * 22, { size: 18, weight: 600, maxW: tw }));
+  text(origin || taskType(job), tx, y + 54 + extra, { size: 13, color: C.dim, maxW: tw });
+  text(taskState(job), tx, y + 80 + extra, { size: 14, color: stateColor(job.state), maxW: tw });
+  if (job.state !== 'queued') text(elapsed(job.ms), tx, y + 100 + extra, { size: 12, color: C.dim });
 
-    text(job.title, x, y + 196, { size: 18, weight: 600, maxW: w });
-    const origin = taskOrigin(job);
-    if (origin) text(origin, x, y + 224, { size: 13, color: C.dim, maxW: w });
-    if (job.state !== 'queued') text((job.state === 'running' ? '已运行 ' : '耗时 ') + elapsed(job.ms),
-      x, y + (origin ? 248 : 224), { size: 12, color: C.dim });
-    drawGenerationProgress(job, x, y + 272, w);
+  y += extra;
+  if (job.taskType !== 'plan') {
+    drawGenerationProgress(job, x, y + 140, w);
 
     g.fillStyle = C.line;
-    g.fillRect(x, y + 360, w, 1);
+    g.fillRect(x, y + 224, w, 1);
     if (job.state === 'fail') {
       g.save();
       g.font = font(13);
       const lines = wrapText(jobFailureReason(job), w).slice(0, 4);
       g.restore();
-      lines.forEach((line, i) => text(line, x, y + 384 + i * 20, { size: 13, color: C.red }));
-      drawActivity(job, x, y + 388 + lines.length * 20, w, lines.length > 2 ? 1 : 2);
+      lines.forEach((line, i) => text(line, x, y + 248 + i * 20, { size: 13, color: C.red }));
+      drawActivity(job, x, y + 256 + lines.length * 20, w, lines.length > 2 ? 1 : 2);
     } else {
-      drawActivity(job, x, y + 384, w, job.retryOfJobId ? 5 : 6);
+      drawActivity(job, x, y + 248, w, 6);
     }
     return;
   }
-  text(stateText(job.state), x + w, y + 10, { size: 12, align: 'right', color: stateColor(job.state) });
-  text(job.title, x, y + 42, { size: 16, weight: 600, color: C.ink, maxW: w });
-  if (job.state !== 'queued') {
-    text((job.state === 'running' ? '已运行' : '耗时') + ' ' + elapsed(job.ms), x, y + 70, { size: 12, color: C.dim });
-  }
   if (job.progress) {
     const { completed, total, label } = job.progress;
-    text(`${completed}/${total}${label ? ` · ${label}` : ''}`, x, y + 98,
+    text(`${completed}/${total}${label ? ` · ${label}` : ''}`, x, y + 144,
       { size: 12, color: C.blue, maxW: w });
   }
   if (job.state === 'fail') {
     text(jobFailureReason(job),
-      x, y + 132, { size: 12, color: C.dim, maxW: w });
+      x, y + 176, { size: 13, color: C.red, maxW: w });
   }
 }
 
-function drawDrawer(t: number) {
+function drawDrawer() {
   const x = drawerLeft(), y = viewport.y + 78, w = DRAWER_WIDTH, h = viewport.h - 146;
   // Keep active work visible even when recent finished jobs would fill the drawer.
   const rows = jobsSnapshot();
@@ -281,11 +248,10 @@ function drawDrawer(t: number) {
   const running = jobs.filter((job) => job.state === 'running').length;
   const queued = jobs.filter((job) => job.state === 'queued').length;
   const summary = [running ? `${running} 项运行中` : '', queued ? `${queued} 项排队中` : ''].filter(Boolean).join(' · ');
-  menuFrame(x, y, w, h, '后台任务', { sub: summary, exit: taskbarExit(), pad: 24, compact: true });
-
   const selectedJob = jobs.find((job) => job.id === selected);
+  menuFrame(x, y, w, h, '后台任务', { sub: selectedJob ? undefined : summary, exit: taskbarExit(), pad: 24, compact: true });
   if (selectedJob) {
-    drawDetail(selectedJob, y + 100, t);
+    drawDetail(selectedJob, y + 100);
     if (selectedJob.taskType === 'generate' && (selectedJob.state === 'done' || selectedJob.state === 'fail')) {
       action(x + w - 117, y + h - 146, 94, 34, '候选题复核', () => void openCandidateReview(selectedJob.id), 'ghost', { size: 12 });
     }
@@ -325,23 +291,19 @@ function drawDrawer(t: number) {
     return;
   }
 
-  const listY = y + 94;
-  const listH = h - 112;
+  const listX = x + 24, listY = y + 96;
+  const listW = w - 48, listH = h - 120;
   const contentH = jobs.length * (ROW_H + ROW_GAP) - ROW_GAP;
-  const maxScroll = Math.max(0, contentH - listH);
-  const wheel = consumeModalWheel();
-  listScroll = Math.max(0, Math.min(maxScroll, listScroll + (hover(x + 8, listY, w - 16, listH) ? wheel * 0.7 : 0)));
-  g.save();
-  roundRect(x + 8, listY, w - 16, listH, 4);
-  g.clip();
-  jobs.forEach((job, i) => drawTaskRow(job, listY + i * (ROW_H + ROW_GAP) - listScroll, t, listY, listY + listH));
-  g.restore();
+  const view = scrollArea(listX, listY, listW, listH, contentH, TASK_SCROLL, consumeModalWheel());
+  jobs.forEach((job, i) => drawTaskRow(job, view.y + i * (ROW_H + ROW_GAP), listY, listY + listH));
+  view.restore();
+  overflowAffordance(view, listX, listW, { fill: ARCHIVE.panel });
 }
 
-export function drawTaskbar(dt: number, t: number, onOpen: () => void, showHandle = true) {
+export function drawTaskbar(dt: number, onOpen: () => void, showHandle = true) {
   const jobs = jobsSnapshot();
   const pending = jobs.filter((job) => job.state === 'running' || job.state === 'queued').length;
-  if (taskbarOpen()) onDismiss(viewport.x, viewport.y, viewport.w, viewport.h, () => closeTaskbar(), '任务抽屉遮罩');
+  if (opened) onDismiss(viewport.x, viewport.y, viewport.w, viewport.h, () => closeTaskbar(), '任务抽屉遮罩');
   if (showHandle) drawHandle(pending, onOpen);
-  motion.draw(opened, dt, 1, () => drawDrawer(t));
+  motion.draw(opened, dt, 1, drawDrawer);
 }

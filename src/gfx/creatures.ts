@@ -376,6 +376,33 @@ export function drawHeroWard(o: CreaturePose, motion: HeroWardMotion) {
 }
 
 /** 缸体埋入背部机壳，只有活塞杆和端盖往复。 */
+export function drawHeroPiston(extension: number) {
+  const bronze = MAT.bronze;
+  const steel = MAT.steel;
+  layer(0, 0, 0, () => {
+    cut('M-2 -10 L2 -10 L2 0 L-2 0Z', steel[2], steel[3], 0.75, 0.12);
+    line('M-0.8 -9 L-0.8 -1', steel[3], 0.8);
+  }, 1, extension / 10);
+  layer(0, -extension, 0, () => {
+    cut('M-4.4 -1 L-2.8 -3 L2.7 -3 L4.4 -1 L3.7 2 L-3.7 2Z',
+      bronze[2], bronze[4], 0.85, 0.17);
+    line('M-2 -0.5 L2 -0.5', bronze[0], 0.8);
+  });
+  cut('M-5 -2 L4.6 -2 L5 1 L3.6 6 L-3.6 6 L-5 2Z',
+    bronze[1], bronze[3], 0.95, 0.19);
+  cut('M-4 -2 L4 -2 L3 0 L-3 0Z', steel[0], bronze[3], 0.7, 0);
+}
+
+export function drawHeroExhaust() {
+  const bronze = MAT.bronze;
+  cut('M12 18 L6 18 Q0 17 -1 11 L-3 2 L3 0 L5 10 Q6 12 10 11 L13 11Z',
+    bronze[1], bronze[3], 0.95, 0.16);
+  layer(0, 0, -0.32, () => {
+    cut('M-4.3 0 L4.3 0 L3.5 3 L-3.5 3Z', bronze[2], bronze[3], 0.8, 0.12);
+    cut('M-4.3 0 Q0 -3 4.3 0 Q0 2.6 -4.3 0Z', MAT.steel[0], bronze[4], 0.7, 0);
+  });
+}
+
 function drawHeroEngine(t: number, motion: number) {
   const bronze = MAT.bronze;
   const steel = MAT.steel;
@@ -385,12 +412,7 @@ function drawHeroEngine(t: number, motion: number) {
     { x: -26, y: -38, height: 12, delay: 0.12 },
     { x: -17, y: -41, height: 10, delay: 0 },
   ];
-  cut('M-33 -25 L-39 -25 Q-45 -26 -46 -32 L-48 -41 L-42 -43 L-40 -33 Q-39 -31 -35 -32 L-32 -32Z',
-    bronze[1], bronze[3], 0.95, 0.16);
-  layer(HERO_EXHAUST.x, HERO_EXHAUST.y, -0.32, () => {
-    cut('M-4.3 0 L4.3 0 L3.5 3 L-3.5 3Z', bronze[2], bronze[3], 0.8, 0.12);
-    cut('M-4.3 0 Q0 -3 4.3 0 Q0 2.6 -4.3 0Z', steel[0], bronze[4], 0.7, 0);
-  });
+  layer(HERO_EXHAUST.x, HERO_EXHAUST.y, 0, drawHeroExhaust);
   cut('M-39 -31 L-29 -40 L-16 -44 L-8 -39 L-12 -24 L-23 -11 L-32 -11 L-40 -20Z',
     steel[0], steel[2], 1.15, 0.24);
   cut('M-37 -30 L-25 -38 L-20 -36 L-21 -29 L-34 -20 L-37 -22Z',
@@ -400,20 +422,7 @@ function drawHeroEngine(t: number, motion: number) {
     const lift = heroBreath(t - delay);
     const pump = heroPistonStroke(run - delay);
     const extension = height + (3.4 * lift + 4.7 * pump) * motion;
-    layer(x, y, -0.24, () => {
-      layer(0, 0, 0, () => {
-        cut('M-2 -10 L2 -10 L2 0 L-2 0Z', steel[2], steel[3], 0.75, 0.12);
-        line('M-0.8 -9 L-0.8 -1', steel[3], 0.8);
-      }, 1, extension / 10);
-      layer(0, -extension, 0, () => {
-        cut('M-4.4 -1 L-2.8 -3 L2.7 -3 L4.4 -1 L3.7 2 L-3.7 2Z',
-          bronze[2], bronze[4], 0.85, 0.17);
-        line('M-2 -0.5 L2 -0.5', bronze[0], 0.8);
-      });
-      cut('M-5 -2 L4.6 -2 L5 1 L3.6 6 L-3.6 6 L-5 2Z',
-        bronze[1], bronze[3], 0.95, 0.19);
-      cut('M-4 -2 L4 -2 L3 0 L-3 0Z', steel[0], bronze[3], 0.7, 0);
-    });
+    layer(x, y, -0.24, () => drawHeroPiston(extension));
   }
 }
 

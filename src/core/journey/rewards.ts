@@ -84,7 +84,8 @@ function afterReward() {
 }
 
 /** 幕间掉落。过幕时节点已经没了，所以单独一个入口。 */
-export function openPowerDrop(gold?: number) {
+export function openPowerDrop(gold?: number, nextStageGold?: number) {
   const got = dropRelic();
-  if (got) G.panel = { k: 'powerdrop', id: got.id, cards: got.cards, gold };
+  if (got) G.panel = { k: 'powerdrop', id: got.id, cards: got.cards, gold, nextStageGold };
+  return !!got;
 }

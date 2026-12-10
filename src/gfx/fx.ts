@@ -7,6 +7,8 @@ import { clamp01, easeOut } from './geom';
 import { reduceMotion } from './motion';
 import { playBattleSound } from './battle-audio';
 import { ENEMY_ATTACK, type EnemyAttackStyle } from './foes/motion';
+import { FOE_IMPACT_MS, FOE_JAM_GAP_MS, FOE_RECOVERY_MS, foeActionTime } from '../core/combat/foe-timing';
+import { heroStrikeTiming } from '../core/combat/hero-timing';
 
 /**
  * 表现层的"后果"。逻辑层只发事件，怎么演由这里决定：
@@ -118,7 +120,7 @@ function shieldPrint(x: number, y: number, size: number) {
 }
 
 /* ── 打击 ── */
-/* 蓄力 → 冲出 → 光弧 → 命中 → 击退。逻辑已结算完，这里只补演出。 */
+/* 蓄力 → 冲出 → 光弧 → 命中 → 击退。战斗内的命中由结算事件同步。 */
 
 export type StrikeKind = 'strike' | 'pierce' | 'guard' | 'drain' | 'chain' | 'focus';
 
@@ -128,10 +130,13 @@ interface WardHit { edge: () => WardEdge; breaks: boolean }
 
 interface Strike {
   t: number;
+  windup: number;
   release: number;
   fly: number;
+  waveScale: number;
   /** 光刃是否已经落地（落地只演一次） */
   landed: boolean;
+  synced: boolean;
   /** 攻击离开出招部位后固定起点。 */
   a: Vec;
   follow: (() => Vec) | null;
@@ -155,6 +160,7 @@ interface Strike {
 const strikes: Strike[] = [];
 
 let heroAttackT = 9;
+let heroAttackTimeScale = 1;
 let heroAttackFrom = { charge: 0, sweep: 0 };
 let heroHurtT = 9;
 let heroHurtFrom = 0.32;
@@ -164,10 +170,8 @@ let eLungeFrom = 0;
 let eStrikeStyle: EnemyAttackStyle = 'slash';
 let eStrikeIndex = 0;
 let eStrikePreviousIndex = 0;
-let eStrikeLeadIn = 0;
-const ENEMY_SINGLE_LEAD_IN = 0.052;
-const ENEMY_CHAIN_SETTLE = 0.025;
-const ENEMY_RELEASE_HOLD = 0.022;
+const ENEMY_CHAIN_SETTLE = 0.036;
+const ENEMY_RELEASE_HOLD = 0.04;
 let eKnock = 0;
 let eFlash = 0;
 let hFlash = 0;
@@ -220,10 +224,10 @@ export function heroWardMotion() {
     still: reduceMotion(),
   };
 }
-const HERO_WINDUP = 0.075;
-const HERO_RELEASE = 0.127;
-const HERO_FOLLOW_THROUGH = 0.167;
-const HERO_RECOVERY = 0.37;
+const HERO_WINDUP = 0.065;
+const HERO_RELEASE = 0.108;
+const HERO_FOLLOW_THROUGH = 0.144;
+const HERO_RECOVERY = 0.295;
 
 function smoothProgress(progress: number): number {
   const k = clamp01(progress);
@@ -262,8 +266,7 @@ export function heroMotion() {
 export function enemyLunge(): number {
   const t = eLungeT;
   const timing = ENEMY_ATTACK[eStrikeStyle];
-  const windup = timing.windup + eStrikeLeadIn;
-  const release = timing.release + eStrikeLeadIn;
+  const { windup, release } = timing;
   const start = enemyChainSettle();
   if (t < start) return eLungeFrom * (1 - smoothProgress(t / start));
   const from = start > 0 ? 0 : eLungeFrom;
@@ -285,13 +288,13 @@ export const playerStrikeActive = () => eFlash > 0 || strikes.some((s) => s.targ
 export const enemyFlash = () => eFlash;
 export const heroFlash = () => hFlash;
 
-const GUARD_DUR = 0.52;
+const GUARD_DUR = 0.41;
 
-function guardPose(t: number, power: number, lunge: number) {
+function guardPose(t: number, power: number, lunge: number, duration = GUARD_DUR) {
   const rest = power * 0.32 * (1 - Math.max(0, lunge));
-  if (t >= GUARD_DUR) return rest;
+  if (t >= duration) return rest;
   const raise = Math.min(1, t / 0.09);
-  const lower = Math.min(1, (GUARD_DUR - t) / 0.23);
+  const lower = Math.min(1, (duration - t) / 0.23);
   return rest + (1 - rest) * raise * lower;
 }
 
@@ -304,7 +307,7 @@ export function heroGuard(lunge = heroMotion().lunge) {
   }
   return pose;
 }
-export const enemyGuard = () => guardPose(enemyGuardT, wardPower('enemy'), enemyLunge());
+export const enemyGuard = () => guardPose(enemyGuardT, wardPower('enemy'), enemyLunge(), foeActionTime('def', 0) / 1000);
 
 export function heroBlock(at: Vec, n: number, showFx: boolean) {
   heroGuardT = 0;
@@ -312,7 +315,7 @@ export function heroBlock(at: Vec, n: number, showFx: boolean) {
 }
 
 /**
- * 一次打击。dmg 只用于命中反馈，血量在逻辑层已经扣过了。
+ * 一次打击。光弧按原始段值绘制，命中时按实际扣血与格挡显示反馈。
  */
 export function attack(o: {
   from: Vec;
@@ -320,6 +323,8 @@ export function attack(o: {
   color?: string;
   dmg?: number;
   absorbed?: number;
+  raw?: number;
+  hits?: number;
   target?: 'enemy' | 'hero';
   kind?: StrikeKind;
   /** 同一手第几段，用来错开飘字 */
@@ -332,20 +337,24 @@ export function attack(o: {
   /** 被格挡全挡下：只画盾环和「全挡下」，不画受伤 */
   blocked?: boolean;
   enemyStyle?: EnemyAttackStyle;
-  enemyTimes?: number;
+  synced?: boolean;
 }) {
   const target = o.target ?? 'enemy';
   const kind = o.kind ?? 'strike';
   const player = target === 'enemy';
   const enemyStyle = o.enemyStyle ?? 'slash';
   const enemyAttack = ENEMY_ATTACK[enemyStyle];
-  const leadIn = (o.enemyTimes ?? 1) === 1 ? ENEMY_SINGLE_LEAD_IN : 0;
-  const release = player ? HERO_RELEASE : enemyAttack.release + leadIn;
-  const fly = player ? (kind === 'pierce' ? 0.205 : 0.255) : release + enemyAttack.travel;
+  const timing = heroStrikeTiming(kind, o.hits ?? 1);
+  const windup = HERO_WINDUP * timing.timeScale;
+  const release = player ? HERO_RELEASE * timing.timeScale : enemyAttack.release;
+  const fly = (player ? timing.impact : FOE_IMPACT_MS) / 1000;
+  const raw = o.raw ?? (o.dmg ?? 0) + (o.absorbed ?? 0);
   strikes.push({
-    t: 0, release,
-    fly,
+    t: 0, windup, release, fly,
+    // 大伤害继续增大光弧，极高加成时逐渐趋缓，避免光弧盖过战场。
+    waveScale: 2 - 1.28 / (1 + raw / 12),
     landed: false,
+    synced: o.synced ?? false,
     a: { ...o.from },
     follow: o.follow ?? null,
     wristTrail: player && o.follow && !reduceMotion() ? [] : null,
@@ -365,12 +374,12 @@ export function attack(o: {
   if (player) {
     heroAttackFrom = heroAttackPose();
     heroAttackT = 0;
+    heroAttackTimeScale = timing.timeScale;
   } else {
     eLungeFrom = enemyLunge();
     eStrikePreviousIndex = enemyStrikeIndex();
     eStrikeStyle = enemyStyle;
     eStrikeIndex = o.seq ?? 0;
-    eStrikeLeadIn = leadIn;
     eLungeT = 0;
   }
 }
@@ -413,7 +422,8 @@ function land(s: Strike) {
     }
     eKnock = stopped ? 0.28 : 1;
     eFlash = stopped ? 0 : 1;
-    slash(x, y, s.seq % 2 ? Math.PI / 3 : -Math.PI / 3, stopped ? PRINT.ward : '#c6fff3', stopped ? 105 : 165);
+    slash(x, y, s.seq % 2 ? Math.PI / 3 : -Math.PI / 3, stopped ? PRINT.ward : '#c6fff3',
+      (stopped ? 105 : 165) * s.waveScale);
     burst(x, y, stopped ? PRINT.ward : s.color, 15, { speed: 295, size: 4.5, grav: 280 });
     if (!stopped) burst(x, y, PRINT.parchment, 6, { speed: 210, size: 3, grav: 240 });
     shake(stopped ? 3 : 7);
@@ -479,20 +489,20 @@ const debris: Debris[] = [];
 let poseKind: EnemyActKind = 'atk';
 let poseAt: Vec = { x: 0, y: 0 };
 let poseT = 9;
-const POSE_DUR = 0.62;
+let poseDuration = 0.62;
 
 /** 敌人当前动作的进度 0..1；没在演时返回 null。battle.ts 拿它做身体倾斜、缩放。 */
 export function enemyPose(): { k: EnemyActKind; p: number } | null {
-  return poseT >= POSE_DUR ? null : { k: poseKind, p: poseT / POSE_DUR };
+  return poseT >= poseDuration ? null : { k: poseKind, p: poseT / poseDuration };
 }
 
 /**
  * 敌人还在出手。core 的 endTurn 是同步的，不压住抽牌动画两拨飞行物会叠成一团。
  */
-export const enemyBusy = () => poseT < POSE_DUR;
+export const enemyBusy = () => poseT < poseDuration;
 
 /** 还在演的敌人动作单元数：冒烟测试靠它确认"敌人真的动了"，而不是只看数值变了。 */
-export const enemyActCount = () => debris.length + (poseT < POSE_DUR ? 1 : 0)
+export const enemyActCount = () => debris.length + (enemyBusy() ? 1 : 0)
   + strikes.filter((s) => s.target === 'hero').length;
 
 export interface EnemyActSpec {
@@ -505,18 +515,16 @@ export interface EnemyActSpec {
   discard: Vec;
 }
 
-/**
- * 敌人一段攻击的演出。core 的执行器在每一段扣血的同刻发一个 enemyHit，
- * 这里只画这一段：节拍由 `SEG_MS` 决定，表现层不再自己排 `setTimeout`。
- */
+/** 蓄力和飞行从 windup 开始，实际回合的命中反馈随扣血事件触发。 */
 export function enemyStrike(o: {
-  n: number; absorbed: number; seq: number; times: number; breaksWard?: boolean; style: EnemyAttackStyle;
+  n: number; absorbed: number; seq: number; synced?: boolean; breaksWard?: boolean; style: EnemyAttackStyle;
   from: Vec; follow: (lunge: number, strikeIndex: number) => Vec;
   hitTo: () => Vec; guardedTo: () => WardEdge;
 }): number {
   poseKind = 'atk';
   poseAt = { ...o.from };
   poseT = 0;
+  poseDuration = (FOE_IMPACT_MS + FOE_RECOVERY_MS) / 1000;
   // 扣血为 0 但确实有格挡吸收，才是"全挡下"；伤害本来就 0 的情况不算。
   const blocked = o.n === 0 && o.absorbed > 0;
   const followTarget = blocked ? o.guardedTo : o.hitTo;
@@ -535,9 +543,22 @@ export function enemyStrike(o: {
     seq: o.seq,
     blocked,
     enemyStyle: o.style,
-    enemyTimes: o.times,
+    synced: o.synced,
   });
-  return 0.5;
+  return poseDuration;
+}
+
+export function resolveStrike(target: Strike['target'], seq: number, hit?: { n: number; absorbed: number }) {
+  const strike = strikes.find(s => s.target === target && s.synced && s.seq === seq && !s.landed);
+  if (!strike) return;
+  if (hit) {
+    strike.dmg = hit.n;
+    strike.absorbed = hit.absorbed;
+  }
+  strike.t = strike.fly;
+  strike.b = strike.followTarget?.() ?? strike.b;
+  strike.landed = true;
+  land(strike);
 }
 
 /** 编排一次敌人非攻击动作，返回演完要多久 —— 调用方拿这个数锁输入。 */
@@ -546,18 +567,19 @@ export function enemyAct(o: EnemyActSpec): number {
   poseAt = { ...o.from };
   poseT = 0;
   const { from } = o;
+  poseDuration = foeActionTime(o.k, o.n) / 1000;
 
   if (o.k === 'def') {
     enemyGuardT = 0;
     gainBlock(from.x - 128, from.y - 14, o.n);
-    return 0.55;
+    return poseDuration;
   }
 
   if (o.k === 'jam') {
     const n = Math.max(1, Math.round(o.n));
     for (let i = 0; i < n; i++) {
       debris.push({
-        t: 0, delay: i * 0.13, fly: 0.5,
+        t: 0, delay: i * FOE_JAM_GAP_MS / 1000, fly: 0.28,
         a: { x: from.x - 60, y: from.y - 20 },
         b: { x: o.discard.x, y: o.discard.y },
         arc: 190 + Math.random() * 90,
@@ -566,29 +588,26 @@ export function enemyAct(o: EnemyActSpec): number {
       });
     }
     shake(4);
-    return 0.7 + (n - 1) * 0.13;
+    return poseDuration;
   }
 
   if (o.k === 'buff') {
-    ring(from.x, from.y, withAlpha(C.red, 0.55), 180, 0.5);
-    ring(from.x, from.y, withAlpha(C.orange, 0.4), 240, 0.65);
-    burst(from.x, from.y + 100, C.orange, 28, { speed: 150, size: 5, grav: -240, life: 0.75 });
+    ring(from.x, from.y, withAlpha(C.red, 0.55), 180, 0.44);
+    ring(from.x, from.y, withAlpha(C.orange, 0.4), 240, 0.57);
+    burst(from.x, from.y + 100, C.orange, 28, { speed: 150, size: 5, grav: -240, life: 0.54 });
     floatText(from.x, from.y - 70, `攻击 +${o.n}`, C.orange, 36, { vy: -55, weight: 700 });
     shake(5);
-    return 0.6;
+    return poseDuration;
   }
 
-  // calm：第一回合的观察期。敌人没出手也得让玩家看见"它忍住了"，
-  // 否则会以为敌人卡住了，或者以为下次点结束回合会连挨两下。
-  ring(from.x, from.y, withAlpha(C.cyan, 0.32), 165, 0.7);
-  floatText(from.x, from.y - 70, '观察中…', C.cyan, 28, { vy: -34, weight: 600 });
-  return 0.5;
+  ring(from.x, from.y, withAlpha(C.cyan, 0.32), 165, poseDuration);
+  return poseDuration;
 }
 
 /* ── 更新与绘制 ───────────────────────────────────────────── */
 
 export function update(dt: number) {
-  heroAttackT = Math.min(9, heroAttackT + dt);
+  heroAttackT = Math.min(9, heroAttackT + dt / heroAttackTimeScale);
   heroHurtT = Math.min(9, heroHurtT + dt);
   heroBraceT = Math.min(9, heroBraceT + dt);
   heroWardHitT = Math.min(9, heroWardHitT + dt);
@@ -614,12 +633,13 @@ export function update(dt: number) {
     const s = strikes[i];
     const before = s.t;
     s.t += dt;
+    if (s.synced && !s.landed) s.t = Math.min(s.t, s.fly);
     const release = before < s.release && s.t >= s.release;
     if (!s.landed) {
       if (s.follow) {
-        if (s.wristTrail && before < HERO_WINDUP && s.t >= HERO_WINDUP) s.wristTrail.push(s.a);
+        if (s.wristTrail && before < s.windup && s.t >= s.windup) s.wristTrail.push(s.a);
         s.a = s.follow();
-        if (s.wristTrail && s.t >= HERO_WINDUP) s.wristTrail.push(s.a);
+        if (s.wristTrail && s.t >= s.windup) s.wristTrail.push(s.a);
       }
       if (s.followTarget) s.b = s.followTarget();
     }
@@ -627,7 +647,7 @@ export function update(dt: number) {
       s.follow = null;
       if (s.target === 'enemy' && (s.dmg > 0 || s.absorbed > 0)) playBattleSound('thrust', s.dmg + s.absorbed, s.seq);
     }
-    if (!s.landed && s.t >= s.fly) { s.landed = true; land(s); }
+    if (!s.synced && !s.landed && s.t >= s.fly) { s.landed = true; land(s); }
     if (s.t > s.fly + 0.26) strikes.splice(i, 1);
   }
   for (let i = debris.length - 1; i >= 0; i--) {
@@ -679,7 +699,7 @@ export function drawFlash() {
 
 /** 光弧以弯月形离手，扫过的方向留下一道短拖影。 */
 function drawHeroArc(s: Strike) {
-  const trailFade = 1 - clamp01((s.t - HERO_RELEASE) / 0.075);
+  const trailFade = 1 - clamp01((s.t - s.release) / 0.075);
   if (s.wristTrail && s.wristTrail.length > 1 && trailFade > 0) {
     const first = s.wristTrail[0];
     const last = s.wristTrail[s.wristTrail.length - 1];
@@ -699,17 +719,17 @@ function drawHeroArc(s: Strike) {
     g.stroke();
     g.restore();
   }
-  if (s.t < HERO_RELEASE) return;
+  if (s.t < s.release) return;
   const fade = 1 - clamp01((s.t - s.fly) / 0.14);
   if (fade <= 0) return;
-  const p = clamp01((s.t - HERO_RELEASE) / (s.fly - HERO_RELEASE));
+  const p = clamp01((s.t - s.release) / (s.fly - s.release));
   const progress = p * (1.25 - 0.25 * p);
   const at = bezPath(s, progress);
   const tangent = bezPath(s, progress + 0.015);
   const angle = Math.atan2(tangent.y - at.y, tangent.x - at.x);
-  const reach = (s.kind === 'pierce' ? 24 : 50) * (0.62 + 0.38 * easeOut(p));
+  const reach = 50 * s.waveScale * (0.62 + 0.38 * easeOut(p));
   const sweep = reach * 0.57;
-  const thickness = reach * 0.37;
+  const thickness = reach * (s.kind === 'pierce' ? 0.23 : 0.37);
 
   g.save();
   g.translate(at.x, at.y);
@@ -729,7 +749,7 @@ function drawHeroArc(s: Strike) {
   g.moveTo(-sweep * 1.38, -reach);
   g.quadraticCurveTo(sweep, 0, -sweep, reach);
   g.strokeStyle = withAlpha('#dcfff6', 0.94 * fade);
-  g.lineWidth = s.kind === 'pierce' ? 1.8 : 2.4;
+  g.lineWidth = (s.kind === 'pierce' ? 1.8 : 2.4) * s.waveScale;
   g.lineCap = 'round';
   g.shadowColor = '#52ebdc';
   g.shadowBlur = 8;
@@ -1017,12 +1037,13 @@ export function clearFx() {
   flashA = 0;
   poseT = 9;
   heroAttackT = 9;
+  heroAttackTimeScale = 1;
   heroAttackFrom = { charge: 0, sweep: 0 };
   heroHurtT = 9;
   heroHurtFrom = 0.32;
   heroBraceT = 9;
   eLungeT = 9;
-  eLungeFrom = eStrikeIndex = eStrikePreviousIndex = eStrikeLeadIn = 0;
+  eLungeFrom = eStrikeIndex = eStrikePreviousIndex = 0;
   eStrikeStyle = 'slash';
   heroGuardT = 9;
   enemyGuardT = 9;

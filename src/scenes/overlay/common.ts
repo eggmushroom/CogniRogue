@@ -1,5 +1,5 @@
 import { g, roundRect, VH, VW } from '../../gfx/canvas';
-import { ARCHIVE, C, UI_EDGE, withAlpha } from '../../gfx/theme';
+import { ARCHIVE, C, font, UI_EDGE, withAlpha } from '../../gfx/theme';
 import { bar, paperLabel, text } from '../../gfx/ui';
 import { paperFace, paperSurface } from '../../gfx/foreground';
 import { drawArtIcon, type ArtIconName } from '../../gfx/art/icons';
@@ -37,15 +37,22 @@ export function heading(s: string, x: number, y: number, sub?: string, maxW?: nu
 
 /** 题名和返回按钮共用一行，标题下的细线划开内容。 */
 export function menuFrame(x: number, y: number, w: number, h: number, title: string,
-  { sub, exit = panelExit(), pad = MENU_PAD, compact = false }: {
-    sub?: string; exit?: ExitAction | null; pad?: number; compact?: boolean;
+  { sub, aside, exit = panelExit(), pad = MENU_PAD, compact = false }: {
+    sub?: string; aside?: string; exit?: ExitAction | null; pad?: number; compact?: boolean;
   } = {},
 ) {
   paperSurface(x, y, w, h);
   const leftExit = exit?.kind === 'back' || exit?.side === 'left';
   const titleInset = leftExit ? Math.max(pad, 76) : pad;
   const titleW = w - titleInset - (exit && !leftExit ? Math.max(pad, 76) : pad);
-  paperLabel(title, x + titleInset, y + 44, compact ? 20 : 26, titleW);
+  const titleX = x + titleInset;
+  const asideGap = 16;
+  g.save();
+  g.font = font(16);
+  const asideW = aside ? Math.min(titleW * .42, Math.ceil(g.measureText(aside).width) + 4) : 0;
+  g.restore();
+  const labelW = paperLabel(title, titleX, y + 44, compact ? 20 : 26, titleW - (asideW ? asideGap + asideW : 0));
+  if (aside) text(aside, titleX + labelW + asideGap, y + 44, { size: 16, color: C.ink2, maxW: asideW });
   if (sub) text(sub, x + pad, y + (compact ? 68 : 77), {
     size: compact ? 13 : 16, color: C.ink2, maxW: w - pad * 2,
   });

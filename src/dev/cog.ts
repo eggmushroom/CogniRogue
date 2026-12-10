@@ -120,7 +120,7 @@ export function installCog(hooks: CogHooks) {
       if (k === 'atk') {
         const absorbed = taken === 0 ? 12 : 0;
         const dur = FX.enemyStrike({
-          n: taken, absorbed, seq: 0, times: 1, style: enemyAttackStyle(), from, follow: enemyHand, hitTo: heroHitTarget, guardedTo: heroWardTarget,
+          n: taken, absorbed, seq: 0, style: enemyAttackStyle(), from, follow: enemyHand, hitTo: heroHitTarget, guardedTo: heroWardTarget,
         });
         hooks.holdEnemy(dur);
         return;

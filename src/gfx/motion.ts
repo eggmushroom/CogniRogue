@@ -5,31 +5,32 @@ import { inputScope } from '../input';
 
 const preference = window.matchMedia('(prefers-reduced-motion: reduce)');
 export const reduceMotion = () => preference.matches;
-const SCENE_MS = 220;
-const WIPE_DOWN_MS = 320;
-const WIPE_HOLD_MS = 380;
-const WIPE_UP_MS = 340;
-const ARRIVAL_MS = 510;
-const SHEET_OUT_MS = 55;
-const SHEET_IN_MS = 135;
-const RETURN_MS = 140;
+// 局部界面用同一节拍，卡片跨区域移动和整幕切换留出更长时间。
+const PANEL_MS = 220;
+export const CARD_TRANSFER_MS = 280;
+const SCENE_MS = 320;
+const WIPE_DOWN_MS = 260;
+const WIPE_HOLD_MS = 100;
+const WIPE_UP_MS = 300;
+const ARRIVAL_MS = 440;
+const SHEET_OUT_MS = 65;
+const SHEET_IN_MS = PANEL_MS - SHEET_OUT_MS;
 const SHEET_LIFT = 12;
-const ACCORDION_TIME = 0.2;
-const QUESTION_IN = 0.38;
-
+const PANEL_TIME = PANEL_MS / 1000;
 export interface QuestionMotion {
   progress: number;
   ready: boolean;
 }
 
-/** 位移、尺寸和转角从同一个进度取值，翻到侧面时就换成题面。 */
-export function questionEntry(age: number): QuestionMotion {
-  const p = clamp01(age / QUESTION_IN);
-  return { progress: easeOut(p), ready: p >= 1 };
+export function questionEntry(age: number, returning = false): QuestionMotion {
+  const p = clamp01(age / (returning ? PANEL_TIME : CARD_TRANSFER_MS / 1000));
+  const eased = p * p * (3 - 2 * p);
+  return { progress: returning ? 1 - eased : eased, ready: p >= 1 && !returning };
 }
 
 type Route = { screen: string; sheet: string };
 type TransitionKind = 'scene' | 'sheet' | 'return' | 'run-wipe';
+const RUN_SCENES = new Set(['map', 'battle', 'rest', 'shop', 'event']);
 let previous: Route | undefined;
 let previousScreen: string | undefined;
 let transition: { kind: TransitionKind; started: number } | undefined;
@@ -55,14 +56,14 @@ export function beginTransition(screen: string, sheet: string, now: number, enab
     previous = transition = undefined;
     return true;
   }
-  if ((from === 'map' && screen === 'battle') || (from === 'battle' && screen === 'map')) {
+  if (from && from !== screen && RUN_SCENES.has(from) && RUN_SCENES.has(screen)) {
     snapshot ??= layerBuffer();
     if (snapshot) {
       captureFrame(snapshot);
       transition = { kind: 'run-wipe', started: now };
     }
   }
-  if (transition?.kind === 'run-wipe' && (screen === 'map' || screen === 'battle')) {
+  if (transition?.kind === 'run-wipe' && RUN_SCENES.has(screen)) {
     elapsed = now - transition.started;
     previous = { screen, sheet };
     const duration = WIPE_DOWN_MS + WIPE_HOLD_MS + (screen === 'battle' ? ARRIVAL_MS : WIPE_UP_MS);
@@ -85,10 +86,11 @@ export function beginTransition(screen: string, sheet: string, now: number, enab
   if (!transition) return true;
   elapsed = now - transition.started;
   const { kind } = transition;
-  const duration = kind === 'scene' ? SCENE_MS : kind === 'sheet' ? SHEET_OUT_MS + SHEET_IN_MS : RETURN_MS;
+  const duration = kind === 'scene' ? SCENE_MS : PANEL_MS;
   if (elapsed >= duration) transition = undefined;
   // 新页面占主导后才交还输入，不等尾部缓动结束。
-  return elapsed >= (kind === 'scene' ? 140 : kind === 'sheet' ? 95 : 65);
+  return elapsed >= (kind === 'scene' ? SCENE_MS / 2 + 30
+    : kind === 'sheet' ? SHEET_OUT_MS + SHEET_IN_MS * 0.42 : PANEL_MS * 0.42);
 }
 
 const runWipeActive = () => transition?.kind === 'run-wipe';
@@ -169,7 +171,7 @@ export function drawTransition(draw: () => void) {
       g.restore();
     }
   } else if (transition?.kind === 'return') {
-    drawSnapshot(1 - easeOut(elapsed / RETURN_MS));
+    drawSnapshot(1 - easeOut(elapsed / PANEL_MS));
   }
 }
 
@@ -187,7 +189,7 @@ export class AccordionMotion {
     const progress = new Map<string, number>();
     for (const [key, row] of this.rows) {
       const target = Number(open === key);
-      const p = row.from + (row.to - row.from) * easeOut(clamp01((t - row.started) / ACCORDION_TIME));
+      const p = row.from + (row.to - row.from) * easeOut(clamp01((t - row.started) / PANEL_TIME));
       if (p === 0 && target === 0) this.rows.delete(key);
       else {
         if (row.to !== target) this.rows.set(key, { from: p, to: target, started: t });
@@ -198,19 +200,18 @@ export class AccordionMotion {
   }
 }
 
-const DURATION = 0.18;
 /** 两侧抽屉共用同一条进退曲线，反向操作从当前位置开始。 */
 export class DrawerMotion {
   private progress = 0;
   private from = 0;
   private target = 0;
-  private elapsed = DURATION;
+  private elapsed = PANEL_TIME;
 
   visible(open: boolean) { return open || (!reduceMotion() && this.progress > 0); }
 
   reset() {
     this.progress = this.from = this.target = 0;
-    this.elapsed = DURATION;
+    this.elapsed = PANEL_TIME;
   }
 
   draw(open: boolean, dt: number, direction: number, draw: () => void) {
@@ -219,9 +220,9 @@ export class DrawerMotion {
       this.target = Number(open);
       this.elapsed = 0;
     }
-    this.elapsed = Math.min(DURATION, this.elapsed + dt);
+    this.elapsed = Math.min(PANEL_TIME, this.elapsed + dt);
     this.progress = preference.matches ? this.target
-      : this.from + (this.target - this.from) * easeOut(this.elapsed / DURATION);
+      : this.from + (this.target - this.from) * easeOut(this.elapsed / PANEL_TIME);
     if (this.progress <= 0) return;
     const alpha = this.progress;
     const x = direction * 20 * (1 - alpha);

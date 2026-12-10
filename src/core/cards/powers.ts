@@ -5,7 +5,6 @@ import { G, setDeathGuard } from '../infra/state';
 import { healHp, raiseMaxHp, reviveHp } from '../infra/write';
 import { shuffle } from '../infra/util';
 import { availableRewardCards } from './pack';
-import { isBasicId } from './basics';
 import { baseIdOf, deckCopies, defOf, hasPower, isUpgraded, upgradedId } from './registry';
 
 /**
@@ -198,8 +197,10 @@ export function applyInstant(id: PowerId): InstantOut {
         : { note: '牌组里每种卡都到上限了，没有新的可加' };
     }
     case 'slim': {
-      const got = removeBasics(BAL.slimRemove);
-      return { note: got ? `卸下了 ${got} 张基础牌（牌组 ${G.deck.length} 张）` : '牌组里没有可卸的基础牌' };
+      const removed = removeDuplicates(BAL.slimRemove);
+      return { note: removed.length
+        ? `移除 ${removed.length} 张：${removed.map((card) => defOf(card).name).join('、')}`
+        : G.deck.length <= 5 ? '牌组已只剩 5 张或更少' : '牌组没有重复卡牌' };
     }
     case 'resin': {
       let refined = 0;
@@ -235,18 +236,20 @@ function grantKnowledge(n: number): CardId[] {
   return got;
 }
 
-/** 卸掉 n 张基础牌（优先卸未精炼的）。牌组不能删到 5 张以下。 */
-function removeBasics(n: number): number {
-  let left = n;
-  while (left > 0 && G.deck.length > 5) {
-    // 从前向后找：未精炼的优先（精炼过的那张更值钱，先留着）。
-    const i = G.deck.findIndex((id) => isBasicId(baseIdOf(id)) && !isUpgraded(id));
-    const j = i >= 0 ? i : G.deck.findIndex((id) => isBasicId(baseIdOf(id)));
-    if (j < 0) break;
-    G.deck.splice(j, 1);
-    left -= 1;
+/** 同名牌至少保留一张，牌组至少保留五张。 */
+function removeDuplicates(n: number): CardId[] {
+  const copies = deckCopies();
+  const removed: CardId[] = [];
+  while (removed.length < n && G.deck.length > 5) {
+    const repeated = (id: CardId) => copies[baseIdOf(id)] > 1;
+    const unrefined = G.deck.findIndex((id) => repeated(id) && !isUpgraded(id));
+    const index = unrefined >= 0 ? unrefined : G.deck.findIndex(repeated);
+    if (index < 0) break;
+    const [id] = G.deck.splice(index, 1);
+    copies[baseIdOf(id)]--;
+    removed.push(id);
   }
-  return n - left;
+  return removed;
 }
 
 /** 致死的那一下把它接住，返回 true 表示这一下没死。

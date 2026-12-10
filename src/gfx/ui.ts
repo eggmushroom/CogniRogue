@@ -47,10 +47,11 @@ export function paperLabel(s: string, x: number, cy: number, size: number, maxW:
   if (dark) {
     paperFace(x, cy - h / 2, w, h, C.panel, UI_EDGE.control, 0, false);
     text(s, x + pad, cy, { size, family: FONT_TITLE, weight: 700, color: C.ink, maxW: w - pad * 2 });
-    return;
+    return w;
   }
   paperFace(x, cy - h / 2, w, h, lit ? ARCHIVE.labelHover : ARCHIVE.label, ARCHIVE.labelEdge, 2, true);
   text(s, x + pad, cy, { size, family: FONT_TITLE, weight: 700, color: CARD_PAPER.ink, maxW: w - pad * 2 });
+  return w;
 }
 
 /** 刻痕留在边缘，不穿过正文。装饰线一律走中性色，不占用强调色。 */
@@ -179,8 +180,8 @@ export function drawHoverDetail({ cx, y: anchor, title, detail, color = C.ink, a
 
 export function iconAction(
   x: number, y: number, w: number, h: number, mark: ArtIconName, label: string, run: () => void,
-  { disabled = false, above = false, count, paper = false }: {
-    disabled?: boolean; above?: boolean; count?: number;
+  { disabled = false, above = false, count, paper = false, tooltip = true }: {
+    disabled?: boolean; above?: boolean; count?: number; tooltip?: boolean;
     /** 压在浅色纸面上时用卡纸色：暗色按钮放在地图纸面上像另一套界面。 */
     paper?: boolean;
   } = {},
@@ -196,7 +197,7 @@ export function iconAction(
     size: 20, family: FONT_NUM, weight: 600, align: 'right', color: paper ? CARD_PAPER.ink : C.ink,
   });
   if (!disabled) onClick(x, y, w, h, run, label);
-  if (lit) hoverLabel(label, x + w / 2, above ? y - 42 : y + h + 8);
+  if (lit && tooltip) hoverLabel(label, x + w / 2, above ? y - 42 : y + h + 8);
 }
 
 /**
@@ -284,7 +285,7 @@ interface CardOpts {
 
 type FaceView = ReturnType<typeof effFace>;
 
-const CARD_SEALS = {
+export const CARD_SEALS = {
   attack: { icon: 'strike', ink: CARD_PAPER.attack },
   defense: { icon: 'guard', ink: CARD_PAPER.defense },
   skill: { icon: 'focus', ink: CARD_PAPER.skill },
@@ -573,7 +574,8 @@ export function choiceCard(x: number, y: number, w: number, h: number, o: Choice
 }
 
 const HUD_ICONS = {
-  attack: 'strike', shield: 'guard', junk: 'disrupt', buff: 'power', check: 'check',
+  attack: 'strike', shield: 'guard', junk: 'junk', buff: 'power', check: 'check',
+  extraHits: 'chain', damageMultiplier: 'focus', guardMultiplier: 'boostGuard',
   heart: 'heart', flame: 'flame', cards: 'cards', draw: 'draw', discard: 'discard', turn: 'turn', floor: 'floor',
 } as const;
 

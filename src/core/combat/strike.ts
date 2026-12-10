@@ -62,16 +62,17 @@ export function planStrike(id: CardId, opts: StrikeOpts = {}): EffOut {
  * 否则帮助页会趁压书石在场时写「4 伤」，而玩家打出去是 5。
  */
 export function basicsSummary(): string {
-  const groups: { name: string; count: number; hit: number; blk: number }[] = [];
+  const groups: { name: string; count: number; per: number; hits: number; blk: number }[] = [];
   for (const c of BASICS) {
     const g = groups.find((x) => x.name === c.name);
     if (g) { g.count += 1; continue; }
     const f = effFace(planStrike(c.id, { noBoost: true }));
-    groups.push({ name: c.name, count: 1, hit: f.per, blk: f.blk });
+    groups.push({ name: c.name, count: 1, per: f.per, hits: f.hits, blk: f.blk });
   }
   return groups
     .map((g) => {
-      const nums = [g.hit > 0 ? `${g.hit} 伤` : '', g.blk > 0 ? `${g.blk} 挡` : ''].filter(Boolean);
+      const damage = g.hits > 1 ? `${g.per}×${g.hits}` : String(g.per);
+      const nums = [g.per > 0 ? `${damage} 伤` : '', g.blk > 0 ? `${g.blk} 挡` : ''].filter(Boolean);
       return `${g.name} ×${g.count}（${nums.join('/')}）`;
     })
     .join('、');

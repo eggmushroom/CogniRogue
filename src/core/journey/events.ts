@@ -663,10 +663,10 @@ export const EVENTS: EventDef[] = [
     opts: [
       {
         t: '刮掉底稿，抄下新页',
-        sub: () => `随机将一张未精炼的基础牌换成一张知识卡，失去 ${FX.rewriteCost} 点生命`,
+        sub: () => `随机将一张未精炼的初始牌换成一张奖励牌，失去 ${FX.rewriteCost} 点生命`,
         payHp: FX.rewriteCost,
-        blocked: () => !unrefinedBasics().length ? '没有未精炼的基础牌'
-          : eventCardPool().length ? null : '没有还能收录的知识卡',
+        blocked: () => !unrefinedBasics().length ? '没有未精炼的初始牌'
+          : eventCardPool().length ? null : '奖励牌已无法继续收录',
         run: () => {
           const slots = unrefinedBasics();
           const pool = eventCardPool();

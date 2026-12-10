@@ -4,21 +4,20 @@ import {
 } from '../core/library';
 import type { Question } from '../core/model';
 import { viewport } from '../gfx/canvas';
-import { ARCHIVE, C } from '../gfx/theme';
-import { iconAction, action, text } from '../gfx/ui';
-import { consumeModalWheel, onBlock, onDismiss } from '../input';
+import { ARCHIVE, C, FONT_NUM } from '../gfx/theme';
+import { drawArtIcon } from '../gfx/art/icons';
+import { iconAction, text } from '../gfx/ui';
+import { consumeModalWheel, hover, onBlock, onClick, onDismiss } from '../input';
 import { DrawerMotion } from '../gfx/motion';
 import type { ExitAction } from './exit-control';
 import {
-  menuFrame, menuRow, overflowAffordance, resetScroll, scrollArea, MENU_GAP,
+  menuFace, menuFrame, overflowAffordance, resetScroll, scrollArea,
 } from './overlay/common';
 import { drawAnswerReview, resetAnswerReviewScroll, selectReviewEntry, type AnswerReview } from './overlay/answer-review';
 
 let opened = false;
-let archived = false;
 let review: RunReview | undefined;
 const LIST = 'answers:pending';
-const ARCHIVE_SCROLL = 'answers:archive';
 let remoteRecords: RemoteAnswerRun[] | null = null;
 const bankLookups = new Map<string, { questions?: Map<string, Question> | null }>();
 let refreshAt = 0;
@@ -30,10 +29,8 @@ export const answerbarOpen = () => motion.visible(opened);
 export const answerbarReviewOpen = () => review !== undefined;
 export function closeAnswerbar(immediate = false) {
   opened = false;
-  archived = false;
   closeReview();
   resetScroll(LIST);
-  resetScroll(ARCHIVE_SCROLL);
   remoteRecords = null;
   bankLookups.clear();
   request++;
@@ -42,23 +39,17 @@ export function closeAnswerbar(immediate = false) {
 function refreshRecords() {
   refreshAt = Date.now() + 2500;
   const id = ++request;
-  void remoteAnswerRuns(archived).then((rows) => {
+  void remoteAnswerRuns(false).then((rows) => {
     if (opened && id === request && rows) {
       remoteRecords = rows.filter((row) => !queuedArchives().has(runKey(row.bankId, row.runId)));
     }
   });
 }
 
-function showArchive(next: boolean) {
-  archived = next;
-  remoteRecords = null;
-  refreshRecords();
-}
-
 function answerbarExit(): ExitAction | null {
   if (!opened) return null;
   if (review) return { kind: 'close', run: closeReview };
-  return archived ? { kind: 'back', run: () => showArchive(false) } : { kind: 'close', run: closeAnswerbar };
+  return { kind: 'close', run: closeAnswerbar };
 }
 
 type RecordRow = ReturnType<typeof answerHistory>[number] | RemoteAnswerRecord;
@@ -161,11 +152,11 @@ const groupTime = ({ summary, records }: AnswerGroup) =>
   Math.max(recordTime(records[0]), Date.parse(summary?.at ?? '') || 0);
 
 function drawPanel() {
-  const x = viewport.x + 22, y = viewport.y + 78, w = 402, h = viewport.h - 146;
+  const x = viewport.x + 24, y = viewport.y + 80, w = 448, h = viewport.h - 148;
   // 空白处仍属于抽屉；后注册的按钮热区会覆盖这层拦截。
   onBlock(x, y, w, h, '答题记录面板');
   const left = x + 24, width = w - 48;
-  const pending = answerHistory().filter((record) => record.archived === archived).reverse();
+  const pending = answerHistory().filter((record) => !record.archived).reverse();
   const groupsByKey = new Map(groupRecords(pending).map((group) => [group.key, group]));
   for (const summary of remoteRecords ?? []) {
     const key = runKey(summary.bankId, summary.runId);
@@ -174,19 +165,17 @@ function drawPanel() {
     groupsByKey.set(key, group);
   }
   const groups = [...groupsByKey.values()].sort((a, b) => groupTime(b) - groupTime(a)).slice(0, ANSWER_RUN_LIMIT);
-  const count = groups.reduce((sum, group) => sum + (group.summary?.total ?? group.records.length), 0);
-  menuFrame(x, y, w, h, archived ? '已归档' : '答题记录', {
-    sub: `${groups.length} 局 · ${count} 题`, exit: answerbarExit(), pad: 24, compact: true,
+  menuFrame(x, y, w, h, '答题记录', {
+    exit: answerbarExit(), pad: 24, compact: true,
   });
-  if (!archived) action(x + w - 160, y + 24, 88, 40, '已归档', () => showArchive(true), 'ghost', { size: 14 });
   const wheel = consumeModalWheel();
   if (!groups.length) {
-    text(archived ? '暂无归档记录' : '答题后，记录会显示在这里', left, y + 120, { size: 14, color: C.dim });
+    text('答题后，记录会显示在这里', left, y + 120, { size: 14, color: C.dim });
     return;
   }
-  const top = y + 96, viewH = h - 120, rowH = 56;
-  const total = groups.length * (rowH + MENU_GAP) - MENU_GAP;
-  const view = scrollArea(left, top, width, viewH, total, archived ? ARCHIVE_SCROLL : LIST, wheel);
+  const top = y + 96, viewH = h - 120, rowH = 60, gap = 8;
+  const total = groups.length * (rowH + gap) - gap;
+  const view = scrollArea(left, top, width, viewH, total, LIST, wheel);
   const bottom = top + viewH;
   const banks = new Map(listBanks().map((bank) => [bank.id, bank.name]));
   for (const doc of listDocuments()) banks.set(doc.docId, doc.name);
@@ -202,12 +191,20 @@ function drawPanel() {
       const correct = group.summary?.correct ?? answers.filter(item => item.right).length;
       const timestamp = groupTime(group);
       const date = timestamp ? dateFormat.format(timestamp) : '';
-      menuRow(view, cy, rowH, {
-        name: label, detail: date, status: total ? `答对 ${correct}/${total}` : '已重置', textWidth: width - 144,
-        label: `答题局:${group.key}`, run: () => openReview(group, bankId, label, date),
-      });
+      const hitY = Math.max(cy, top), hitH = Math.min(cy + rowH, bottom) - hitY;
+      const lit = hover(left, hitY, width, hitH);
+      const right = left + width;
+      menuFace(left, cy, width, rowH, lit);
+      drawArtIcon('records', left + 28, cy + 30, 22, lit ? C.gold : C.ink2);
+      text(label, left + 52, cy + 20, { size: 18, weight: 600, maxW: width - 188 });
+      text(date, left + 52, cy + 42, { size: 14, family: FONT_NUM, color: C.dim });
+      text(total ? `${correct} / ${total}` : '已重置', right - 44, cy + (total ? 20 : 30),
+        { size: 16, family: total ? FONT_NUM : undefined, color: C.ink2, align: 'right' });
+      if (total) text('答对', right - 44, cy + 42, { size: 13, color: C.dim, align: 'right' });
+      drawArtIcon('forward', right - 20, cy + 30, 18, lit ? C.ink : C.dim);
+      onClick(left, hitY, width, hitH, () => openReview(group, bankId, label, date), `答题局:${group.key}`);
     }
-    cy += rowH + MENU_GAP;
+    cy += rowH + gap;
   }
   view.restore();
   overflowAffordance(view, left, width, { fill: ARCHIVE.panel });
@@ -218,10 +215,10 @@ export function drawAnswerbar(dt: number, onOpen: () => void) {
   if (review) return drawAnswerReview(review, [review.label, review.date].filter(Boolean).join(' · '), closeReview, questionOf);
   const x = viewport.x + 22;
   const y = viewport.y + 22;
-  if (answerbarOpen()) onDismiss(viewport.x, viewport.y, viewport.w, viewport.h, () => closeAnswerbar(), '答题记录遮罩');
+  if (opened) onDismiss(viewport.x, viewport.y, viewport.w, viewport.h, () => closeAnswerbar(), '答题记录遮罩');
   iconAction(x, y, 48, 44, 'records', '答题记录', () => {
     if (opened) answerbarExit()?.run();
     else { onOpen(); opened = true; refreshRecords(); }
-  });
+  }, { tooltip: !opened });
   motion.draw(opened, dt, -1, drawPanel);
 }

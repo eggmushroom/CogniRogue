@@ -1860,7 +1860,15 @@ await step('结束回合 → 敌人行动期间锁住输入，随后回合前进
   await evalJs("cog.state.enemy.moves = [{ k: 'def', v: 4 }]; cog.state.enemy.mv = 0");
   globalThis.__battleTurnBefore = await S('cog.state.turn');
   await clickLabel('endturn');
-}, async () => await S('cog.fx().enemy > 0 && cog.locked()'));
+}, async () => await S(`new Promise(resolve => {
+  const until = performance.now() + 3000;
+  const frame = () => {
+    if (cog.fx().enemy > 0 && cog.locked()) resolve(true);
+    else if (performance.now() >= until) resolve(false);
+    else requestAnimationFrame(frame);
+  };
+  frame();
+})`));
 
 // 敌人回合以前是静默的：只有真掉血才发 hurt，被全挡下、举盾、塞杂念、变强、观察
 // 全都是"数字变了但画面没动"。现在每个分支都发 enemyAct，这里盯两件事：
@@ -2477,9 +2485,10 @@ await step('战斗操作区：顶栏牌组、左右牌堆和右侧回合按钮�
     };
     const { draw, discard, deck, stamina, end, submit } = controls;
     return matches('draw-pile', draw) && matches('discard-pile', discard)
-      && matches('deck', deck) && deck.y + deck.h <= topbar.h && deck.x > topbar.w / 2
+      && matches('deck', deck) && deck.y - topbar.y === 12 && topbar.y + topbar.h - deck.y - deck.h === 12
+      && deck.x > topbar.x + topbar.w / 2 && deck.x + deck.w < topbar.x + topbar.w
       && draw.x < topbar.w / 4 && discard.x > 3 * topbar.w / 4 && draw.y === discard.y
-      && stamina.y + stamina.r < draw.y && end.y + end.h < discard.y
+      && draw.y - (stamina.y + stamina.r) === 12 && discard.y - (end.y + end.h) === 12
       // 出牌和结束回合共用右下角这一个按钮，同一时刻只该有一个热区。
       && (${queued} ? matches('submit-combo', submit) && !find('endturn')
         : matches('endturn', end) && !find('submit-combo'));
@@ -2651,11 +2660,11 @@ await step('架盾联动：格挡和攻击分别兑现，攻击不吃掉格挡�
       if (!await waitFor('opt')) throw new Error('连招中缺题');
       await clickLabel('opt', await S('cog.state.panel.view.answer'));
     }
-    if (!await waitReady() || !await S('cog.state.enemy.hp === 984 && cog.state.enemy.block === 0 && cog.state.block === 32 && !cog.state.nextBoost')) {
-      throw new Error('攻击应造成 20 伤（5 挡抵消），格挡应翻倍为 32');
+    if (!await waitReady() || !await S('cog.state.enemy.hp === 988 && cog.state.enemy.block === 0 && cog.state.block === 32 && !cog.state.nextBoost')) {
+      throw new Error('攻击应造成 16 伤（5 挡抵消），格挡应翻倍为 32');
     }
   });
-  if (!face.includes('32') || face.includes('16')) {
+  if (!face.includes('32')) {
     throw new Error('发动时格挡仍显示基础值：' + face.join('、'));
   }
 }, async () => true);
@@ -2671,9 +2680,8 @@ await step('战斗说明只在悬停时显示，待出牌不挡点击，排队�
   if (!await waitHand() || !await waitReady()) throw new Error('战斗未就绪');
   const { controls, queue } = (await S('cog.battleLayout()')).hud;
   if (await move(queue.x, 440)) throw new Error('没有悬停仍显示说明');
-  const slot = await move(queue.x, queue.y);
-  if (slot?.title !== '出牌顺序' || slot.detail !== '按结算顺序点选手牌。' || await S(`cog.probe(${queue.x}, ${queue.y})`)) {
-    throw new Error('待出牌提示没有解释顺序，或显示为可点击');
+  if (await move(queue.x, queue.y) || await S(`cog.probe(${queue.x}, ${queue.y})`)) {
+    throw new Error('空出牌区出现悬停提示或点击热区');
   }
   const pile = await move(controls.draw.x + 20, controls.draw.y + 20);
   const stamina = await move(controls.stamina.x, controls.stamina.y);
@@ -2686,7 +2694,7 @@ await step('战斗说明只在悬停时显示，待出牌不挡点击，排队�
   await selectCard(0);
   if (!await waitHand() || !await waitFor('submit-combo')) throw new Error('选牌后缺少答题入口');
   const queued = await move(queue.x, queue.y);
-  if (queued?.title !== '博览强记' || queued.detail !== '点击撤回到手牌') throw new Error('排队卡悬停应该只说明如何撤回');
+  if (queued?.title !== '缓存放电' || queued.detail !== '点击撤回到手牌') throw new Error('排队卡悬停应该只说明如何撤回');
   await clickLogical(queue.x, queue.y);
   if (!await waitGone('submit-combo') || !await S('cog.state.selected.length === 0')) throw new Error('点击队列卡没有撤回');
   await selectCard(0);
@@ -2706,7 +2714,7 @@ await step('八张手牌：底部扇形、悬停抬起，倾斜外侧牌仍能�
   };
   await move(800, 400);
   if (!await waitReady() || !await waitHand()) throw new Error('八张手牌尚未就绪');
-  const cards = await S('cog.battleLayout().cards');
+  const { cards, hud: { status } } = await S('cog.battleLayout()');
   const left = cards[0], middle = cards[3], right = cards.at(-1);
   if (cards.length !== 8 || !(left.rotation < -0.1 && right.rotation > 0.1)
       || Math.abs(left.y - right.y) > 1 || left.y - middle.y < 25 || middle.y < 760) {
@@ -2719,6 +2727,10 @@ await step('八张手牌：底部扇形、悬停抬起，倾斜外侧牌仍能�
   await move(right.x, right.y - 32);
   const lifted = await S('cog.battleLayout().cards.at(-1)');
   if (lifted.y > right.y - 40 || lifted.y + lifted.h / 2 >= 900) throw new Error('悬停没有把外侧牌抬进画幅');
+  const topOf = ({ y, w, h, rotation }) => y - (w * Math.abs(Math.sin(rotation)) + h * Math.cos(rotation)) / 2;
+  if ([...cards, lifted].some(card => topOf(card) < status.y + status.size / 2 + 8)) {
+    throw new Error('手牌与角色下方的状态区间距不足');
+  }
   await selectCard(0);
   await selectCard(7);
   if (!await S('cog.state.selected.join() === "0,7"')) throw new Error('两侧手牌的实际选中顺序错误');
@@ -2756,7 +2768,7 @@ await step('战斗 HUD：左上增益、护盾蓝边、状态层数随值更新�
     const pixels = ctx.getImageData(x, y - 2, 1, 5).data;
     return [0, 4, 8, 12, 16].some(i => pixels[i + 2] > 170 && pixels[i + 2] > pixels[i] + 32);
   })()`);
-  if (power.x >= 100 || power.y <= topbar.h || power.y >= topbar.h + 60
+  if (power.x >= 100 || power.y <= topbar.y + topbar.h || power.y >= topbar.y + topbar.h + 60
       || (await move(power.x, power.y))?.title !== '长明灯') {
     throw new Error('增益没有在左上角正常悬停');
   }
@@ -2802,14 +2814,19 @@ await step('战斗顶栏：重答不重复计覆盖，作答详情按最近错�
       const canvas = document.querySelector('#game');
       const ctx = canvas.getContext('2d');
       const box = canvas.getBoundingClientRect();
-      return topbar.x === 0 && topbar.y === 0 && power.y > topbar.h
-        && [10, topbar.w / 2, topbar.w - 10].every(cx => {
-          const p = cog.toScreen(cx, 8);
+      const { viewport } = await import('/src/gfx/canvas.ts');
+      const panelAt = (cx, cy) => {
+          const p = cog.toScreen(cx, cy);
           const x = Math.floor((p.x - box.left) * canvas.width / box.width);
           const y = Math.floor((p.y - box.top) * canvas.height / box.height);
           return ctx.getImageData(x, y, 1, 1).data.slice(0, 3).join() === want;
-        });
-    })()`)) throw new Error('进度栏没有贴住战斗画幅顶部并延伸至两侧');
+      };
+      const center = topbar.x + topbar.w / 2;
+      const sampleY = topbar.y + 5;
+      return topbar.x === viewport.x && topbar.y === viewport.y && topbar.w === viewport.w
+        && power.y > topbar.y + topbar.h
+        && [topbar.x + 8, center, topbar.x + topbar.w - 8].every(x => panelAt(x, sampleY));
+    })()`)) throw new Error('进度栏外边距或底色错误');
   };
   const assertProgress = async (answered) => {
     const { total, progress } = await S('({ total: cog.state.runQuestions.length, progress: cog.battleLayout().hud.progress })');
@@ -2825,7 +2842,11 @@ await step('战斗顶栏：重答不重复计覆盖，作答详情按最近错�
   for (const [right, before, after] of [[false, 0, 1], [true, 1, 2], [false, 2, 3], [true, 3, 3]]) {
     if (!await waitFor('opt')) throw new Error('没有显示进度测试题');
     await assertTopbar();
-    if (!await S("cog.quiz().geom.y > cog.battleLayout().hud.topbar.h && !cog.hots().some(h => ['本局已答', 'draw-pile', 'discard-pile', 'deck', 'endturn', 'submit-combo'].includes(h.label))")) {
+    if (!await S(`(() => {
+      const { topbar } = cog.battleLayout().hud;
+      return cog.quiz().geom.y > topbar.y + topbar.h
+        && !cog.hots().some(h => ['本局已答', 'draw-pile', 'discard-pile', 'deck', 'endturn', 'submit-combo'].includes(h.label));
+    })()`)) {
       throw new Error('答题面板覆盖顶栏，或答题期间仍可看记录或操作底栏');
     }
     await assertProgress(before);
@@ -2860,8 +2881,9 @@ await step('战斗顶栏：重答不重复计覆盖，作答详情按最近错�
   for (const [i, title, right] of [[1, '第三道题', false], [2, '第一道题', false], [3, '第一道题', true], [4, '第二道题', true]]) {
     if (i > 1) await clickLabel('下一题');
     const painted = await waitAnswerPaint(`${i} / 4`);
-    if (![title, right ? '答对' : '答错', '作答解析示例'].every(value => painted.some(row => row.value === value))) {
-      throw new Error(`作答详情第 ${i} 项的顺序、判定或解析不正确`);
+    if (![title, right ? '答对' : '答错'].every(value => painted.some(row => row.value === value))
+      || painted.some(row => row.value === '作答解析示例')) {
+      throw new Error(`作答详情第 ${i} 项的顺序、判定或说明不正确`);
     }
     verifyAnswerOption(painted, right ? '正确答案 · 你的选择' : '正确答案', '正确选项');
     if (!right) verifyAnswerOption(painted, '你的选择', '错误选项');
@@ -2957,9 +2979,9 @@ await step('五牌连招：先盖完对、对、错、对、错，只保留对�
   const expected = ['right', 'right', 'wrong', 'right', 'wrong'];
   for (let i = 0; i < expected.length; i++) {
     if (!await waitFor('opt')) throw new Error('没有显示题目 ' + i);
-    const q = await S('({ idx: cog.state.panel.idx, phase: cog.state.combo.phase, flip: cog.quiz().flipAt })');
-    if (q.phase !== 'answer' || q.idx !== slots[i] || (i > 0 && q.flip)) {
-      throw new Error('题目顺序不对，或后续题重复翻牌：' + JSON.stringify(q));
+    const q = await S('({ idx: cog.state.panel.idx, phase: cog.state.combo.phase, entry: cog.quiz().entry })');
+    if (q.phase !== 'answer' || q.idx !== slots[i]) {
+      throw new Error('题目顺序不对：' + JSON.stringify(q));
     }
     if (JSON.stringify(await S(snapshot)) !== JSON.stringify(before)
         || await S('cog.fx().discard > 0 || cog.battleLayout().cards.some(c => c.stamp)')) {
@@ -3247,19 +3269,20 @@ await step('地图 → 宝物固定在顶栏下，悬停放大并显示完整效
   })()`);
   try {
     await move(800, 430);
-    const normal = await mapPixel(19, 64);
-    const badge = (await mapPixel(31, 63)).join();
+    const normal = await mapPixel(90, 238);
+    const badge = (await mapPixel(48, 88)).join();
     await scrollMap(-4000);
-    if (await mapPixel(31, 63).then(pixel => pixel.join()) !== badge) throw new Error('宝物随地图滚动了');
-    await move(40, 72);
-    if ((await mapPixel(19, 64))[3] <= normal[3] || !await evalJs(`['书签', '每场一次',
-      '每场战斗第一次答对，获得 2 点格挡'].every(line => __hoverText.has(line))`)) {
+    if (await mapPixel(48, 88).then(pixel => pixel.join()) !== badge) throw new Error('宝物随地图滚动了');
+    const power = await S('cog.battleLayout().hud.power');
+    await move(power.x, power.y);
+    if ((await mapPixel(90, 238))[3] <= normal[3] || !await evalJs(`['书签', '每场一次']
+      .every(line => __hoverText.has(line)) && [...__hoverText].join('').replace(/\\s/g, '').includes('每场战斗第一次答对，获得2点格挡')`)) {
       throw new Error('宝物未放大，或缺少名称、效果和触发条件');
     }
     await move(800, 430);
-    if ((await mapPixel(19, 64))[3] !== normal[3]) throw new Error('移开鼠标后宝物没有恢复');
+    if ((await mapPixel(90, 238))[3] !== normal[3]) throw new Error('移开鼠标后宝物预览没有消失');
     await clickLabel('deck');
-    if (await mapPixel(31, 63).then(pixel => pixel.join()) !== badge) throw new Error('打开牌组后隐藏了已持有宝物');
+    if (await mapPixel(48, 88).then(pixel => pixel.join()) !== badge) throw new Error('打开牌组后隐藏了已持有宝物');
     await clickLabel('×');
   } finally {
     await evalJs("document.querySelector('#game').getContext('2d').fillText = window.__mapFillText");
@@ -3277,10 +3300,10 @@ async function watchRunWipe() {
         (p.y - r.top) * canvas.height / r.height, 1, 1).data.join();
     };
     const bar = [10, 800, 1590].map(x => pixel(x, 8)).join();
-    const badge = pixel(31, 63);
+    const { heroX, enemyX, hud } = cog.battleLayout();
+    const badge = cog.state.panel.k === 'none' ? pixel(hud.power.x, hud.power.y) : null;
     const from = cog.state.screen;
     const trace = window.__runWipe = { covers: [], stable: true, arrival: false, done: false };
-    const { heroX, enemyX, hud } = cog.battleLayout();
     const fillText = ctx.fillText;
     const offsets = new Map();
     ctx.fillText = function (value, x, y, ...args) {
@@ -3293,7 +3316,7 @@ async function watchRunWipe() {
     const record = () => {
       if (cog.state.screen !== from && cog.locked()) {
         trace.stable &&= bar === [10, 800, 1590].map(x => pixel(x, 8)).join()
-          && badge === pixel(31, 63);
+          && (badge === null || badge === pixel(hud.power.x, hud.power.y));
         const mask = [110, 445, 801].map(y => Number(pixel(758, y) === '8,7,6,255')).join('');
         if (trace.covers.at(-1) !== mask) trace.covers.push(mask);
         const rect = canvas.getBoundingClientRect();
@@ -4038,7 +4061,7 @@ await step('结算按钮用原题库，存档失败在地图可见', async () =>
   }
 }, async () => true);
 
-await step('首页答题记录：无需手动归档，旧归档仍可查看', async () => {
+await step('首页答题记录：显示对局详情并移除归档入口', async () => {
   if (!await waitFor('答题记录', 30000)) throw new Error('首页答题记录入口未就绪');
   const created = await evalJs(`(async () => {
     const m = await import('/src/core/library/index.ts');
@@ -4094,7 +4117,7 @@ await step('首页答题记录：无需手动归档，旧归档仍可查看', as
   const legacyRow = `答题局:words:${created.legacyRunId}`;
   await clickLabel('答题记录');
   if (!await waitFor(row) || !await waitFor(otherRow)) throw new Error('左侧记录列表没有显示新记录');
-  if (await evalJs(`cog.hots().some(h => h.label === '归档本局' || h.label === ${JSON.stringify(legacyRow)})`)) {
+  if (await evalJs(`cog.hots().some(h => ['归档本局', '已归档', ${JSON.stringify(legacyRow)}].includes(h.label))`)) {
     throw new Error('新记录列表仍有手动归档按钮或混入了旧归档');
   }
   const box = await evalJs(`cog.hots().find(h => h.label === ${JSON.stringify(row)})`);
@@ -4111,7 +4134,7 @@ await step('首页答题记录：无需手动归档，旧归档仍可查看', as
   const painted = await waitPaint('1 / 3');
   verifyAnswerOption(painted, '正确答案', '放弃');
   verifyAnswerOption(painted, '你的选择', '相信');
-  if (!painted.some(row => row.value.includes('abandon 的常见中文释义'))) throw new Error('没有渲染题库解析');
+  if (painted.some(row => row.value.includes('abandon 的常见中文释义'))) throw new Error('作答详情仍在渲染解析');
   if (!await waitGone('上一题')) throw new Error('第一题不应还能往前翻');
   await clickLabel('下一题');
   const second = await waitPaint('2 / 3');
@@ -4128,18 +4151,6 @@ await step('首页答题记录：无需手动归档，旧归档仍可查看', as
   verifyAnswerOption(await waitPaint('1 / 101'), '你的选择', '相信');
   await clickLabel('×');
   if (!await waitFor(otherRow)) throw new Error('关闭详情后没有返回对局列表');
-  await clickLabel('已归档');
-  if (!await waitFor(legacyRow)) throw new Error('旧归档记录没有出现在已归档列表');
-  if (await evalJs(`cog.hots().some(h => h.label === ${JSON.stringify(row)})`)) throw new Error('新记录被意外归档');
-  await clickLabel(legacyRow);
-  verifyAnswerOption(await waitPaint('1 / 1'), '正确答案 · 你的选择', '放弃');
-  await clickLabel('×');
-  if (!await waitFor(legacyRow)) throw new Error('归档详情关闭后没有返回已归档列表');
-  await clickLabel('返回');
-  if (!await waitFor('已归档')) throw new Error('点击返回后没有回到未归档列表');
-  await clickLabel('已归档');
-  await clickLabel('返回');
-  if (!await waitFor('已归档')) throw new Error('返回按钮跳过了未归档列表');
 
   // 相同题号，不同来源题库；用模拟的题库响应验证不会从当前英语库误读答案。
   const source = await evalJs(`(async () => {
@@ -4186,7 +4197,7 @@ await step('首页答题记录：无需手动归档，旧归档仍可查看', as
       if (!await waitFor('作答详情窗口')) throw new Error('没有打开原题库作答明细');
     };
     await openSourceDetail();
-    const original = await waitPaint('原题库解析');
+    const original = await waitPaint('原题库题干');
     verifyAnswerOption(original, '正确答案', '原题库正确项');
     verifyAnswerOption(original, '你的选择', '原题库所选项');
     if (!original.some(row => row.value === '原题库题干')) throw new Error('没有按原题库查看题目');
@@ -4200,7 +4211,7 @@ await step('首页答题记录：无需手动归档，旧归档仍可查看', as
     await waitPaint('原题库不可用，无法查看题目和正确答案。');
     await evalJs('window.__reviewSourceAvailable = true');
     await clickLabel('重试');
-    await waitPaint('原题库解析');
+    await waitPaint('原题库题干');
   } finally {
     await evalJs('window.__restoreReviewFetch()');
   }
@@ -4405,12 +4416,14 @@ await step('非 16∶9 桌面：顶栏、地图纸、节点与战斗控件随窗
       const matches = (label, box) => cog.hots().some(h => h.label === label
         && h.x === box.x && h.y === box.y && h.w === box.w && h.h === box.h);
       const top = screen(topbar.x, topbar.y);
+      const topRight = screen(topbar.x + topbar.w, topbar.y);
       const dock = screen(draw.x, draw.y);
       const right = screen(discard.x + discard.w, discard.y);
       const scale = (screen(0, topbar.y + topbar.h).y - top.y) / topbar.h;
       return { side: enemyX - heroX, aligned: Math.abs(top.x) < 1 && Math.abs(top.y) < 1
+        && Math.abs(top.x - (innerWidth - topRight.x)) < 1
         && dock.x > 0 && Math.abs(dock.x - (innerWidth - right.x)) < 1
-        && Math.abs(dock.y - right.y) < 1 && Math.abs(innerHeight - dock.y - 86 * scale) < 1
+        && Math.abs(dock.y - right.y) < 1 && Math.abs(innerHeight - dock.y - draw.h * scale - dock.x) < 1
         && matches('deck', deck) && matches('endturn', end) && matches('discard-pile', discard)
         && cards.every(card => screen(card.x, card.y).y > innerHeight * 0.8) };
     })()`);

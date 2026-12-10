@@ -1,204 +1,76 @@
-import { g, roundRect } from '../canvas';
-import { C, PRINT } from '../theme';
-import { drawArtIcon } from './icons';
+import { g, withContext } from '../canvas';
+import { cut, drawPaperCutout, joint, layer, lens, rivet, vent } from '../creature-paper';
+import { PRINT } from '../theme';
 
-export type SpiritKind = number;
+const bodies = [
+  { names: ['墨墨', '小砚', '墨丸', '乌云'], ink: PRINT.steel,
+    base: 'M-38 16H35L44 29L37 39H-37L-45 29Z',
+    shell: 'M-26 23V-4L-14-15H16L27-4V23Z',
+    head: 'M-28-12V-28L-16-39H15L25-28V-12Z', eye: [7, -25, 10] },
+  { names: ['焰豆', '灯芯', '赤豆', '火苗'], ink: PRINT.bronze,
+    base: 'M-20 15H20L27 38H9L0 30L-8 38H-27Z',
+    shell: 'M-30-5L-18-15H17L30-5L19 23H-18Z',
+    head: 'M-22-14L-25-27L-8-43L19-33L24-23L13-12H-12Z', eye: [4, -24, 9] },
+  { names: ['泡泡', '雨点', '水滴', '浪花'], ink: PRINT.jade,
+    base: 'M-25 16H25L37 32L25 38H-25L-37 32Z',
+    shell: 'M-25 6L-15-17H15L25 6L18 23H-18Z',
+    head: 'M-27-18L-22-33L-10-40H11L24-32L28-18L16-9H-17Z', eye: [0, -24, 12] },
+  { names: ['青团', '苔苔', '芽芽', '叶片'], ink: PRINT.sage,
+    base: 'M-31 21H31L43 34L16 36L0 29L-16 36L-43 34Z',
+    shell: 'M-32-6L-20-16H20L32-6L24 24H-22Z',
+    head: 'M-30-14L-17-33L8-38L23-29L18-14L-3-8Z', eye: [-3, -22, 9] },
+  { names: ['栗子', '豆沙', '松果', '山核'], ink: PRINT.plum,
+    base: 'M-29 21H29L35 31L24 39H-24L-35 31Z',
+    shell: 'M-32 1L-20-16H20L32 1L22 25H-22Z',
+    head: 'M-18-13L-13-27L1-40L17-28L22-14L11-8H-10Z', eye: [3, -22, 9] },
+  { names: ['团团', '卷卷', '糯米', '圆仔'], ink: PRINT.paper,
+    base: 'M-31 16H31L35 31L27 37H-27L-35 31Z',
+    shell: 'M-24-13H24L34-2V13L24 26H-24L-34 13V-2Z',
+    head: 'M-24-14V-29L-14-39H15L24-29V-14L15-9H-15Z', eye: [0, -24, 10] },
+] as const;
 
-const INKS = [PRINT.jade[2], PRINT.steel[2], PRINT.paper[2], PRINT.sage[2], PRINT.plum[2], PRINT.bronze[2]];
-const HIGHLIGHTS = [PRINT.jade[3], PRINT.steel[3], PRINT.paper[3], PRINT.sage[3], PRINT.plum[3], PRINT.bronze[3]];
+const attachments = [
+  'M-17-34L-14-48L-5-42L0-54L7-43L15-48L16-34Z',
+  'M-23 1L-46-6L-49-21L-24-11Z M23 1L46-6L49-21L24-11Z',
+  'M-14-27L-22-43L-31-45L-30-53L-20-51L-7-32Z',
+  'M-22-18H-40L-49-6V15L-40 24H-23Z M18-31H33L42-24V-6H24Z',
+] as const;
 
-/** Small cut-paper spirits; each job keeps its assigned silhouette and ink color. */
-export function drawScribe(cx: number, cy: number, size: number, work: 'idle' | 'write' | 'bind', t: number, kind: SpiritKind = 0) {
-  const variation = Math.abs(Math.trunc(kind)) % 24;
-  const shape = variation % 6;
-  const family = Math.floor(variation / 6);
-  const phase = work === 'idle' ? 0 : t * (3.2 + variation * 0.035) + variation * 0.83;
-  const swell = Math.sin(phase);
-  const width = 9.5 + swell * 0.8;
-  const top = -9 + swell * 1.5;
-
-  g.save();
-  g.translate(cx, cy);
-  g.scale(size / 32, size / 32);
-  g.lineWidth = 1.25;
-  g.lineCap = 'round';
-  g.lineJoin = 'round';
-
-  if (work === 'bind') {
-    const spread = (1 - Math.cos(phase)) * 1.5;
-    g.strokeStyle = C.goldDim;
-    g.beginPath();
-    g.ellipse(0, 8, 11 + spread, 2 + spread / 2, 0, 0, Math.PI);
-    g.stroke();
-  }
-
-  g.beginPath();
-  if (shape === 0) {
-    g.moveTo(-width, 4);
-    g.bezierCurveTo(-width, 0, -5, top, 1, top);
-    g.bezierCurveTo(6, top, width, -1, width, 4);
-    g.bezierCurveTo(width, 9, -width, 9, -width, 4);
-  } else if (shape === 1) {
-    g.moveTo(-width, 5); g.quadraticCurveTo(-13, -1, -6, -5);
-    g.quadraticCurveTo(-2, -14 + swell, 2, -8); g.quadraticCurveTo(11, -12, width, -1);
-    g.quadraticCurveTo(14, 9, 0, 8); g.quadraticCurveTo(-13, 10, -width, 5);
-  } else if (shape === 2) {
-    g.moveTo(-13, 3); g.bezierCurveTo(-12, -4, -8, -7, -4, -6);
-    g.bezierCurveTo(-1, -13, 7, -10, 8, -5); g.bezierCurveTo(15, -2, 13, 8, 4, 8);
-    g.lineTo(-7, 8); g.quadraticCurveTo(-15, 7, -13, 3);
-  } else if (shape === 3) {
-    g.moveTo(-12, 7); g.lineTo(-10, -2); g.lineTo(-5, 1); g.lineTo(-1, -10 + swell);
-    g.lineTo(3, -3); g.lineTo(10, -8); g.lineTo(12, 6); g.quadraticCurveTo(0, 11, -12, 7);
-  } else if (shape === 4) {
-    g.moveTo(-width, 4); g.quadraticCurveTo(-11, -9, -2, -8);
-    g.quadraticCurveTo(8, -13 + swell, width, 1); g.quadraticCurveTo(11, 10, -3, 8);
-    g.quadraticCurveTo(-12, 8, -width, 4);
-  } else {
-    g.moveTo(-12, 5); g.bezierCurveTo(-15, 0, -9, -8, -4, -6);
-    g.bezierCurveTo(-2, -13, 5, -12, 5, -6); g.bezierCurveTo(13, -9, 16, 1, 11, 6);
-    g.quadraticCurveTo(0, 11, -12, 5);
-  }
-  g.fillStyle = work === 'idle' ? INKS[shape] : HIGHLIGHTS[shape];
-  g.fill();
-  g.strokeStyle = PRINT.ink;
-  g.stroke();
-
-  // Four small cut-shape families combine with the six bodies: 24 stable looks.
-  g.fillStyle = INKS[(shape + family + 1) % INKS.length];
-  g.strokeStyle = PRINT.ink;
-  g.beginPath();
-  if (family === 0) {
-    g.moveTo(-5, top + 2); g.lineTo(-3, top - 3); g.lineTo(0, top + 1);
-    g.lineTo(3, top - 4); g.lineTo(6, top + 2); g.closePath();
-  } else if (family === 1) {
-    g.ellipse(-width - 1, 1, 2.4, 3.6, -0.4, 0, Math.PI * 2);
-    g.moveTo(width + 1, -4); g.quadraticCurveTo(width + 8, -11, width + 7, -3);
-    g.quadraticCurveTo(width + 6, 1, width + 1, 1); g.closePath();
-  } else if (family === 2) {
-    g.moveTo(-4, top + 2); g.quadraticCurveTo(-8, top - 9, -2, top - 7);
-    g.quadraticCurveTo(1, top - 5, 1, top + 1); g.closePath();
-    g.ellipse(width + 2, 3, 2, 3, 0.5, 0, Math.PI * 2);
-  } else {
-    g.moveTo(-width - 1, 1); g.quadraticCurveTo(-width - 8, -5, -width - 5, 3);
-    g.quadraticCurveTo(-width - 3, 7, -width, 6); g.closePath();
-    g.ellipse(3, top - 2, 2, 3, 0.3, 0, Math.PI * 2);
-  }
-  g.fill();
-  g.stroke();
-
-  // Short carved marks give the flat ink shape a print texture at both sizes.
-  g.strokeStyle = PRINT.ink;
-  g.beginPath();
-  g.moveTo(-6, 3);
-  g.lineTo(-4, 5);
-  g.moveTo(-3, 4);
-  g.lineTo(-1, 6);
-  g.stroke();
-  g.strokeStyle = PRINT.parchment;
-  g.beginPath();
-  g.moveTo(0, top + 2);
-  g.quadraticCurveTo(-4, top + 2, -6, top + 5);
-  g.stroke();
-
-  g.fillStyle = PRINT.ink;
-  const blink = work !== 'idle' && (t + variation * 0.37) % 3.2 > 3.04;
-  for (const x of [0, 5]) {
-    g.beginPath();
-    g.ellipse(x, -1, 0.9, blink ? 0.45 : 1.3, 0, 0, Math.PI * 2);
-    g.fill();
-  }
-  g.restore();
+export function scribeOf(jobId: string) {
+  let hash = 0;
+  for (const char of jobId) hash = (Math.imul(hash, 31) + char.charCodeAt(0)) >>> 0;
+  // 保留已有任务的分配，同一任务在列表和详情里始终是同一个精灵。
+  const kind = hash % (bodies.length * attachments.length);
+  const body = bodies[kind % bodies.length];
+  const attachment = Math.floor(kind / bodies.length);
+  return { kind, body, attachment, name: body.names[attachment] };
 }
 
-export type ScribeAction = 'read' | 'draft' | 'review' | 'bind' | 'idle';
+const stamps = new Map<number, HTMLCanvasElement>();
 
-/** Put the activity prop in front of the spirit so the motion reads as a gesture. */
-export function drawScribeAtWork(x: number, y: number, action: ScribeAction, t: number, kind: SpiritKind, motion: boolean) {
-  const moving = motion && action !== 'idle';
-  const sway = moving ? Math.sin(t * 5) : 0;
-  drawScribe(x - 12 + sway * 5, y - 10 + sway * 3, 84, moving ? 'write' : 'idle', t, kind);
-  g.save();
-  g.translate(x + 13, y + 23);
-
-  if (action === 'bind' || action === 'idle') {
-    drawArtIcon('tasks', 0, moving ? sway * 3 : 0, 47, C.gold);
-    g.restore();
-    return;
+export function drawScribe(x: number, y: number, size: number, active: boolean, scribe: ReturnType<typeof scribeOf>) {
+  const key = scribe.kind * 2 + Number(active);
+  let stamp = stamps.get(key);
+  if (!stamp) {
+    const { body, attachment } = scribe;
+    const [, dark, mid, light, accent] = body.ink;
+    stamp = document.createElement('canvas');
+    stamp.width = stamp.height = 160;
+    withContext(stamp.getContext('2d')!, () => {
+      drawPaperCutout({ size: 100 }, { x: 80, y: 80 }, () => layer(80, 80, 0, () => {
+        cut(attachments[attachment], accent);
+        cut(body.base, dark);
+        cut(body.shell, mid);
+        vent(-9, 7, 9, 3, 3.6, PRINT.ink);
+        joint(-25, 10, 6);
+        joint(25, 10, 6);
+        cut(body.head, light);
+        const [eyeX, eyeY, eyeRadius] = body.eye;
+        lens(eyeX, eyeY, eyeRadius, active, 0.66);
+        layer(-15, 11, 0, rivet);
+      }));
+    });
+    stamps.set(key, stamp);
   }
-
-  g.rotate(-0.08);
-  g.strokeStyle = PRINT.ink;
-  g.lineWidth = 1.5;
-  if (action === 'read') {
-    // An open book with a leaf that moves across its spine.
-    roundRect(-30, -17, 60, 36, 4);
-    g.fillStyle = C.goldDim;
-    g.fill();
-    g.stroke();
-    for (const side of [-1, 1]) {
-      g.save();
-      g.scale(side, 1);
-      g.beginPath();
-      g.moveTo(0, -14);
-      g.quadraticCurveTo(13, -22, 27, -15);
-      g.lineTo(27, 13);
-      g.quadraticCurveTo(13, 7, 0, 15);
-      g.closePath();
-      g.fillStyle = C.ink2;
-      g.fill();
-      g.stroke();
-      g.fillStyle = C.goldDim;
-      for (let i = 0; i < 3; i++) g.fillRect(6, -7 + i * 5, 15 - i * 2, 1);
-      g.restore();
-    }
-    if (moving) {
-      const leaf = Math.cos(t * 4) * 24;
-      g.beginPath();
-      g.moveTo(0, -14);
-      g.quadraticCurveTo(leaf * 0.55, -29, leaf, -16);
-      g.lineTo(leaf, 10);
-      g.quadraticCurveTo(leaf * 0.55, 1, 0, 15);
-      g.closePath();
-      g.fillStyle = C.gold;
-      g.fill();
-      g.stroke();
-    }
-  } else {
-    roundRect(-23, -16, 46, 34, 3);
-    g.fillStyle = C.ink2;
-    g.fill();
-    g.stroke();
-    g.fillStyle = C.goldDim;
-    g.fillRect(-15, -8, 22, 1.4);
-    g.fillRect(-15, -1, 17, 1.4);
-    if (action === 'draft') {
-      const penX = moving ? sway * 11 : -1;
-      g.fillRect(-15, 7, penX + 15, 1.4);
-      g.translate(penX, 8);
-      g.rotate(0.65);
-      g.beginPath();
-      g.moveTo(0, 0);
-      g.lineTo(-3, -6);
-      g.lineTo(-3, -33);
-      g.lineTo(3, -33);
-      g.lineTo(3, -6);
-      g.closePath();
-      g.fillStyle = C.gold;
-      g.fill();
-      g.stroke();
-    } else {
-      const lift = moving ? Math.max(0, Math.sin(t * 4)) * 22 : 12;
-      drawArtIcon('check', 10, 6, 17, C.redDim);
-      g.translate(10, -lift);
-      roundRect(-4, -20, 8, 15, 4);
-      g.fillStyle = C.goldDim;
-      g.fill();
-      g.stroke();
-      roundRect(-10, -8, 20, 8, 2);
-      g.fillStyle = C.redDim;
-      g.fill();
-      g.stroke();
-    }
-  }
-  g.restore();
+  g.drawImage(stamp, x - size / 2, y - size / 2, size, size);
 }

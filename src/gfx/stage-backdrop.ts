@@ -5,7 +5,7 @@ import { withAlpha } from './theme';
 
 // 前厅和五幕共用一套版画材质，各自构图。场景在首次进入时落版。
 const prints = new Map<string, HTMLCanvasElement>();
-type Brush = ReturnType<typeof brush>;
+export type Brush = ReturnType<typeof brush>;
 type Palette = readonly [shadow: string, wall: string, floor: string, material: string, edge: string, light: string];
 const HORIZON = 535;
 const PAD = BACKDROP_PAD;
@@ -485,7 +485,7 @@ function forbidden(b: Brush) {
   wear(545, 539, 516, 12, 100, .38);
 }
 
-type Scene = { paint: (b: Brush) => void; colors: Palette; seed: number; floor: 'tile' | 'plank' | 'slab' };
+export type Scene = { paint: (b: Brush) => void; colors: Palette; seed: number; floor: 'tile' | 'plank' | 'slab' };
 /**
  * 五幕背景留在同一个暖色纸调家族里，只靠色相的细微偏移区分场景：
  * 目录厅偏赭、书库偏琥珀、报刊室偏报纸灰褐、修整室偏皮革红、禁书区偏暖茄紫。
@@ -625,7 +625,7 @@ function tint(canvas: HTMLCanvasElement, color: string) {
  * 每层自带投影和纸边，落版时按顺序叠进同一张画布 —— 背景是静态的，
  * 层次靠纸边、投影和层间明度交代，不靠镜头或摆动。
  */
-function paintLayers(scene: Scene) {
+export function paintLayers(scene: Scene) {
   const far = layerCanvas();
   const bFar = brush(far.ctx, scene.colors, scene.seed);
   paintWall(bFar);

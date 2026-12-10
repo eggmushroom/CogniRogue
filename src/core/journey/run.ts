@@ -1,5 +1,5 @@
 import { BAL, FOES, MODE_BY_ID, STAGES, STAGE_ROWS } from '../model/data';
-import type { CardId, ModeId, PowerId, Question, QuestionBank } from '../model/types';
+import type { CardId, HomeReturnPanel, ModeId, PowerId, Question, QuestionBank } from '../model/types';
 import { G, newRunState, resetBattleFields } from '../infra/state';
 import { pick, shuffle } from '../infra/util';
 import { grantGold, raiseMaxHp, refillHp } from '../infra/write';
@@ -180,13 +180,17 @@ export function confirmEndTest() {
 }
 
 export function canReturnHome() {
-  return (G.screen === 'map' || G.screen === 'battle') && !G.busy && !G.pending
-    && (G.panel.k === 'none' || G.panel.k === 'question');
+  const runScene = ['map', 'battle', 'rest', 'shop', 'event'].includes(G.screen);
+  const mainScenePanel = (G.screen === 'rest' && G.panel.k === 'rest')
+    || (G.screen === 'shop' && G.panel.k === 'shop')
+    || (G.screen === 'event' && G.panel.k === 'event');
+  return runScene && !G.busy && !G.pending
+    && (G.panel.k === 'none' || (G.screen === 'battle' && G.panel.k === 'question') || mainScenePanel);
 }
 
 export function requestReturnHome() {
-  const from = G.panel;
-  if (canReturnHome() && (from.k === 'none' || from.k === 'question')) G.panel = { k: 'run-home', from };
+  const from = G.panel as HomeReturnPanel;
+  if (canReturnHome()) G.panel = { k: 'run-home', from };
 }
 
 export function confirmReturnHome() {
@@ -202,9 +206,9 @@ export function enterNode(key: string): boolean {
   const nd = G.map[r][i];
   G.node = nd;
   G.seen = { ...G.seen, [key]: true };
-  if (nd.type === 'rest') G.panel = { k: 'rest' };
-  else if (nd.type === 'event') G.panel = { k: 'event', ev: drawEvent() };
-  else if (nd.type === 'shop') openShop();
+  if (nd.type === 'rest') { G.screen = 'rest'; G.panel = { k: 'rest' }; }
+  else if (nd.type === 'event') { G.screen = 'event'; G.panel = { k: 'event', ev: drawEvent() }; }
+  else if (nd.type === 'shop') { G.screen = 'shop'; openShop(); }
   else startBattle(nd);
   return true;
 }
@@ -230,7 +234,15 @@ export function settlePending() {
   else if (G.pending === 'win') {
     settleBattleGrowth('win');
     // 最终首领之后不再有商店，不发无法使用的金币。
-    if ((!G.practice || G.practice.study) && G.stage < STAGES.length) nextStage(grantGold(BAL.economy.boss));
+    if ((!G.practice || G.practice.study) && G.stage < STAGES.length) {
+      const gold = grantGold(BAL.economy.boss);
+      // 过幕宝物和它带来的新卡先显示，玩家确认后才切换地图并播放过幕动画。
+      G.screen = 'battle';
+      G.busy = false;
+      // 先结束本幕限次效果，再发放宝物，确保宝物从获得时起作用于下一幕。
+      clearStageOnce();
+      if (!openPowerDrop(gold, gold)) nextStage();
+    }
     else endRun(true);
   } else if (G.pending === 'dead') {
     settleBattleGrowth('dead');
@@ -238,9 +250,9 @@ export function settlePending() {
   }
 }
 
-/** 过幕三件事：换图并清走过的标记；上限 +stageMaxHp 且回满；再掉落一件宝物。 */
+/** 过幕准备：换图并清走过的标记；上限 +stageMaxHp 且回满。宝物已在战斗界面展示。 */
 /** 层号跨幕连续，玩家看到的是 41 → 42。 */
-function nextStage(gold: number) {
+function nextStage() {
   const next = G.stage + 1;
   G.stage = next;
   G.pos = null;
@@ -249,7 +261,6 @@ function nextStage(gold: number) {
   G.map = genStage(next);
   resetBattleFields();
   G.carryBlock = 0;
-  clearStageOnce();
   const grown = rulesOf().stageMaxHp;
   raiseMaxHp(grown);
   refillHp();
@@ -257,9 +268,21 @@ function nextStage(gold: number) {
   G.screen = 'map';
   G.busy = false;
 
-  openPowerDrop(gold);
-  // 宝物池已经取空时没有确认面板，可直接保存过幕断点。
+  // 宝物池为空时，过幕准备完成后可直接保存断点。
   saveRun();
+}
+
+export function acknowledgeStageReward() {
+  const panel = G.panel;
+  if (panel.k === 'powerdrop' && panel.nextStageGold !== undefined) {
+    if (panel.cards?.length) {
+      G.panel = { k: 'cardget', ids: panel.cards, nextStageGold: panel.nextStageGold };
+      return;
+    }
+    nextStage();
+  } else if (panel.k === 'cardget' && panel.nextStageGold !== undefined) {
+    nextStage();
+  }
 }
 
 /** 再来一局回到开局选模式 */

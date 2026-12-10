@@ -4,6 +4,11 @@ import { drawAtlas } from './atlas';
 import { drawBattle } from './battle';
 import { drawMap } from './map';
 import { drawTitle } from './title';
+import { drawEventScene } from './overlay';
+import { drawRestScene } from './rest';
+import { drawShop } from './overlay/shop';
+import { G } from '../core/infra';
+import { drawInterludeIllustration } from './interlude-illustration';
 
 /**
  * 分层绘制：组合根按「背景 / 世界 / 浮层」三层决定这一帧画到哪一层。
@@ -15,14 +20,17 @@ import { drawTitle } from './title';
  * 现在每块浮层声明自己要看到多少底层世界：
  *   full      答题 —— 战场与立绘都要看得见，沿用 dimQuestion 的渐变
  *   backdrop  其余浮层 —— 只画场景背景，根本不生成会被透出来的文字和卡
+ *   covered   战后奖励 —— 在不透明的底色上展示奖励
  *
  * 遮罩因此退回单纯的氛围层（theme.ts 的 SCRIM），不再承担「挡字」的职责。
  * 顺带一个好处：被面板盖住的按钮不再注册热区，因为它们压根没被画出来。
  */
 
-export type WorldLayer = 'full' | 'backdrop';
+export type WorldLayer = 'full' | 'backdrop' | 'covered';
 
-export function worldLayer(panelKind: string): WorldLayer {
+export function worldLayer(panelKind: string, screen?: string): WorldLayer {
+  if (screen === 'battle' && ['reward', 'powerdrop', 'cardget'].includes(panelKind)) return 'covered';
+  if (screen === 'rest' || screen === 'shop' || screen === 'event') return 'full';
   if (panelKind === 'none' || panelKind === 'question') return 'full';
   return 'backdrop';
 }
@@ -47,6 +55,9 @@ export function drawSceneWorld(
     case 'atlas': drawAtlas(t); return;
     case 'title': drawTitle(hooks.openSettings, showLibraryTools ? hooks.openPack : undefined); return;
     case 'map': drawMap(closeMapPreview); return;
+    case 'rest': drawInterludeIllustration('rest', t); drawRestScene(dt); return;
+    case 'shop': drawInterludeIllustration('shop', t); if (G.panel.k === 'shop') drawShop(G.panel); return;
+    case 'event': drawInterludeIllustration('event', t, G.panel.k === 'event' ? G.panel.ev.id : undefined); drawEventScene(); return;
     default: drawBattle(t, dt, defeat); return;
   }
 }

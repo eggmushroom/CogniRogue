@@ -3,12 +3,12 @@ import type { ArtKey } from '../../core/model/types';
 export type EnemyAttackStyle = 'slash' | 'thrust' | 'slam' | 'pulse' | 'spray';
 
 export const ENEMY_ATTACK = {
-  slash:  { windup: 0.052, release: 0.111, recovery: 0.34, travel: 0.12, arc: 40, color: '#d38762' },
-  thrust: { windup: 0.048, release: 0.098, recovery: 0.29, travel: 0.105, arc: 16, color: '#dbac6d' },
-  slam:   { windup: 0.073, release: 0.124, recovery: 0.46, travel: 0.11, arc: 24, color: '#c96b52' },
-  pulse:  { windup: 0.068, release: 0.119, recovery: 0.40, travel: 0.14, arc: 18, color: '#b7a1ca' },
-  spray:  { windup: 0.060, release: 0.110, recovery: 0.36, travel: 0.13, arc: 42, color: '#9ab3ab' },
-} satisfies Record<EnemyAttackStyle, { windup: number; release: number; recovery: number; travel: number; arc: number; color: string }>;
+  slash:  { windup: 0.14, release: 0.22, recovery: 0.445, arc: 40, color: '#d38762' },
+  thrust: { windup: 0.12, release: 0.18, recovery: 0.415, arc: 16, color: '#dbac6d' },
+  slam:   { windup: 0.21, release: 0.29, recovery: 0.50, arc: 24, color: '#c96b52' },
+  pulse:  { windup: 0.16, release: 0.24, recovery: 0.47, arc: 18, color: '#b7a1ca' },
+  spray:  { windup: 0.15, release: 0.24, recovery: 0.455, arc: 42, color: '#9ab3ab' },
+} satisfies Record<EnemyAttackStyle, { windup: number; release: number; recovery: number; arc: number; color: string }>;
 
 type Movement = readonly [
   style: EnemyAttackStyle, advance: number, lift: number, lean: number, bob: number, cadence: number,

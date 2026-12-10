@@ -299,8 +299,7 @@ export const POWERS: PowerDef[] = [
   {
     id: 'press', name: '压书石', color: '#a1907f',
     scope: 'always',
-    card: '每张牌的伤害 +1',
-    desc: '多段伤害的每一段都算，基础牌也算。',
+    card: '卡牌每段伤害 +1',
   },
   {
     id: 'code', name: '校规', color: '#96a8b9',
@@ -345,8 +344,7 @@ export const POWERS: PowerDef[] = [
   {
     id: 'shelf', name: '书挡', color: '#909da4',
     scope: 'always',
-    // 上限只管知识卡：基础牌本来就有 4 张同名的，那是牌组底座不是收集品。
-    card: '同一种知识卡的上限 +1',
+    card: '奖励牌池中，同名卡牌上限 +1',
   },
   {
     id: 'polish', name: '抛光布', color: '#bfb99c',
@@ -417,14 +415,14 @@ export const POWERS: PowerDef[] = [
   {
     id: 'exlibris', name: '藏书票', color: '#bfa891',
     scope: 'instant',
-    card: '立即获得 2 张随机知识卡',
+    card: '立即获得 2 张随机奖励牌',
     desc: '每种卡有上限，牌池挑不满时给到的会少于 2 张。',
   },
   {
     id: 'slim', name: '裁纸刀', color: '#a7adb3',
     scope: 'instant',
-    card: '立即移除 2 张基础牌',
-    desc: '牌组不会删到 5 张以下。',
+    card: '移除至多 2 张同名副本，牌组至少留 5 张',
+    desc: '优先移除未精炼的副本，同名牌至少留 1 张。',
   },
   {
     id: 'resin', name: '树脂', color: '#ae9d7a',
@@ -513,7 +511,7 @@ export const BAL = {
   baseHp: 70, staminaPerTurn: 5,
   economy: {
     start: 25, fight: 15, elite: 28, boss: 45,
-    stock: 4, cardPrice: 55, growthPrice: 70, relicStock: 2, relicPrice: 180,
+    stock: 4, cardPrice: 55, growthPrice: 70, relicPrice: 180,
   },
   /**
    * 敌人血量 / 伤害的整体偏移，只给 `npm run sim -- --hp=6` 这类平衡实验用；

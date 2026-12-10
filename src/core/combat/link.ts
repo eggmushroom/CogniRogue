@@ -21,7 +21,6 @@ export const EMPTY_LINK: LinkState = {
   block: 0, drawnThisTurn: 0, strikesThisTurn: 0, selfPaidThisTurn: 0, edge: 0,
   drawnThisBattle: 0, selfPaidThisBattle: 0, cardPlays: {}, nextBoost: null,
 };
-export const BOOST_CAP = { mul: 16, hits: 5 } as const;
 
 function resourceValue(source: CardResource, id: CardId, state: LinkState) {
   switch (source) {
@@ -62,7 +61,7 @@ export function boostGranted(card: CardDef, ownBlock: number, rules: Rules, repe
 
 function normalBoost(mul: number, add: number, hits: number, guardMul: number): StrikeBoost | null {
   return mul !== 1 || add || hits || guardMul !== 1
-    ? { mul: Math.min(BOOST_CAP.mul, mul), add, hits: Math.min(BOOST_CAP.hits, hits), guardMul: Math.min(BOOST_CAP.mul, guardMul) }
+    ? { mul, add, hits, guardMul }
     : null;
 }
 

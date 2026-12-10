@@ -71,7 +71,7 @@ export function drawPackPanel(t: number) {
 }
 
 function packHeading(name: string, summary = '') {
-  menuFrame(packX, packY, packW, packH, name, { sub: summary });
+  menuFrame(packX, packY, packW, packH, name, { aside: summary });
 }
 
 function drawBankList(rows: BankRow[], loading: boolean) {
@@ -472,7 +472,7 @@ export function drawPlanPanel(v: PlanView) {
     text(v.name, x + pad, y + 164, { size: 20, weight: 600, maxW: cw });
     text(deleting ? '原文件、主题划分、生成题目和出题记忆都会删除。' : '生成题目、主题划分和出题记忆会清除；原文件保留，可重新划分和生成。',
       x + pad, y + 210, { size: 16, color: C.ink2, maxW: cw });
-    text('已归档的答题记录会保留。', x + pad, y + 242, { size: 14, color: C.dim });
+    text('已有答题记录会保留。', x + pad, y + 242, { size: 14, color: C.dim });
     if (v.busy) {
       text(v.msg || '处理中…', x + pad, y + 600, { size: 14, color: C.ink2 });
     } else {
