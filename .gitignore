@@ -24,8 +24,11 @@ data/service/
 .venv/
 __pycache__/
 .playwright-cli/
-# 本地截图与命令行出题产物；内置英语题库仍随仓库分发。
-/output/playwright/
+# 本地报告、截图、录屏和浏览器验证产物
+/output/
+# Python 或本地验证遗留在仓库根目录的随机临时目录
+/tmp[a-z0-9_][a-z0-9_][a-z0-9_][a-z0-9_][a-z0-9_][a-z0-9_][a-z0-9_][a-z0-9_]/
+# 命令行出题产物与进度文件
 /packs/generated.md
 /packs/rust-cn.md
 /packs/*.checkpoint.json
