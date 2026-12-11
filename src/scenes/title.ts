@@ -30,7 +30,7 @@ export function drawTitle(openSettings: () => void, openPack?: () => void) {
   drawArchive(cx, 528, openPack);
   const right = viewport.x + viewport.w;
   iconAction(right - 72, viewport.y + 22, 48, 44, 'settings', '设置', openSettings);
-  text('v0.3.0 · MIT License', right - 40, viewport.y + viewport.h - 28, { size: 12, color: C.faint, align: 'right' });
+  text('v0.4.0 · MIT License', right - 40, viewport.y + viewport.h - 28, { size: 12, color: C.faint, align: 'right' });
 }
 
 function drawNewRunLink(cx: number, y: number, run: () => void) {
