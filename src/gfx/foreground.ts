@@ -43,16 +43,25 @@ function surfaceShadow(w: number, h: number, large: boolean) {
 
 // 斜切角按短边取尺寸，宽面板和小纸签的裁边有相同的方向。
 export function cutOutline(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number) {
-  const k = Math.min(12, w * 0.14, h * 0.22);
-  ctx.moveTo(x + k * 0.38, y + 0.5);
-  ctx.lineTo(x + w - k, y);
-  ctx.lineTo(x + w, y + k);
-  ctx.lineTo(x + w - 0.5, y + h - k * 0.48);
-  ctx.lineTo(x + w - k * 0.6, y + h - 0.5);
-  ctx.lineTo(x + k * 0.8, y + h);
-  ctx.lineTo(x, y + h - k * 0.84);
-  ctx.lineTo(x + 0.5, y + k * 0.4);
+  const pts = cutPolygon(x, y, w, h);
+  ctx.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
   ctx.closePath();
+}
+
+/** 与 cutOutline 同形的顶点；DOM 控件做 clip-path 时复用同一组几何，避免两套裁边各改各的。 */
+export function cutPolygon(x: number, y: number, w: number, h: number): [number, number][] {
+  const k = Math.min(12, w * 0.14, h * 0.22);
+  return [
+    [x + k * 0.38, y + 0.5],
+    [x + w - k, y],
+    [x + w, y + k],
+    [x + w - 0.5, y + h - k * 0.48],
+    [x + w - k * 0.6, y + h - 0.5],
+    [x + k * 0.8, y + h],
+    [x, y + h - k * 0.84],
+    [x + 0.5, y + k * 0.4],
+  ];
 }
 
 export function paperFace(x: number, y: number, w: number, h: number,

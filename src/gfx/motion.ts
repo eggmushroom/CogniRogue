@@ -9,10 +9,14 @@ export const reduceMotion = () => preference.matches;
 const PANEL_MS = 220;
 export const CARD_TRANSFER_MS = 280;
 const SCENE_MS = 320;
-const WIPE_DOWN_MS = 260;
-const WIPE_HOLD_MS = 100;
-const WIPE_UP_MS = 300;
-const ARRIVAL_MS = 440;
+const WIPE = { down: 280, hold: 120, up: 360 };
+const SHOP_WIPE = { down: 300, hold: 140, up: 400 };
+const ARRIVAL_MS = 480;
+const STOP_ARRIVAL = {
+  rest: { delay: 140, time: 300, lift: 16 },
+  event: { delay: 170, time: 290, lift: 18 },
+  shop: { delay: 220, time: 280, lift: 14 },
+};
 const SHEET_OUT_MS = 65;
 const SHEET_IN_MS = PANEL_MS - SHEET_OUT_MS;
 const SHEET_LIFT = 12;
@@ -33,7 +37,7 @@ type TransitionKind = 'scene' | 'sheet' | 'return' | 'run-wipe';
 const RUN_SCENES = new Set(['map', 'battle', 'rest', 'shop', 'event']);
 let previous: Route | undefined;
 let previousScreen: string | undefined;
-let transition: { kind: TransitionKind; started: number } | undefined;
+let transition: { kind: TransitionKind; started: number; screen?: string } | undefined;
 let elapsed = 0;
 let snapshot: CanvasRenderingContext2D | null = null;
 let sheetBuffer: CanvasRenderingContext2D | null = null;
@@ -60,13 +64,16 @@ export function beginTransition(screen: string, sheet: string, now: number, enab
     snapshot ??= layerBuffer();
     if (snapshot) {
       captureFrame(snapshot);
-      transition = { kind: 'run-wipe', started: now };
+      transition = { kind: 'run-wipe', started: now, screen };
     }
   }
   if (transition?.kind === 'run-wipe' && RUN_SCENES.has(screen)) {
     elapsed = now - transition.started;
     previous = { screen, sheet };
-    const duration = WIPE_DOWN_MS + WIPE_HOLD_MS + (screen === 'battle' ? ARRIVAL_MS : WIPE_UP_MS);
+    const wipe = transition.screen === 'shop' ? SHOP_WIPE : WIPE;
+    const stop = screen in STOP_ARRIVAL ? STOP_ARRIVAL[screen as keyof typeof STOP_ARRIVAL] : undefined;
+    const reveal = stop ? stop.delay + stop.time : screen === 'battle' ? ARRIVAL_MS : wipe.up;
+    const duration = wipe.down + wipe.hold + Math.max(wipe.up, reveal);
     if (elapsed < duration) return false;
     transition = undefined;
     return true;
@@ -94,19 +101,37 @@ export function beginTransition(screen: string, sheet: string, now: number, enab
 }
 
 const runWipeActive = () => transition?.kind === 'run-wipe';
-export const runWipeClosing = () => runWipeActive() && elapsed < WIPE_DOWN_MS;
+const runWipeTiming = () => transition?.screen === 'shop' ? SHOP_WIPE : WIPE;
+export const runWipeClosing = () => runWipeActive() && elapsed < runWipeTiming().down;
 
 export function battleArrival() {
   if (!runWipeActive()) return 1;
-  return easeOut(clamp01((elapsed - WIPE_DOWN_MS - WIPE_HOLD_MS) / ARRIVAL_MS));
+  const wipe = runWipeTiming();
+  return easeOut(clamp01((elapsed - wipe.down - wipe.hold - 30) / (ARRIVAL_MS - 30)));
+}
+
+/** 先露出地点，再让可以操作的内容落位。 */
+export function drawStopArrival(scene: keyof typeof STOP_ARRIVAL, draw: () => void) {
+  if (!runWipeActive()) { draw(); return; }
+  const wipe = runWipeTiming();
+  const { delay, time, lift } = STOP_ARRIVAL[scene];
+  const p = clamp01((elapsed - wipe.down - wipe.hold - delay) / time);
+  if (p === 0) return;
+  const y = lift * (1 - easeOut(p));
+  g.save();
+  g.globalAlpha *= clamp01(p * 2.5);
+  g.translate(0, y);
+  inputScope(0, y, false, draw);
+  g.restore();
 }
 
 /** 下扫遮住上一帧，停在全黑，再向上收起。HUD 由调用方在幕布之上绘制。 */
 export function drawRunWipe(hudHeight: number) {
   if (!runWipeActive()) return;
+  const wipe = runWipeTiming();
   const closing = runWipeClosing();
-  const p = closing ? elapsed / WIPE_DOWN_MS
-    : 1 - clamp01((elapsed - WIPE_DOWN_MS - WIPE_HOLD_MS) / WIPE_UP_MS);
+  const q = clamp01(closing ? elapsed / wipe.down : (elapsed - wipe.down - wipe.hold) / wipe.up);
+  const p = closing ? q * q * (3 - 2 * q) : (1 - q) ** 2;
   if (!closing && p <= 0) return;
   const { x, y, w, h } = viewport;
   const top = y + hudHeight;
@@ -116,7 +141,7 @@ export function drawRunWipe(hudHeight: number) {
   g.rect(x, top, w, height);
   g.clip();
   if (closing) drawSnapshot(1);
-  const feather = 72;
+  const feather = Math.min(134, height * .16);
   const edge = top + (height + feather) * p;
   g.fillStyle = '#080706';
   g.fillRect(x, top, w, Math.max(0, edge - feather - top));

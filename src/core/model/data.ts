@@ -511,7 +511,7 @@ export const BAL = {
   baseHp: 70, staminaPerTurn: 5,
   economy: {
     start: 25, fight: 15, elite: 28, boss: 45,
-    stock: 4, cardPrice: 55, growthPrice: 70, relicPrice: 180,
+    stock: 4, relicStock: 3, cardPrice: 55, growthPrice: 70, relicPrice: 180,
   },
   /**
    * 敌人血量 / 伤害的整体偏移，只给 `npm run sim -- --hp=6` 这类平衡实验用；

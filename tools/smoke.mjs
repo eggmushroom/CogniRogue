@@ -2160,8 +2160,12 @@ await step('地图音效：空白处无声，只在进入节点后播一次落�
 }, async () => true);
 
 await boot(URL_ + '?dev=shop');
-await step('商店：购买有金币声和入库反馈，已售商品不可重买也无声', async () => {
+await step('商店：点击商人打开货架，购买有金币声和入库反馈，已售商品不可重买', async () => {
+  if (!await waitFor('离开商店') || await S('cog.state.panel.browsing')) throw new Error('进店没有先显示商人');
+  if (await S("cog.hots().some(h => h.label === '购买')")) throw new Error('进店时出现了独立购买按钮');
+  await clickLabel('查看商品');
   if (!await waitFor('购买')) throw new Error('商店没有可购买商品');
+  if (await S("cog.hots().some(h => h.label === '查看商品')")) throw new Error('货架展开时仍可点击商人');
   await watchSounds();
   const buy = await S("cog.hots().find(h => h.label === '购买')");
   const before = await S(`(() => {
@@ -2181,6 +2185,14 @@ await step('商店：购买有金币声和入库反馈，已售商品不可重�
   await clickLogical(buy.x + buy.w / 2, buy.y + buy.h / 2);
   if (await S('cog.state.deck.length') !== before.length + 1) throw new Error('售出的牌可以重复购买');
   await expectOnlyBattleSounds(PURCHASE_MS);
+  await clickLabel('返回商人');
+  if (!await waitFor('离开商店') || await S('cog.state.panel.browsing')) throw new Error('没有返回商人');
+  await clickLabel('查看商品');
+  if (!await waitFor('返回商人') || !await S(`cog.state.panel.offers.some(o => o.id === ${JSON.stringify(before.offer.id)} && o.sold)`)) {
+    throw new Error('重新打开货架后库存发生刷新');
+  }
+  await clickLabel('返回商人');
+  if (!await waitFor('离开商店')) throw new Error('商人按钮未在货架收起后恢复');
   await clickLabel('离开商店');
   if (!await S(`cog.state.panel.k === 'none' && cog.state.screen === 'map'
     && cog.state.pos.r === ${before.r} && cog.state.pos.i === ${before.i}`)) {
@@ -2196,6 +2208,7 @@ await step('商店：购买有金币声和入库反馈，已售商品不可重�
 
 await boot(URL_ + '?dev=shop');
 await step('宝物：购买藏书票、返回原库存、离店后在宝物列表查看', async () => {
+  await clickLabel('查看商品');
   if (!await waitFor('购买宝物')) throw new Error('商店没有可购买宝物');
   await watchSounds();
   const before = await S(`(() => {
@@ -2220,12 +2233,13 @@ await step('宝物：购买藏书票、返回原库存、离店后在宝物列�
   }
   if (!await waitFor('返回商店')) throw new Error('赠牌页面没有返回商店按钮');
   await clickLabel('返回商店');
-  if (!await S(`cog.state.panel.k === 'shop' && cog.state.node.key === ${JSON.stringify(before.key)}
+  if (!await S(`cog.state.panel.k === 'shop' && cog.state.panel.browsing && cog.state.node.key === ${JSON.stringify(before.key)}
     && cog.state.panel.offers.map(o => o.id).join(',') === ${JSON.stringify(before.ids)}
-    && cog.state.panel.offers.some(o => o.id === 'exlibris' && o.sold)
-    && !cog.hots().some(h => h.label === '购买宝物')`)) {
+    && cog.state.panel.offers.some(o => o.id === 'exlibris' && o.sold)`)) {
     throw new Error('展示赠牌后没有回到原商店，或库存发生刷新');
   }
+  await clickLabel('返回商人');
+  if (!await waitFor('离开商店')) throw new Error('商人按钮未在货架收起后恢复');
   await clickLabel('离开商店');
   await clickLabel('查看宝物');
   if (!await S("cog.state.panel.k === 'relics' && cog.state.powers.includes('exlibris')")) throw new Error('没有打开持有宝物列表');
@@ -2714,23 +2728,24 @@ await step('八张手牌：底部扇形、悬停抬起，倾斜外侧牌仍能�
   };
   await move(800, 400);
   if (!await waitReady() || !await waitHand()) throw new Error('八张手牌尚未就绪');
-  const { cards, hud: { status } } = await S('cog.battleLayout()');
+  const { cards, hud: { hpTop, hpY, status } } = await S('cog.battleLayout()');
   const left = cards[0], middle = cards[3], right = cards.at(-1);
   if (cards.length !== 8 || !(left.rotation < -0.1 && right.rotation > 0.1)
-      || Math.abs(left.y - right.y) > 1 || left.y - middle.y < 25 || middle.y < 760) {
+      || Math.abs(left.y - right.y) > 1 || left.y - middle.y < 25) {
     throw new Error('手牌没有在底部对称扇开：' + JSON.stringify(cards));
   }
   if (!await S('cog.hots().filter(h => h.label === "card").every(h => h.y + h.h <= 900.01)')) {
     throw new Error('手牌热区溢出了底部画幅');
   }
-  // 右侧牌位于叠放顶端，直接用它的中心触发抬升。
-  await move(right.x, right.y - 32);
-  const lifted = await S('cog.battleLayout().cards.at(-1)');
-  if (lifted.y > right.y - 40 || lifted.y + lifted.h / 2 >= 900) throw new Error('悬停没有把外侧牌抬进画幅');
+  // 中间的牌有抬升空间，外侧还要给角色状态留位置。
+  await move(middle.x, middle.y - 32);
+  const lifted = await S('cog.battleLayout().cards[3]');
+  if (lifted.y > middle.y - 40) throw new Error('悬停没有把中间的牌抬起');
   const topOf = ({ y, w, h, rotation }) => y - (w * Math.abs(Math.sin(rotation)) + h * Math.cos(rotation)) / 2;
-  if ([...cards, lifted].some(card => topOf(card) < status.y + status.size / 2 + 8)) {
-    throw new Error('手牌与角色下方的状态区间距不足');
-  }
+  if (cards.some(card => topOf(card) < 2 * hpY - hpTop + 8)) throw new Error('手牌遮住血条');
+  await move(right.x, right.y - 32);
+  const outer = await S('cog.battleLayout().cards.at(-1)');
+  if (outer.y > right.y + 1 || topOf(outer) < status.y + status.size / 2) throw new Error('外侧牌悬停遮住角色状态');
   await selectCard(0);
   await selectCard(7);
   if (!await S('cog.state.selected.join() === "0,7"')) throw new Error('两侧手牌的实际选中顺序错误');

@@ -11,6 +11,8 @@ interface Hot {
    */
   idx?: number;
   cursor?: 'default' | 'pointer';
+  /** 可移动目标的身份在热区重建时保持不变。 */
+  clickTarget?: object;
 }
 
 export const pointer = {
@@ -55,10 +57,9 @@ export function inputScope(x: number, y: number, active: boolean, draw: () => vo
  */
 let downRect: { x: number; y: number; w: number; h: number } | null = null;
 /**
- * 按下时那张牌的下标。手牌悬停会整张抬高，比 `sameBox` 的容差还大；
- * 有下标就能直接判断是不是同一张牌。
+ * 按下时的目标身份。牌面移动时，热区和槽位下标都可能变化。
  */
-let downIdx: number | null = null;
+let downTarget: object | undefined;
 let activeDrag: { move: (dy: number) => void; y: number } | null = null;
 
 /**
@@ -73,7 +74,7 @@ let locked = false;
 let wheelShielded = false;
 export function setInputLock(v: boolean) {
   locked = v;
-  if (v) { downRect = null; downIdx = null; activeDrag = null; }
+  if (v) { downRect = null; downTarget = undefined; activeDrag = null; }
 }
 
 export function setWheelShield(v: boolean) {
@@ -106,10 +107,11 @@ export function onClick(
   x: number, y: number, w: number, h: number, fn: () => void, label?: string, idx?: number,
   cursor: 'default' | 'pointer' = 'pointer',
   contains?: (x: number, y: number) => boolean,
+  clickTarget?: object,
 ) {
   if (!inputActive) return;
   const dx = inputX, dy = inputY;
-  building.push({ x: x + dx, y: y + dy, w, h, fn, label, idx, cursor,
+  building.push({ x: x + dx, y: y + dy, w, h, fn, label, idx, cursor, clickTarget,
     contains: contains && ((px, py) => contains(px - dx, py - dy)),
   });
 }
@@ -216,11 +218,11 @@ export function bindInput(el: HTMLCanvasElement, toLogic: (cx: number, cy: numbe
     // 归零：上一次拖动的余量不算进这一次
     pointer.dragDist = 0;
     pointer.dragY = 0;
-    if (locked) { downRect = null; downIdx = null; return; }
+    if (locked) { downRect = null; downTarget = undefined; return; }
     const h = hit(pointer.x, pointer.y);
     if (h?.drag) activeDrag = { move: h.drag, y: pointer.y };
     downRect = h ? { x: h.x, y: h.y, w: h.w, h: h.h } : null;
-    downIdx = h && h.idx !== undefined ? h.idx : null;
+    downTarget = h?.clickTarget;
     // 合成事件可能没有合法 pointerId，捕获失败不打断点击
     try { el.setPointerCapture(e.pointerId); } catch { /* 忽略 */ }
   });
@@ -233,18 +235,17 @@ export function bindInput(el: HTMLCanvasElement, toLogic: (cx: number, cy: numbe
     pointer.down = false;
     pointer.dragDist = 0;
     pointer.dragY = 0;
-    if (locked) { downRect = null; downIdx = null; return; }
+    if (locked) { downRect = null; downTarget = undefined; return; }
     // 拖动过就不算点击，否则拖着地图会在松手时把底下那个节点点进去。
-    if (dragged || scrollbar) { downRect = null; downIdx = null; return; }
-    const h = hit(pointer.x, pointer.y);
-    // 按下与抬起是同一个按钮才算点击；同一张牌看下标，不看几何（悬停会抬升）。
-    const sameSlot = downIdx !== null && h?.idx === downIdx;
-    if (h && downRect && inside(downRect, pointer.x, pointer.y) && (sameSlot || sameBox(h, downRect))) {
+    if (dragged || scrollbar) { downRect = null; downTarget = undefined; return; }
+    // 牌面抬起或被邻牌盖住时，完成按下时认领的那张牌的点击。
+    const h = downTarget ? last.find(target => target.clickTarget === downTarget) : hit(pointer.x, pointer.y);
+    if (h && downRect && (downTarget || (inside(downRect, pointer.x, pointer.y) && sameBox(h, downRect)))) {
       lastClick = { label: h.label ?? '', idx: h.idx, n: ++clickSeq };
       h.fn();
     }
     downRect = null;
-    downIdx = null;
+    downTarget = undefined;
   });
 
   const release = () => {
@@ -255,7 +256,7 @@ export function bindInput(el: HTMLCanvasElement, toLogic: (cx: number, cy: numbe
     pointer.dragDist = 0;
     pointer.dragY = 0;
     downRect = null;
-    downIdx = null;
+    downTarget = undefined;
     activeDrag = null;
   };
   el.addEventListener('pointerleave', release);

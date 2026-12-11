@@ -1,14 +1,15 @@
 import { fillViewport, g } from '../gfx/canvas';
 import { C, SCRIM, withAlpha } from '../gfx/theme';
+import { drawStopArrival } from '../gfx/motion';
 import { drawAtlas } from './atlas';
 import { drawBattle } from './battle';
 import { drawMap } from './map';
 import { drawTitle } from './title';
 import { drawEventScene } from './overlay';
 import { drawRestScene } from './rest';
-import { drawShop } from './overlay/shop';
+import { drawShopScene } from './overlay/shop';
 import { G } from '../core/infra';
-import { drawInterludeIllustration } from './interlude-illustration';
+import { drawInterludeIllustration, drawShopkeeper } from './interlude-illustration';
 
 /**
  * 分层绘制：组合根按「背景 / 世界 / 浮层」三层决定这一帧画到哪一层。
@@ -30,7 +31,8 @@ export type WorldLayer = 'full' | 'backdrop' | 'covered';
 
 export function worldLayer(panelKind: string, screen?: string): WorldLayer {
   if (screen === 'battle' && ['reward', 'powerdrop', 'cardget'].includes(panelKind)) return 'covered';
-  if (screen === 'rest' || screen === 'shop' || screen === 'event') return 'full';
+  if (screen === 'event') return panelKind === 'event' ? 'full' : 'backdrop';
+  if (screen === 'rest' || screen === 'shop') return 'full';
   if (panelKind === 'none' || panelKind === 'question') return 'full';
   return 'backdrop';
 }
@@ -55,9 +57,19 @@ export function drawSceneWorld(
     case 'atlas': drawAtlas(t); return;
     case 'title': drawTitle(hooks.openSettings, showLibraryTools ? hooks.openPack : undefined); return;
     case 'map': drawMap(closeMapPreview); return;
-    case 'rest': drawInterludeIllustration('rest', t); drawRestScene(dt); return;
-    case 'shop': drawInterludeIllustration('shop', t); if (G.panel.k === 'shop') drawShop(G.panel); return;
-    case 'event': drawInterludeIllustration('event', t, G.panel.k === 'event' ? G.panel.ev.id : undefined); drawEventScene(); return;
+    case 'rest': drawInterludeIllustration('rest', t); drawStopArrival('rest', () => drawRestScene(dt)); return;
+    case 'shop': {
+      const shop = G.panel;
+      if (shop.k === 'shop') drawShopScene(shop, t, dt);
+      else drawShopkeeper(t, dt);
+      return;
+    }
+    case 'event':
+      if (G.panel.k === 'event') {
+        drawInterludeIllustration('event', t, G.panel.ev.id);
+        drawStopArrival('event', drawEventScene);
+      }
+      return;
     default: drawBattle(t, dt, defeat); return;
   }
 }

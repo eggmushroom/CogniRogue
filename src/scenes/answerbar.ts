@@ -170,7 +170,7 @@ function drawPanel() {
   });
   const wheel = consumeModalWheel();
   if (!groups.length) {
-    text('答题后，记录会显示在这里', left, y + 120, { size: 14, color: C.dim });
+    text('答题后，记录会显示在这里', x + w / 2, y + h / 2, { size: 14, color: C.dim, align: 'center' });
     return;
   }
   const top = y + 96, viewH = h - 120, rowH = 60, gap = 8;

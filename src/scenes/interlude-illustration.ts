@@ -1,10 +1,14 @@
 import { drawCampHero } from '../gfx/art/camp-hero';
+import { drawShopkeeperArt } from '../gfx/art/shopkeeper';
 import { g, VW } from '../gfx/canvas';
 import { cut, drawPaperCutout, joint, lens, line, rivet, vent } from '../gfx/creature-paper';
+import { clamp01 } from '../gfx/geom';
 import { reduceMotion } from '../gfx/motion';
-import { PRINT, withAlpha } from '../gfx/theme';
+import { withAlpha } from '../gfx/theme';
+import { hoverLabel } from '../gfx/ui';
+import { hover, onClick } from '../input';
 
-type StopScene = 'rest' | 'shop' | 'event';
+type StopScene = 'rest' | 'event';
 
 function drawFire(t: number, x: number, y: number) {
   const flicker = 0.88 + Math.sin(t * 9.2) * 0.08 + Math.sin(t * 15.4 + 1.3) * 0.04;
@@ -45,57 +49,46 @@ function drawFire(t: number, x: number, y: number) {
   g.restore();
 }
 
-function drawShopkeeper(t: number) {
-  const x = VW - 84;
-  const floor = 696;
-  const bob = reduceMotion() ? 0 : Math.sin(t * 1.2) * 2;
-  const [steelShadow, steel, steelLight, steelEdge] = PRINT.steel;
-  const [bronzeShadow, bronze, bronzeLight, bronzeEdge] = PRINT.bronze;
-  const [paperShadow, , , paperEdge] = PRINT.paper;
-  g.save();
-  g.translate(x, floor + bob);
-  g.scale(.78, .78);
-  const drawPortrait = () => {
-    g.lineJoin = g.lineCap = 'round';
-    // A small traveling broker built from the same inked plates and brass joints as the battle cast.
-    cut('M-52 -9 L-44 -66 L-34 -95 L-20 -112 L21 -112 L38 -91 L50 -57 L57 -9 L38 1 L-41 1Z',
-      steelShadow, steelEdge, 3.4, .34);
-    cut('M-38 -14 L-30 -66 L-18 -89 L17 -90 L32 -70 L40 -15 L19 -6 L-22 -7Z',
-      bronzeShadow, bronzeEdge, 2.4, .38);
-    cut('M-20 -77 L-5 -61 L0 -35 L-11 -25 L-25 -42Z', steel, steelEdge, 2);
-    cut('M18 -77 L31 -69 L26 -36 L12 -27 L7 -49Z', steelLight, steelEdge, 2);
-    cut('M-10 -86 L6 -59 L16 -84 L29 -76 L25 -17 L0 -7 L-26 -18 L-26 -75Z',
-      bronze, bronzeEdge, 2.7, .34);
-    cut('M-8 -82 L1 -65 L9 -83 L18 -78 L14 -65 L0 -55 L-14 -66Z', steelShadow, steelLight, 1.6, .2);
-    cut('M-32 -112 L-28 -151 L-16 -179 L8 -187 L31 -171 L39 -145 L30 -115 L13 -101 L-14 -103Z',
-      steelShadow, steelEdge, 3, .35);
-    cut('M-26 -137 L-20 -164 L-4 -177 L21 -166 L31 -145 L19 -130 L-6 -126Z',
-      paperShadow, paperEdge, 2, .35);
-    cut('M-18 -140 L-6 -153 L14 -151 L25 -139 L17 -131 L-8 -131Z',
-      steel, steelEdge, 1.5, .25);
-    cut('M-4 -146 Q4 -155 13 -148 L12 -140 Q5 -136 -3 -140Z', bronzeLight, bronzeEdge, 1.3, .2);
-    cut('M-43 -155 L-37 -186 L-21 -207 L2 -215 L28 -205 L46 -183 L45 -159 L30 -168 L13 -179 L-5 -168 L-22 -176Z',
-      bronzeShadow, bronzeEdge, 3, .42);
-    cut('M-30 -174 L-17 -199 L1 -205 L24 -195 L34 -176 L17 -183 L1 -177 L-14 -182Z',
-      bronzeLight, paperEdge, 1.6, .28);
-    cut('M-50 -73 L-69 -50 L-65 -18 L-49 -16 L-40 -37Z', steelShadow, steelEdge, 2.5);
-    cut('M-63 -21 L-48 -22 L-43 -14 L-52 -6 L-67 -9Z', bronze, bronzeEdge, 1.8);
-    cut('M48 -72 L67 -57 L70 -29 L56 -21 L43 -43Z', steel, steelEdge, 2.5);
-    cut('M56 -42 L80 -65 L87 -59 L77 -35 L61 -26Z', steelLight, steelEdge, 2.2);
-    cut('M76 -63 L87 -74 L92 -69 L85 -57 L76 -54Z', bronzeLight, bronzeEdge, 1.5);
-    cut('M-19 -78 L-9 -71 L0 -76 L9 -71 L19 -78 L16 -65 L0 -57 L-16 -65Z', steelLight, steelEdge, 1.5);
-    cut('M-30 -50 L-19 -55 L-15 -34 L-25 -27Z M20 -55 L31 -49 L26 -28 L16 -35Z', bronze, bronzeEdge, 1.5);
-    vent(-14, -35, 14, 3, 4, steelEdge);
-    line('M-27 -58 L-16 -52 M17 -52 L28 -59', paperEdge, 1.2);
-    for (const [x, y] of [[-31, -73], [31, -73], [-22, -17], [22, -17]] as const) {
-      g.save(); g.translate(x, y); rivet(); g.restore();
-    }
-    for (const x of [-24, 24]) joint(x, -95, 4.2);
-    lens(0, -146, 7.2, false, .72);
-  };
-  drawPaperCutout({ size: 250 }, { x: 0, y: -112 }, drawPortrait,
-    { hatching: { gap: 3.2, minSpan: 13, ink: .78, accents: .78 } });
-  g.restore();
+let shopkeeperAttention = 0;
+let hoverAge = 1;
+let wasHovered = false;
+
+function smooth(progress: number) {
+  const p = clamp01(progress);
+  return p * p * (3 - 2 * p);
+}
+
+function waveAt(age: number) {
+  const p = clamp01((age - .27) / .52);
+  return Math.sin(p * Math.PI * 4) * Math.sin(p * Math.PI) * .22;
+}
+
+export function drawShopkeeper(t: number, dt: number, visitAge = Infinity, openShelf?: () => void) {
+  const x = VW / 2 - 38;
+  const y = 576;
+  const scale = 1.48;
+  const bounds = { x: x - 101 * scale, y: y - 232 * scale, w: 233 * scale, h: 249 * scale };
+  const lit = !!openShelf && hover(bounds.x, bounds.y, bounds.w, bounds.h);
+  const still = reduceMotion();
+  if (lit && !wasHovered) hoverAge = 0;
+  else hoverAge = Math.min(1, hoverAge + dt);
+  wasHovered = lit;
+  shopkeeperAttention = still ? Number(lit)
+    : clamp01(shopkeeperAttention + dt / (lit ? .29 : .37) * (lit ? 1 : -1));
+  const attention = smooth(shopkeeperAttention);
+  const greetingAge = visitAge - .35;
+  const greeting = still ? 0 : smooth(greetingAge / .32) * (1 - smooth((greetingAge - .81) / .38));
+  const lift = still ? 0 : greeting + attention * (1 - greeting);
+  const idle = still ? 0 : Math.sin(t * 1.5);
+  const blink = still ? 0 : Math.max(0, 1 - Math.abs((t % 4.3 - 2.7) / .095));
+  drawShopkeeperArt(x, y, scale, {
+    lean: idle * .008 - lift * .042,
+    nod: idle * .019 + lift * .075,
+    lift, blink, attention,
+    wave: still ? 0 : waveAt(greetingAge) * (1 - attention) + waveAt(hoverAge) * attention,
+  });
+  if (openShelf) onClick(bounds.x, bounds.y, bounds.w, bounds.h, openShelf, '查看商品');
+  if (lit) hoverLabel('查看商品', x, y + 35);
 }
 
 type EventPalette = { paper: string; edge: string; accent: string; ink: string };
@@ -180,9 +173,9 @@ function drawEventWarden(t: number, palette: EventPalette) {
   g.restore();
 }
 
-function drawEventIllustration(id: string | undefined, t: number) {
-  const key = id && EVENT_PALETTES[id] ? id : 'index-cards';
+function drawEventIllustration(key: string, t: number) {
   const p = EVENT_PALETTES[key];
+  if (!p) return;
   const y = 610 + (reduceMotion() ? 0 : Math.sin(t * .8) * 2);
   drawPaperCutout({ size: 470 }, { x: 318, y }, () => {
     g.save();
@@ -272,12 +265,31 @@ function drawEventIllustration(id: string | undefined, t: number) {
         eventShape(`M${x} ${y} Q${x - 18} ${y + 26} ${x} ${y + 36} Q${x + 18} ${y + 26} ${x} ${y}Z`, p.accent, p.ink, 2);
       }
       break;
-    case 'lost-found':
-      eventShape('M-71 -214 Q0 -246 71 -214 L56 -183 L39 -174 L-39 -174 L-56 -183Z', p.edge, p.ink, 4);
-      eventShape('M-46 -174 L46 -174 L39 -7 Q0 18 -39 -7Z', p.paper, p.ink, 4);
-      eventShape('M-113 -86 L-88 -101 L-77 -59 L-97 -16 L-126 -27Z', p.accent, p.ink, 3);
-      eventShape('M86 -111 Q117 -126 128 -107 L116 -27 L87 -24 L76 -80Z', '#695443', p.ink, 3);
+    case 'lost-found': {
+      const wood = '#9b7353';
+      const cloth = '#ab6f62';
+      const canopy = '#758781';
+      // 后板、立柱和两道层板把桌面上的卡与悬挂物分开。
+      eventShape('M-142 -202 L139 -202 L141 -8 L-143 -8Z', '#5a4638', p.ink, 4);
+      line('M-134 -166 H130 M-134 -132 H130 M-134 -100 H130 M-134 -61 H130', wood, 2);
+      eventShape('M-152 -207 L-133 -207 L-139 21 L-158 21Z M131 -207 L151 -207 L157 21 L138 21Z', wood, p.ink, 4);
+      eventShape('M-160 -217 L149 -217 L161 -206 L-163 -203Z', p.paper, p.ink, 4);
+      eventShape('M-145 -37 L144 -37 L155 -25 L153 -15 L-154 -15 L-154 -27Z', wood, p.ink, 4);
+      line('M-145 -26 H146 M-146 -187 L-150 9 M143 -187 L148 9', p.paper, 2);
+      // 折起的雨伞，弯钩挂在左侧的木钉上。
+      line('M-90 -145 L-75 -177 Q-68 -191 -78 -196 Q-89 -202 -95 -190 M-103 -56 L-109 -42', p.ink, 8);
+      line('M-90 -145 L-75 -177 Q-68 -191 -78 -196 Q-89 -202 -95 -190 M-103 -56 L-109 -42', p.paper, 3);
+      eventShape('M-85 -171 Q-115 -148 -119 -123 Q-126 -93 -108 -58 Q-86 -72 -85 -110 Q-82 -142 -85 -171Z', canopy, p.ink);
+      line('M-86 -161 Q-104 -116 -108 -64 M-117 -106 L-86 -99', p.paper, 2.5);
+      // 围巾从右侧木钉垂下来，两端露出条纹和流苏。
+      eventShape('M75 -186 Q106 -188 109 -163 L120 -78 L97 -75 L86 -151 Q81 -154 77 -146 L69 -57 L43 -61 L53 -157 Q56 -183 75 -186Z', cloth, p.ink);
+      line('M52 -76 L70 -72 M53 -83 L71 -79 M99 -92 L116 -95 M99 -98 L115 -101', p.paper, 2);
+      line('M47 -61 L46 -54 M54 -60 L53 -53 M62 -58 L61 -51 M99 -76 L101 -69 M107 -77 L109 -70 M115 -78 L117 -71', p.paper, 2);
+      eventShape('M-48 -64 L14 -70 L45 -52 L42 -38 L-22 -32 L-49 -49Z', '#ad9269', p.ink);
+      line('M-47 -48 L-22 -37 L42 -43', p.paper, 2);
+      eventShape('M-51 -66 L12 -74 L45 -56 L-23 -46Z', '#e0c99d', p.ink);
       break;
+    }
     case 'section-index':
       eventShape('M-143 -169 L-18 -182 L-15 -8 L-138 5Z', '#a85c50', p.ink, 4);
       eventShape('M16 -181 L139 -168 L137 5 L15 -8Z', '#527381', p.ink, 4);
@@ -330,9 +342,7 @@ export function drawInterludeIllustration(scene: StopScene, t: number, eventId?:
   if (scene === 'rest') {
     drawFire(reduceMotion() ? 0 : t, 720, 529);
     drawCampHero();
-  } else if (scene === 'shop') {
-    drawShopkeeper(t);
-  } else {
+  } else if (eventId) {
     drawEventIllustration(eventId, t);
   }
 }

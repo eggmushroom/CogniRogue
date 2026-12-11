@@ -1,5 +1,5 @@
 import { C, FONT_NUM } from '../gfx/theme';
-import { bar, cutRule, drawCard, action, text } from '../gfx/ui';
+import { bar, BTN_H, cutRule, drawCard, action, text } from '../gfx/ui';
 import { GROWTH_TIERS, defOf, growthLevel, rulesStatic } from '../core/cards';
 import { planCardStrike } from '../core/combat/strike';
 import { G } from '../core/infra/state';
@@ -42,12 +42,12 @@ export function drawGrowth(p: Extract<Panel, { k: 'growth' }>) {
   const tabGap = 12;
   const tabW = (contentW - (tiers.length - 1) * tabGap) / tiers.length;
   tiers.forEach(({ level, xp }, i) => {
-    action(left + i * (tabW + tabGap), y + 228, tabW, 56, `Lv. ${level}`,
+    action(left + i * (tabW + tabGap), y + 228, tabW, BTN_H, `Lv. ${level}`,
       () => { G.panel = { ...p, level }; }, level === selected ? 'primary' : 'ghost',
       { size: 18, sub: `${xp} XP` });
   });
-  text(`Lv. ${selected} · ${tier.cards.length} 张卡牌`, left, y + 315, { size: 15, color: C.ink2 });
-  text(unlocked ? '已加入奖励池' : `还差 ${tier.xp - progress.xp} XP 解锁`, left + contentW, y + 315,
+  text(`Lv. ${selected} · ${tier.cards.length} 张卡牌`, left, y + 300, { size: 15, color: C.ink2 });
+  text(unlocked ? '已加入奖励池' : `还差 ${tier.xp - progress.xp} XP 解锁`, left + contentW, y + 300,
     { size: 15, color: unlocked ? C.gold : C.dim, align: 'right' });
 
   const cw = 220;
@@ -56,7 +56,7 @@ export function drawGrowth(p: Extract<Panel, { k: 'growth' }>) {
   const first = x + (w - tier.cards.length * cw - (tier.cards.length - 1) * gap) / 2;
   tier.cards.forEach((card, i) => {
     const px = first + (cw + gap) * i;
-    drawCard(px, y + 337, cw, ch, card.face, card.effects);
+    drawCard(px, y + 322, cw, ch, card.face, card.effects);
   });
   text('成长进度保存在本机，不影响起手牌或答题规则', left, y + 696, {
     size: 13, color: C.faint,

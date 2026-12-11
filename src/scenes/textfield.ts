@@ -1,5 +1,5 @@
 import { g, toScreen } from '../gfx/canvas';
-import { paperFace } from '../gfx/foreground';
+import { cutPolygon, paperFace } from '../gfx/foreground';
 import { ARCHIVE, C, FONT_NUM, font, UI_EDGE } from '../gfx/theme';
 
 interface FieldOptions {
@@ -29,7 +29,8 @@ export function endTextFields() {
   }
 }
 
-function placeInput(x: number, y: number, w: number, h: number, value: string, opts: FieldOptions) {
+function placeInput(x: number, y: number, w: number, h: number, value: string, opts: FieldOptions,
+  frame: { x: number; y: number; w: number; h: number }) {
   const { label, placeholder = '', numeric, masked, maxLength, update } = opts;
   let input = fields.get(label);
   if (!input) {
@@ -68,6 +69,10 @@ function placeInput(x: number, y: number, w: number, h: number, value: string, o
   input.style.width = `${w}px`;
   input.style.height = `${h}px`;
   input.style.transform = `scale(${scale})`;
+  // 输入框自带不透明背景，自身的圆角会把画布的斜切角盖掉；按外框同一组顶点裁成一样的形状。
+  const shape = cutPolygon(frame.x - x, frame.y - y, frame.w, frame.h)
+    .map(([px, py]) => `${px}px ${py}px`).join(', ');
+  input.style.clipPath = `polygon(${shape})`;
 }
 
 export function drawField(x: number, y: number, w: number, h: number, value: string, opts: FieldOptions) {
@@ -87,6 +92,6 @@ export function drawField(x: number, y: number, w: number, h: number, value: str
   g.restore();
 
   if (editable && opts.update && g.canvas.id === 'game') {
-    placeInput(x + 1, y + 1, w - 2 - gap, h - 2, value, opts);
+    placeInput(x + 1, y + 1, w - 2 - gap, h - 2, value, opts, { x, y, w, h });
   }
 }

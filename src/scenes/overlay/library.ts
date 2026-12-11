@@ -1,6 +1,7 @@
 import { g, RENDER_RESOLUTIONS, renderResolution, resolutionSize, roundRect, setRenderResolution, VH, VW, wrapText } from '../../gfx/canvas';
 import { ARCHIVE, C, FONT_NUM, font, FONT_UI, UI_EDGE, withAlpha } from '../../gfx/theme';
-import { cutRule, action, panel, text } from '../../gfx/ui';
+import { cutRule, action, BTN_H, BTN_H_SM, text } from '../../gfx/ui';
+import { paperFace } from '../../gfx/foreground';
 import { drawArtIcon } from '../../gfx/art/icons';
 import { AccordionMotion } from '../../gfx/motion';
 import { battleSoundEnabled, toggleBattleSound } from '../../gfx/battle-audio';
@@ -11,7 +12,7 @@ import { G, panelOf } from '../../core/infra';
 import { bankTopicTitle, clearQuestionMemory, countQuestions, isRetired, listBanks, listDocuments, rightCount, serviceModelName, serviceReady, sourceBank, wrongCount, type BankRow } from '../../core/library';
 import type { BankPage, ModelForm, Panel, PlanView, Question, QuestionBank, QuestionSourceSection, QuestionSourceView } from '../../core/model';
 import {
-  menuFace, menuFrame, menuRow, overflowAffordance, resetScroll, scrollArea,
+  hint, menuFace, menuFrame, menuRow, overflowAffordance, PANEL_W, resetScroll, scrollArea,
   MENU_BUTTON_H, MENU_GAP, MENU_H, MENU_PAD, MENU_ROW_RADIUS,
   MENU_W, MENU_X, MENU_Y,
 } from './common';
@@ -64,14 +65,13 @@ export function drawPackPanel(t: number) {
     drawBankList(rows, !!p.loading);
   }
   if (p.msg) {
-    g.font = font(13, 500, FONT_UI);
-    g.fillStyle = p.ok ? C.green : C.red;
-    wrapText(p.msg, listW).slice(0, 2).forEach((line, i) => g.fillText(line, listX, packY + 704 + i * 18));
+    g.font = font(15, 400, FONT_UI);
+    wrapText(p.msg, listW).slice(0, 2).forEach((line, i) => hint(line, listX, packY + 704 + i * 20, p.ok));
   }
 }
 
 function packHeading(name: string, summary = '') {
-  menuFrame(packX, packY, packW, packH, name, { aside: summary });
+  menuFrame(packX, packY, packW, packH, name, { sub: summary || undefined });
 }
 
 function drawBankList(rows: BankRow[], loading: boolean) {
@@ -199,11 +199,11 @@ function questionLayout(q: Question, w: number, answered: boolean, evidence?: Qu
   const extracts = evidence?.state === 'ready' ? evidence.source.sections.map((section) => ({
     ...section, md: layoutMarkdown(section.excerpt, w - 64, 13),
   })) : [];
-  const sourceH = evidence?.state === 'ready' ? 44 + extracts.reduce((n, row) => n + row.md.h + 48, 0)
+  const sourceH = evidence?.state === 'ready' ? 44 + extracts.reduce((n, row) => n + row.md.h + 52, 0)
     : evidence ? 32 : 0;
   const h = 12 + title.h + 16
     + options.reduce((n, option) => n + option.h + 8, 0)
-    + (explain.h ? explain.h + 12 : 0) + 36 + sourceH + (answered ? 40 : 0);
+    + (explain.h ? explain.h + 12 : 0) + 40 + sourceH + (answered ? 40 : 0);
   return { title, options, explain, evidence, extracts, h };
 }
 
@@ -225,7 +225,7 @@ function drawSourceReader(page: BankPage, reader: NonNullable<BankPage['sourceRe
       : reader.state === 'error' ? '本节全文读取失败' : '此小节原文已无法定位';
     text(message, listX, listTop + 20, { size: 15, color: C.dim });
     if (reader.state === 'error') {
-      action(listX, listTop + 48, 86, 32, '重试', () => void openSourceSection(page, reader.id),
+      action(listX, listTop + 48, 86, BTN_H_SM, '重试', () => void openSourceSection(page, reader.id),
         'ghost', { size: 13 });
     }
     return;
@@ -338,16 +338,16 @@ function drawPackQuestion(
     oy += layout.explain.h ? layout.explain.h + 12 : 0;
     const left = x + 32;
     const { evidence, extracts } = layout;
-    const canClickAt = (y: number) => page.question === q.qid && y >= hitTop && y + 26 <= hitBottom;
+    const canClickAt = (y: number) => page.question === q.qid && y >= hitTop && y + BTN_H_SM <= hitBottom;
     if (canClickAt(oy)) {
-      action(left, oy, 92, 26, evidence ? '收起原文' : '查看原文',
+      action(left, oy, 92, BTN_H_SM, evidence ? '收起原文' : '查看原文',
         () => evidence ? closeQuestionSource(page) : void openQuestionSource(page, q, fromDocument),
         'ghost', { size: 12 });
       if (fromDocument && /^t_[a-f0-9]{24}$/.test(q.topic)) {
-        action(left + 102, oy, 96, 26, '管理题目', () => openQuestionEditor(page, q), 'ghost', { size: 12 });
+        action(left + 102, oy, 96, BTN_H_SM, '管理题目', () => openQuestionEditor(page, q), 'ghost', { size: 12 });
       }
     }
-    oy += 36;
+    oy += 40;
     if (evidence?.state === 'ready') {
       text(evidence.source.documentName, left, oy + 9, { size: 14, weight: 600, maxW: w - 64 });
       text('章节原文节选', left, oy + 29, { size: 12, color: C.dim });
@@ -356,21 +356,21 @@ function drawPackQuestion(
         const pages = evidencePages(row.pages);
         text(row.title, left, oy + 12, { size: 13, weight: 600, maxW: w - 192 });
         if (row.id && canClickAt(oy)) {
-          action(x + w - 144, oy, 112, 26, '阅读本节全文',
+          action(x + w - 144, oy, 112, BTN_H_SM, '阅读本节全文',
             () => void openSourceSection(page, row.id), 'ghost', { size: 12 });
         }
         if (pages) {
           text(pages, left, oy + 30, { size: 12, color: C.dim, maxW: w - 64 });
         }
-        drawMarkdown(row.md, left, oy + (pages ? 38 : 28), C.ink2);
-        oy += row.md.h + 48;
+        drawMarkdown(row.md, left, oy + (pages ? 42 : 32), C.ink2);
+        oy += row.md.h + 52;
       }
     } else if (evidence) {
       const status = evidence.state === 'loading' ? '正在查询原文…'
         : evidence.state === 'error' ? '原文查询失败' : '暂无原文出处';
       text(status, left, oy + 12, { size: 13, color: C.dim });
       if (evidence.state === 'error' && canClickAt(oy)) {
-        action(left + 108, oy, 64, 26, '重试', () => void openQuestionSource(page, q, fromDocument), 'ghost', { size: 12 });
+        action(left + 108, oy, 64, BTN_H_SM, '重试', () => void openQuestionSource(page, q, fromDocument), 'ghost', { size: 12 });
       }
     }
     infoY = cy + layout.h - 20;
@@ -394,7 +394,7 @@ function drawPackQuestion(
 }
 
 function drawBankDeletion(target: NonNullable<Extract<Panel, { k: 'pack' }>['deletion']>) {
-  const w = 584;
+  const w = PANEL_W.dialog;
   const h = 264;
   const x = (VW - w) / 2;
   const y = (VH - h) / 2;
@@ -408,10 +408,10 @@ function drawBankDeletion(target: NonNullable<Extract<Panel, { k: 'pack' }>['del
     text('来源文档、主题和答题记录会保留。', left, y + 156, { size: 15, color: C.dim });
   }
   if (target.pending) {
-    text('正在删除…', right, y + 217, { size: 15, color: C.dim, align: 'right' });
+    text('正在删除…', right, y + 215, { size: 15, color: C.dim, align: 'right' });
     return;
   }
-  action(right - 244, y + 193, 104, MENU_BUTTON_H, '取消', () => panelExit()?.run(), 'ghost');
+  action(right - 252, y + 193, 104, MENU_BUTTON_H, '取消', () => panelExit()?.run(), 'ghost');
   action(right - 128, y + 193, 128, MENU_BUTTON_H, '确认删除', () => void confirmBankDeletion(), 'danger');
 }
 
@@ -460,26 +460,37 @@ function planPages({ pageFrom, pageTo }: { pageFrom?: number; pageTo?: number })
 }
 
 export function drawPlanPanel(v: PlanView) {
-  const w = 1180;
-  const pad = 40;
+  const w = PANEL_W.menu;
+  const pad = MENU_PAD;
   const cw = w - pad * 2;
   const x = (VW - w) / 2;
-  const h = 736;
+  const h = MENU_H;
   const y = (VH - h) / 2;
   if (v.confirmAction) {
+    // 确认框和「删除题库？」同构：510 宽的紧凑对话框，不再占满整块面板。
     const deleting = v.confirmAction === 'delete';
-    menuFrame(x, y, w, h, deleting ? '删除上传文档？' : '重置文档题库？');
-    text(v.name, x + pad, y + 164, { size: 20, weight: 600, maxW: cw });
-    text(deleting ? '原文件、主题划分、生成题目和出题记忆都会删除。' : '生成题目、主题划分和出题记忆会清除；原文件保留，可重新划分和生成。',
-      x + pad, y + 210, { size: 16, color: C.ink2, maxW: cw });
-    text('已有答题记录会保留。', x + pad, y + 242, { size: 14, color: C.dim });
+    const dw = PANEL_W.dialog, dpad = 32;
+    const dleft = dw - dpad * 2;
+    g.font = font(15, 400, FONT_UI);
+    const body = wrapText(deleting ? '原文件、主题划分、生成题目和出题记忆都会删除。'
+      : '生成题目、主题划分和出题记忆会清除；原文件保留，可重新划分和生成。', dleft);
+    const noteY = 131 + (body.length - 1) * 22 + 25;
+    const btnY = noteY + 37;
+    const dh = btnY + MENU_BUTTON_H + 51;
+    const dx = (VW - dw) / 2, dy = (VH - dh) / 2;
+    const dl = dx + dpad, dr = dx + dw - dpad;
+    menuFrame(dx, dy, dw, dh, deleting ? '删除上传文档？' : '重置文档题库？', { pad: dpad });
+    text(v.name, dl, dy + 103, { size: 18, weight: 600, maxW: dleft });
+    body.forEach((ln, i) => text(ln, dl, dy + 131 + i * 22, { size: 15, color: C.ink2 }));
+    text('已有答题记录会保留。', dl, dy + noteY, { size: 15, color: C.dim });
     if (v.busy) {
-      text(v.msg || '处理中…', x + pad, y + 600, { size: 14, color: C.ink2 });
-    } else {
-      action(x + w - pad - 340, y + 608, 140, 46, '取消', cancelDocumentAction, 'ghost');
-      action(x + w - pad - 184, y + 608, 184, 46, deleting ? '确认删除' : '确认重置', () => void confirmDocumentAction(), 'danger');
+      text(v.msg || '处理中…', dr, dy + btnY + 22, { size: 15, color: C.dim, align: 'right' });
+      return;
     }
-    if (v.msg && !v.busy) text(v.msg, x + pad, y + 680, { size: 14, color: C.red, maxW: cw });
+    action(dr - 252, dy + btnY, 104, MENU_BUTTON_H, '取消', cancelDocumentAction, 'ghost');
+    action(dr - 128, dy + btnY, 128, MENU_BUTTON_H, deleting ? '确认删除' : '确认重置',
+      () => void confirmDocumentAction(), 'danger');
+    if (v.msg) hint(v.msg, dl, dy + dh - 20, false, dleft);
     return;
   }
 
@@ -550,7 +561,8 @@ export function drawPlanPanel(v: PlanView) {
       const bx = view.x + cw - 54;
       const by = cy + 18;
       if (available.has(i)) {
-        panel(bx, by, 24, 24, { radius: 4, fill: checked ? withAlpha(C.gold, 0.22) : C.bg, stroke: checked ? C.gold : C.lineHi });
+        // 复选框用全站的切角纸面，不用圆角方块。
+        paperFace(bx, by, 24, 24, checked ? withAlpha(C.gold, 0.22) : C.bg, checked ? C.gold : C.lineHi, 1);
         if (selectable && hitBottom > hitTop) onClick(view.x, hitTop, cw, hitBottom - hitTop, () => {
           if (checked) v.selected.delete(i);
           else v.selected.add(i);
@@ -558,7 +570,7 @@ export function drawPlanPanel(v: PlanView) {
         if (checked) drawArtIcon('check', bx + 12, by + 12, 20, C.gold);
       }
       if (job && by - 4 >= hitTop && by + 28 <= hitBottom) {
-        action(bx - 144, by - 4, 132, 32, generationLabel(job) + ' ›',
+        action(bx - 144, by - 4, 132, BTN_H_SM, generationLabel(job) + ' ›',
           () => openTaskDetail(job.id), 'ghost', { size: 13 });
       }
     }
@@ -570,64 +582,65 @@ export function drawPlanPanel(v: PlanView) {
   g.fillRect(x + pad, y + 608, cw, 1);
 
   const fy = y + 628;
+  const mid = fy + BTN_H / 2;
   if (v.busy) {
-    text(v.msg || '处理中…', x + pad, y + 652, { size: 14, color: C.ink2, maxW: cw });
+    text(v.msg || '处理中…', x + pad, mid, { size: 14, color: C.ink2, maxW: cw });
   } else if (v.imported) {
     if (available.size) {
       const allSelected = selected.length === available.size;
-      action(x + pad, fy, 132, 46, allSelected ? '取消全选' : '全选', () => {
+      action(x + pad, fy, 120, BTN_H, allSelected ? '取消全选' : '全选', () => {
         v.selected = new Set(allSelected ? [] : available);
-      }, 'ghost');
+      }, 'ghost', { size: 15 });
     }
-    text(blocked ? '文档任务进行中' : `已选 ${selected.length} 个主题`, x + pad + (available.size ? 148 : 0), fy + 23,
+    text(blocked ? '文档任务进行中' : `已选 ${selected.length} 个主题`, x + pad + (available.size ? 136 : 0), mid,
       { size: 14, color: C.dim });
-    action(x + pad + 360, fy, 100, 46, '重置', () => requestDocumentAction('reset'), 'ghost');
-    action(x + pad + 472, fy, 120, 46, '删除文档', () => requestDocumentAction('delete'), 'ghost');
-    action(x + w - pad - 200, fy, 200, 46, '生成所选主题', () => void generateSelectedTopics(v, selected), 'primary', {
+    // 两种状态下都是「重置 → 删除文档」，按钮顺序不再随是否已导入翻转。
+    action(x + pad + 300, fy, 76, BTN_H, '重置', () => requestDocumentAction('reset'), 'ghost', { size: 15 });
+    action(x + pad + 388, fy, 96, BTN_H, '删除文档', () => requestDocumentAction('delete'), 'ghost', { size: 15 });
+    action(x + w - pad - 176, fy, 176, BTN_H, '生成所选主题', () => void generateSelectedTopics(v, selected), 'primary', {
       disabled: !selected.length || !v.canAgentic,
     });
   } else {
     if (planned) {
-      action(x + w - pad - 200, fy, 200, 46, '确认主题划分', () => void approvePlan(v), 'primary');
+      action(x + w - pad - 176, fy, 176, BTN_H, '确认主题划分', () => void approvePlan(v), 'primary');
     } else if (v.docId) {
-      action(x + w - pad - 200, fy, 200, 46, '划分主题', () => void replan('auto'), 'primary');
+      action(x + w - pad - 176, fy, 176, BTN_H, '划分主题', () => void replan('auto'), 'primary');
     }
     if (v.docId && v.canAgentic) {
-      const controlX = x + pad + 184;
+      const controlX = x + pad + 158;
       const canAdjust = !v.busy && !v.imported;
-      action(controlX, fy, 36, 46, '−', () => adjustAgenticWindow(-1000), 'ghost', {
+      action(controlX, fy, 36, BTN_H, '−', () => adjustAgenticWindow(-1000), 'ghost', {
         size: 18, disabled: !canAdjust || v.agenticWindow <= MIN_AGENTIC_WINDOW,
       });
-      menuFace(controlX + 42, fy, 88, 46);
-      text(`${v.agenticWindow.toLocaleString()} 字`, controlX + 86, fy + 23,
+      menuFace(controlX + 42, fy, 80, BTN_H);
+      text(`${v.agenticWindow.toLocaleString()} 字`, controlX + 82, mid,
         { size: 13, weight: 600, color: C.ink, align: 'center' });
-      action(controlX + 136, fy, 36, 46, '+', () => adjustAgenticWindow(1000), 'ghost', {
+      action(controlX + 128, fy, 36, BTN_H, '+', () => adjustAgenticWindow(1000), 'ghost', {
         size: 18, disabled: !canAdjust || v.agenticWindow >= MAX_AGENTIC_WINDOW,
       });
-      const overlapX = controlX + 184;
+      const overlapX = controlX + 176;
       const overlapText = v.agenticOverlapChars.toLocaleString();
-      text('重叠', overlapX, fy + 23, { size: 13, color: C.ink2 });
-      drawField(overlapX + 38, fy, 134, 46, v.agenticOverlapInput?.value ?? '', {
+      text('重叠', overlapX, mid, { size: 13, color: C.ink2 });
+      drawField(overlapX + 38, fy, 120, BTN_H, v.agenticOverlapInput?.value ?? '', {
         label: '重叠字符数', placeholder: overlapText, rightGap: 34, numeric: true,
         maxLength: String(MAX_AGENTIC_WINDOW).length,
         update: canAdjust ? value => { v.agenticOverlapInput = { value }; } : undefined,
       });
-      text('字符', overlapX + 160, fy + 23, { size: 13, color: C.dim, align: 'right' });
-      action(overlapX + 192, fy, 108, 46, '模型分章', () => void replan('agentic'), 'ghost', {
-        size: 14, disabled: !canAdjust,
+      text('字符', overlapX + 146, mid, { size: 13, color: C.dim, align: 'right' });
+      action(overlapX + 164, fy, 96, BTN_H, '模型分章', () => void replan('agentic'), 'ghost', {
+        size: 15, disabled: !canAdjust,
       });
     }
-    action(x + pad, fy, 176, 46, '更换文档', () => void startDocFlow(), 'ghost', { size: 14 });
-    action(x + pad + 680, fy, 108, 46, '删除文档', () => requestDocumentAction('delete'), 'ghost', { size: 14 });
-    action(x + pad + 800, fy, 88, 46, '重置', () => requestDocumentAction('reset'), 'ghost', { size: 14 });
+    action(x + pad, fy, 150, BTN_H, '更换文档', () => void startDocFlow(), 'ghost', { size: 15 });
+    action(x + pad + 600, fy, 76, BTN_H, '重置', () => requestDocumentAction('reset'), 'ghost', { size: 15 });
+    action(x + pad + 688, fy, 96, BTN_H, '删除文档', () => requestDocumentAction('delete'), 'ghost', { size: 15 });
   }
 
   if (!v.busy) {
-    const hint = v.docId && !v.canAgentic ? '请在「设置 › 出题模型」配置模型' : '';
-    g.font = font(13, 500, FONT_UI);
-    g.fillStyle = v.ok ? C.dim : C.red;
-    wrapText([v.msg, hint].filter(Boolean).join(' · '), cw).slice(0, 2)
-      .forEach((ln, i) => g.fillText(ln, x + pad, y + 700 + i * 18));
+    const tip = v.docId && !v.canAgentic ? '请在「设置 › 出题模型」配置模型' : '';
+    g.font = font(15, 400, FONT_UI);
+    wrapText([v.msg, tip].filter(Boolean).join(' · '), cw).slice(0, 2)
+      .forEach((ln, i) => hint(ln, x + pad, y + 700 + i * 20, v.ok));
   }
 }
 
@@ -671,10 +684,9 @@ export function drawSettingsPanel(showLibraryTools: boolean) {
 
   const fy = y + h - 36;
   if (p.msg) {
-    g.font = font(13, 500, FONT_UI);
-    g.fillStyle = p.ok ? C.green : C.red;
+    g.font = font(15, 400, FONT_UI);
     const lines = wrapText(p.msg, w - MENU_PAD * 2).slice(0, 2);
-    lines.forEach((ln, i) => g.fillText(ln, x + MENU_PAD, fy - (lines.length - 1 - i) * 19));
+    lines.forEach((ln, i) => hint(ln, x + MENU_PAD, fy - (lines.length - 1 - i) * 21, p.ok));
   }
 }
 
@@ -684,7 +696,7 @@ function drawDisplaySettings(msg: string) {
   const left = x + MENU_PAD, width = w - MENU_PAD * 2;
   menuFrame(x, y, w, h, '显示');
   const fullscreen = !!document.fullscreenElement;
-  action(left, y + 106, width, 50, fullscreen ? '退出全屏' : '进入全屏',
+  action(left, y + 106, width, BTN_H, fullscreen ? '退出全屏' : '进入全屏',
     () => { void toggleFullscreen(); }, 'primary');
 
   text('渲染分辨率', left, y + 199, { size: 18, weight: 600 });
@@ -697,10 +709,14 @@ function drawDisplaySettings(msg: string) {
     const label = `${renderWidth} × ${height}`;
     menuFace(ox, oy, optionWidth, 54, hover(ox, oy, optionWidth, 54), option === current);
     text(label, ox + 20, oy + 27, { size: 20, family: FONT_NUM });
-    if (option === current) drawArtIcon('check', ox + optionWidth - 28, oy + 27, 20, C.gold);
+    // 选中态和计划面板的复选框同构：切角方块 + 金色对勾，不再是孤零零一个无框 ✓。
+    const on = option === current;
+    const bx = ox + optionWidth - 44, by = oy + 15;
+    paperFace(bx, by, 24, 24, on ? withAlpha(C.gold, 0.22) : C.bg, on ? C.gold : C.lineHi, 1);
+    if (on) drawArtIcon('check', bx + 12, by + 12, 20, C.gold);
     onClick(ox, oy, optionWidth, 54, () => setRenderResolution(option), label);
   });
-  if (msg) text(msg, left, y + h - 44, { size: 16, color: C.red, maxW: width });
+  if (msg) hint(msg, left, y + h - 44, false, width);
 }
 
 /**
@@ -729,7 +745,7 @@ function drawModelForm(f: ModelForm, msg: string, ok: boolean) {
     const field = fields[i];
     const ry = y + 130 + row * 88;
     text(kinds[i][0], fx, ry - 18, { size: 16, weight: 600, color: C.ink2 });
-    drawField(fx, ry, fw, 48, field.value, {
+    drawField(fx, ry, fw, BTN_H, field.value, {
       label: kinds[i][0],
       masked: i === 2 && !f.reveal,
       placeholder: kinds[i][1],
@@ -739,9 +755,9 @@ function drawModelForm(f: ModelForm, msg: string, ok: boolean) {
     });
     if (field.value) {
       const clearAt = fx + fw - 20;
-      const lit = hover(clearAt - 12, ry + 11, 28, 24);
-      drawArtIcon('close', clearAt, ry + 24, 18, lit ? C.ink : C.faint);
-      onClick(clearAt - 12, ry + 11, 28, 24, () => { field.value = ''; }, `清空${kinds[i][0]}`);
+      const lit = hover(clearAt - 12, ry + 10, 28, 24);
+      drawArtIcon('close', clearAt, ry + 22, 18, lit ? C.ink : C.faint);
+      onClick(clearAt - 12, ry + 10, 28, 24, () => { field.value = ''; }, `清空${kinds[i][0]}`);
     }
     if (i === 2) {
       // 明文开关做成文字链接：它属于这一格，不该长成第二颗按钮
@@ -765,12 +781,6 @@ function drawModelForm(f: ModelForm, msg: string, ok: boolean) {
   g.fillStyle = UI_EDGE.divider;
   g.fillRect(fx, y + h - 96, fw, 1);
 
-  if (msg) {
-    g.save();
-    g.font = font(13, 500, FONT_UI);
-    g.fillStyle = ok ? C.green : C.red;
-    wrapText(msg, fw).slice(0, 1).forEach((ln) => g.fillText(ln, fx, y + h - 116));
-    g.restore();
-  }
-  action(x + w - 40 - 124, y + h - 72, 124, 44, '保存', () => { void saveModelForm(); }, 'primary', { size: 15 });
+  if (msg) hint(msg, fx, y + h - 116, ok, fw);
+  action(x + w - 40 - 124, y + h - 72, 124, BTN_H, '保存', () => { void saveModelForm(); }, 'primary', { size: 15 });
 }

@@ -28,6 +28,8 @@ const button = (x: number, w: number) => ({ x, y: viewport.y + CONTROL_INSET_Y, 
 const before = (box: ReturnType<typeof button>, w: number, gap = CONTROL_GAP) => button(box.x - gap - w, w);
 const homeButton = () => button(viewport.x + viewport.w - RUN_EDGE_INSET - 48, 48);
 export const runDeck = () => before(homeButton(), 88, GROUP_GAP);
+/** 计数框要放下「图标 + 数字」：固定 70px 时三位数会贴住图标，按位数放宽。 */
+const countBox = (n: number) => Math.max(70, 46 + String(Math.max(0, n)).length * 12);
 
 export function runHudProgress() {
   return { floor: G.endless ? G.endless.kills + 1 : curFloor(), ...runQuestionProgress() };
@@ -65,8 +67,8 @@ export function drawRunHud(interactive: boolean, mapVisible: boolean, showMap: (
   const deck = runDeck();
   const map = G.map.length ? before(deck, 46) : undefined;
   const navigation = map ?? deck;
-  const unansweredBox = before(navigation, 70, GROUP_GAP);
-  const answeredBox = before(unansweredBox, 70);
+  const unansweredBox = before(navigation, countBox(unanswered), GROUP_GAP);
+  const answeredBox = before(unansweredBox, countBox(answered));
 
   g.save();
   g.fillStyle = ARCHIVE.panel;

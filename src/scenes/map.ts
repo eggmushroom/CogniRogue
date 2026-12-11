@@ -1,6 +1,6 @@
 import { g, onViewportResize, viewport, VH, VW, withContext } from '../gfx/canvas';
 import { CARD_PAPER, MAP, NODE_TINT, withAlpha } from '../gfx/theme';
-import { button, hoverLabel, iconAction, paperLabel, text } from '../gfx/ui';
+import { BTN_H, button, hoverLabel, iconAction, paperLabel, text } from '../gfx/ui';
 import { paperSurface } from '../gfx/foreground';
 import { playBattleSound } from '../gfx/battle-audio';
 import { drawArtIcon } from '../gfx/art/icons';
@@ -224,12 +224,13 @@ export function drawMap(closePreview?: () => void) {
 
   drawLegend();
   if (closePreview) {
-    const x = layout.paper.x + 24, y = layout.bottom - 126, w = 184, h = 49;
+    // 路线图是整屏场景而不是面板，退出用带字的按钮而不是图标；高度仍走全站的 44。
+    const x = layout.paper.x + 24, y = layout.bottom - 121, w = 184, h = BTN_H;
     button(x, y, w, h, G.panel.k === 'reward' ? '返回奖励' : '返回战斗', 'primary', { mark: 'back' });
     onClick(x, y, w, h, closePreview, '关闭路线图');
   }
   if (camManual && Math.abs(cam - focus) > 0.01) {
-    iconAction(layout.legend.x + layout.legend.w - 46, layout.legend.y + layout.legend.h + 21, 46, 42,
+    iconAction(layout.legend.x + layout.legend.w - 44, layout.legend.y + layout.legend.h + 21, 44, 44,
       'mapPin', '回到当前位置', resetMapScroll, { above: true, paper: true });
   }
   if (runSaveFailed()) {

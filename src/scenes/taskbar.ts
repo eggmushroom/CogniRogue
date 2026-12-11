@@ -1,6 +1,6 @@
 import { g, viewport, wrapText } from '../gfx/canvas';
 import { ARCHIVE, C, font, FONT_NUM } from '../gfx/theme';
-import { iconAction, action, panel, text } from '../gfx/ui';
+import { bar, BTN_H_SM, iconAction, action, text } from '../gfx/ui';
 import { hover, onBlock, onClick, onDismiss, consumeModalWheel } from '../input';
 import { jobTraceUrl, retryGeneration, type JobActivity, type JobState } from '../core/library';
 import { generationLabel, generationStep, jobFailureReason, jobsSnapshot, refreshJobsSoon, registerJobs } from './jobstate';
@@ -11,7 +11,8 @@ import type { ExitAction } from './exit-control';
 import { menuFace, menuFrame, overflowAffordance, resetScroll, scrollArea } from './overlay/common';
 import { openCandidateReview } from './questioneditor';
 
-const DRAWER_WIDTH = 402;
+// 两个抽屉同宽：之前后台任务 402、答题记录 448，同一个位置打开宽度会跳。
+const DRAWER_WIDTH = 448;
 const rightEdge = () => viewport.x + viewport.w;
 const drawerLeft = () => rightEdge() - DRAWER_WIDTH - 24;
 const ROW_H = 72;
@@ -177,8 +178,7 @@ function drawGenerationProgress(job: JobState, x: number, y: number, w: number) 
   if (running && review && review.total > 0) {
     const trackW = w - 48;
     const progress = Math.max(0, Math.min(1, review.completed / review.total));
-    panel(x + 24, y + 60, trackW, 6, { radius: 3, fill: C.line, stroke: 'none' });
-    if (progress > 0) panel(x + 24, y + 60, trackW * progress, 6, { radius: 3, fill: C.blue, stroke: 'none' });
+    bar(x + 24, y + 60, trackW, 6, progress, C.blue);
   }
 }
 
@@ -252,32 +252,39 @@ function drawDrawer() {
   menuFrame(x, y, w, h, '后台任务', { sub: selectedJob ? undefined : summary, exit: taskbarExit(), pad: 24, compact: true });
   if (selectedJob) {
     drawDetail(selectedJob, y + 100);
-    if (selectedJob.taskType === 'generate' && (selectedJob.state === 'done' || selectedJob.state === 'fail')) {
-      action(x + w - 117, y + h - 146, 94, 34, '候选题复核', () => void openCandidateReview(selectedJob.id), 'ghost', { size: 12 });
-    }
-    if (selectedJob.state === 'fail' && selectedJob.taskType === 'generate' && selectedJob.topicId) {
+    const canReview = selectedJob.taskType === 'generate'
+      && (selectedJob.state === 'done' || selectedJob.state === 'fail');
+    const canRetry = selectedJob.state === 'fail' && selectedJob.taskType === 'generate' && selectedJob.topicId;
+    const lastJob = selectedJob.retryOfJobId && jobs.some((job) => job.id === selectedJob.retryOfJobId);
+    // 详情里的操作按钮排成一行、从左边起排：之前「候选题复核」靠右、「重试这个主题」靠左，还分两行。
+    const rowY = y + h - 102;
+    let bx = x + 24;
+    if (canRetry) {
       const successor = jobs.find((job) => job.retryOfJobId === selectedJob.id);
       const pending = retrying.has(selectedJob.id);
-      const retryY = y + h - 102;
-      action(x + 24, retryY, 125, 34, successor ? '查看重试任务' : pending ? '正在提交…' : '重试这个主题',
+      action(bx, rowY, 125, BTN_H_SM, successor ? '查看重试任务' : pending ? '正在提交…' : '重试这个主题',
         successor ? () => openTaskDetail(successor.id) : () => void retryTask(selectedJob),
         'ghost', { size: 12, disabled: pending });
-      if (retryError?.id === selectedJob.id) {
-        text(retryError.text, x + 159, retryY + 17, { size: 12, color: C.red, maxW: w - 183 });
-      } else if (selectedJob.retryOfJobId && jobs.some((job) => job.id === selectedJob.retryOfJobId)) {
-        action(x + 159, retryY, 125, 34, '查看上次任务', () => openTaskDetail(selectedJob.retryOfJobId!), 'ghost', { size: 12 });
-      }
-    } else if (selectedJob.retryOfJobId && jobs.some((job) => job.id === selectedJob.retryOfJobId)) {
-      action(x + 24, y + h - 102, 125, 34, '查看上次任务', () => openTaskDetail(selectedJob.retryOfJobId!), 'ghost', { size: 12 });
+      bx += 137;
+    }
+    if (canReview) {
+      action(bx, rowY, 94, BTN_H_SM, '候选题复核', () => void openCandidateReview(selectedJob.id), 'ghost', { size: 12 });
+      bx += 106;
+    }
+    if (lastJob) {
+      action(bx, rowY, 125, BTN_H_SM, '查看上次任务', () => openTaskDetail(selectedJob.retryOfJobId!), 'ghost', { size: 12 });
+    }
+    if (retryError?.id === selectedJob.id) {
+      text(retryError.text, x + 24, rowY - 26, { size: 12, color: C.red, maxW: w - 48 });
     }
     const traceId = selectedJob.traceId;
     if (traceId) {
       const footerY = y + h - 57;
-      text(traceId.slice(0, 12), x + 24, footerY + 18, { size: 12, family: FONT_NUM, color: C.dim });
-      action(x + w - 248, footerY, 100, 36, '复制 Trace ID', () => {
+      text(traceId.slice(0, 12), x + 24, footerY + 16, { size: 12, family: FONT_NUM, color: C.dim });
+      action(x + w - 248, footerY, 100, BTN_H_SM, '复制 Trace ID', () => {
         void navigator.clipboard?.writeText(traceId).catch(() => {});
       }, 'ghost', { size: 12 });
-      action(x + w - 138, footerY, 114, 36, '下载 Trace', () => {
+      action(x + w - 138, footerY, 114, BTN_H_SM, '下载 Trace', () => {
         const link = document.createElement('a');
         link.href = jobTraceUrl(traceId);
         link.download = `trace-${traceId}.jsonl`;
@@ -287,7 +294,7 @@ function drawDrawer() {
     return;
   }
   if (!jobs.length) {
-    text('暂无任务', x + 24, y + 120, { size: 15, weight: 600, color: C.ink2 });
+    text('暂无任务', x + w / 2, y + h / 2, { size: 15, weight: 600, color: C.ink2, align: 'center' });
     return;
   }
 

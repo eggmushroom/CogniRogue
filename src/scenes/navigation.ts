@@ -1,6 +1,6 @@
 import { cancelPanel } from '../core/combat';
 import { G } from '../core/infra';
-import { ackCardGet, cancelPreview, leaveShop } from '../core/journey';
+import { ackCardGet, browseShop, cancelPreview, leaveShop } from '../core/journey';
 import type { ExitAction } from './exit-control';
 import { backInLibrary, cancelBankDeletion } from './packio';
 import { closePlan } from './plangen';
@@ -44,7 +44,7 @@ export function panelExit(): ExitAction | null {
         : close(() => { G.panel = { k: 'none' }; });
     }
     case 'cardget': return p.returnShop ? back(ackCardGet) : close(ackCardGet);
-    case 'shop': return close(leaveShop);
+    case 'shop': return p.browsing ? back(() => browseShop(false)) : close(leaveShop);
     default: return null;
   }
 }

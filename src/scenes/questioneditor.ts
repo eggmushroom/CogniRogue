@@ -3,7 +3,7 @@ import { queueBankRefresh, registerJobs, watchJob } from './jobstate';
 import { readBank } from '../core/library/bank';
 import { remoteCandidateSource, remoteReviewCandidates, submitCandidateReview, updateBankQuestion, type QuestionDraft, type ReviewCandidate } from '../core/library/remote';
 import type { BankPage, Question } from '../core/model';
-import { ARCHIVE, C, FONT_TITLE, FONT_UI, PRINT, UI_EDGE } from '../gfx/theme';
+import { ARCHIVE, C, CARD_PAPER, FONT_TITLE, FONT_UI, UI_EDGE, withAlpha } from '../gfx/theme';
 
 let current: HTMLDialogElement | undefined;
 
@@ -19,12 +19,16 @@ function dialog(title: string) {
   current = root;
   root.className = 'question-editor';
   root.setAttribute('aria-label', title);
+  // 控件的取色和画布的 button() / paperFace() 一一对应，DOM 这层不再另起一套。
   const theme = {
     panel: ARCHIVE.panel, field: ARCHIVE.inset, raised: ARCHIVE.hover, edge: ARCHIVE.edge,
-    label: ARCHIVE.label, backing: ARCHIVE.backing,
-    ink: C.ink, muted: C.dim, gold: C.gold, red: C.red,
-    primary: PRINT.paper[3], 'primary-hover': C.ink, 'primary-ink': PRINT.ink,
-    frame: UI_EDGE.divider, 'button-edge': UI_EDGE.control,
+    label: ARCHIVE.label, 'label-edge': ARCHIVE.labelEdge, backing: ARCHIVE.backing,
+    ink: C.ink, ink2: C.ink2, muted: C.dim, gold: C.gold, 'gold-soft': withAlpha(C.gold, 0.16), red: C.red,
+    primary: CARD_PAPER.face, 'primary-hover': CARD_PAPER.hi, 'primary-ink': CARD_PAPER.ink,
+    'primary-edge': CARD_PAPER.edge, 'primary-under': CARD_PAPER.under,
+    danger: '#281f1e', 'danger-hover': '#3a2a26',
+    'danger-edge': withAlpha(C.red, 0.48), 'danger-hover-edge': withAlpha(C.red, 0.85),
+    frame: UI_EDGE.divider, 'button-edge': UI_EDGE.control, 'button-hover-edge': UI_EDGE.hover,
     'font-ui': FONT_UI, 'font-title': FONT_TITLE,
   };
   for (const [name, value] of Object.entries(theme)) root.style.setProperty(`--editor-${name}`, value);
@@ -44,6 +48,9 @@ function dialog(title: string) {
   root.addEventListener('cancel', event => event.preventDefault());
   document.body.append(root);
   root.showModal();
+  // showModal 会把焦点落在第一个可聚焦元素（关闭按钮）上，浏览器随即画出金色焦点圈，
+  // 打开时看起来像另一种语言的按钮；这里把焦点收回，键盘用户仍然可以 Tab 进对话框。
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   return { root, body };
 }
 

@@ -460,6 +460,7 @@ export type ShopOffer = ({ k: 'card'; id: CardId } | { k: 'relic'; id: PowerId }
 interface ShopPanel {
   k: 'shop';
   offers: ShopOffer[];
+  browsing: boolean;
   notice?: string;
 }
 

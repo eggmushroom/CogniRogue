@@ -10,7 +10,7 @@ import { finishNode } from './nodes';
 import { acquireRelic, availableRelics } from './relics';
 
 export function openShop() {
-  const { stock, cardPrice, growthPrice, relicPrice } = BAL.economy;
+  const { stock, relicStock, cardPrice, growthPrice, relicPrice } = BAL.economy;
   const copies = deckCopies();
   const cap = rulesStatic().maxCopies;
   const cards = availableRewardCards().filter(({ id }) => (copies[id] ?? 0) < cap);
@@ -18,9 +18,14 @@ export function openShop() {
     ...shuffle(cards).slice(0, stock).map(({ id }) => ({
       k: 'card' as const, id, price: isGrowthCard(id) ? growthPrice : cardPrice,
     })),
-    ...shuffle(availableRelics()).map(({ id }) => ({ k: 'relic' as const, id, price: relicPrice })),
+    ...shuffle(availableRelics()).slice(0, relicStock)
+      .map(({ id }) => ({ k: 'relic' as const, id, price: relicPrice })),
   ];
-  G.panel = { k: 'shop', offers };
+  G.panel = { k: 'shop', offers, browsing: false };
+}
+
+export function browseShop(browsing: boolean) {
+  if (G.panel.k === 'shop') G.panel.browsing = browsing;
 }
 
 export function shopOfferBlocker(offer: ShopOffer): 'sold' | 'copies' | 'owned' | 'gold' | null {

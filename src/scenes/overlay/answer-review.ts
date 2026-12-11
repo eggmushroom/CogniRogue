@@ -90,7 +90,7 @@ export function drawAnswerReview<T extends ReviewEntry>(
   const left = x + MENU_PAD, width = w - 2 * MENU_PAD;
   onDismiss(viewport.x, viewport.y, viewport.w, viewport.h, close, '作答详情遮罩');
   onBlock(x, y, w, h, '作答详情窗口');
-  menuFrame(x, y, w, h, '作答详情', { aside: subtitle, exit: { kind: 'close', run: close } });
+  menuFrame(x, y, w, h, '作答详情', { sub: subtitle, exit: { kind: 'close', run: close } });
 
   const wheel = consumeModalWheel();
   if (run.loading) {

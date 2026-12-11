@@ -1,6 +1,7 @@
 import { g, roundRect, VH, VW } from '../gfx/canvas';
 import { C, FONT_UI, withAlpha } from '../gfx/theme';
-import { panel, text, icon } from '../gfx/ui';
+import { text, icon } from '../gfx/ui';
+import { paperFace } from '../gfx/foreground';
 import { EFFS } from '../core/model';
 import { drawArtIcon, type ArtIconName } from '../gfx/art/icons';
 import { G } from '../core/infra';
@@ -42,7 +43,7 @@ export function drawAtlas(_t: number) {
     const x = gx + col * (cw + 18);
     const y = gy + row * (ch + 18);
 
-    panel(x, y, cw, ch, { r: 12 });
+    paperFace(x, y, cw, ch, C.panel, C.line);
     drawArtIcon(d.name, x + 84, y + 88, 96, d.color);
     // 手牌尺寸（约 27px）同一枚：缩小后还能认出来才算过关
     drawArtIcon(d.name, x + 84, y + 168, 28, d.color, { alpha: 0.9 });
@@ -76,7 +77,7 @@ export function drawAtlas(_t: number) {
   text('调色板', gx, py, { size: 16, weight: 700, color: C.ink2 });
   const palette: [string, string][] = [
     [C.gold, 'gold'], [C.red, 'red'], [C.blue, 'blue'], [C.purple, 'purple'],
-    [C.cyan, 'cyan'], [C.orange, 'orange'], [C.green, 'green'], ['#da81a2', 'pink'],
+    [C.cyan, 'cyan'], [C.orange, 'orange'], [C.green, 'green'],
   ];
   palette.forEach(([c, n], i) => {
     const x = gx + 100 + i * 150;

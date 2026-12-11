@@ -97,6 +97,12 @@ export function panel(
 }
 
 export type BtnKind = 'primary' | 'ghost' | 'danger';
+/**
+ * 按钮高度只有两档：面板主操作 44、行内小按钮 32。
+ * 之前全站散着 26/32/34/36/40/42/44/46/48/50/54/56 十二种，同一块面板里都对不齐。
+ */
+export const BTN_H = 44;
+export const BTN_H_SM = 32;
 type ButtonOpts = { size?: number; sub?: string; mark?: ArtIconName; disabled?: boolean; floating?: boolean };
 
 export function button(

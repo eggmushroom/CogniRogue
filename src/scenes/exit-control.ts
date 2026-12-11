@@ -10,13 +10,15 @@ export interface ExitAction {
 }
 
 // Navigation polish informed by Unslop by Damir Sokolovsky (CC BY 4.0).
-export function drawExitControl(left: number, top: number, width: number, exit: ExitAction | null, menu = true) {
+export function drawExitControl(left: number, top: number, width: number, exit: ExitAction | null) {
   if (!exit) return;
   const back = exit.kind === 'back';
-  const w = back || menu ? 40 : 32;
-  const inset = menu ? 20 : 16;
+  // 两个面板家族共用同一套几何：40×40、距边 20、顶边下 24。
+  // 之前菜单面板是 40×40 / 20 / 24，box 面板是 40×40 或 32×32 / 16 / 16。
+  const w = 40;
+  const inset = 20;
   const x = back || exit.side === 'left' ? left + inset : left + width - inset - w;
-  const y = top + (menu ? 24 : 16);
+  const y = top + 24;
   const lit = hover(x, y, w, w);
   const color = lit ? C.ink : C.ink2;
   const edge = lit ? UI_EDGE.hover : UI_EDGE.control;
