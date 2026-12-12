@@ -103,7 +103,7 @@ function drawShop(p: Extract<Panel, { k: 'shop' }>) {
     });
     g.restore();
     if (!offer.sold && hover(rx + (tileW - 60) / 2, ry - 2, 60, 60)) {
-      relicHover = { cx: rx + tileW / 2, cy: ry + 3, id: offer.id };
+      relicHover = { cx: rx + tileW / 2, cy: ry + 86 + BTN_H + 8, id: offer.id };
     }
     purchase(rx, ry + 86, tileW, offer, i);
   });
@@ -114,9 +114,8 @@ function drawShop(p: Extract<Panel, { k: 'shop' }>) {
   if (relicHover) {
     const relic = POWER_BY_ID[relicHover.id];
     const detail = RELIC_SCOPE[relic.scope] + '\n' + relic.card;
-    const above = relicHover.cy > y + h / 2;
-    drawHoverDetail({ cx: relicHover.cx, y: relicHover.cy + (above ? -12 : 36),
-      title: relic.name, detail, color: relic.color, above });
+    drawHoverDetail({ cx: relicHover.cx, y: relicHover.cy,
+      title: relic.name, detail, color: relic.color, above: false });
   }
 
   function purchase(bx: number, by: number, bw: number, offer: ShopOffer, i: number) {

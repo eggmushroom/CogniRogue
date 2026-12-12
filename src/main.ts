@@ -8,7 +8,7 @@ import { mapDesk } from './gfx/map-backdrop';
 import { battleBackdrop, titleBackdrop } from './gfx/stage-backdrop';
 import { stopBackdrop } from './gfx/interlude-backdrop';
 import * as FX from './gfx/fx';
-import { bindBattleAudio, playBattleSound, playCardSound, playGuardGlow } from './gfx/battle-audio';
+import { bindBattleAudio, playBattleSound, playCardSound, playGuardGlow, updateScore } from './gfx/battle-audio';
 import { beginTransition, drawRunWipe, drawTransition, reduceMotion, runWipeClosing } from './gfx/motion';
 import { bindInput, beginInput, clearWheel, consumeDragY, endInput, inputScope, setInputLock, setWheelShield } from './input';
 import { C } from './gfx/theme';
@@ -26,7 +26,7 @@ import {
 import { drawOverlay } from './scenes/overlay';
 import { drawSceneScrim, drawSceneWorld, worldLayer } from './scenes/layers';
 import { resetMapScroll, updateMapBackdrop } from './scenes/map';
-import { drawRunHud, RUN_HUD_HEIGHT } from './scenes/run-hud';
+import { drawPassiveRelics, drawRunHud, RUN_HUD_HEIGHT } from './scenes/run-hud';
 import { beginTextFields, endTextFields } from './scenes/textfield';
 import { closeTaskbar, drawTaskbar, taskbarOpen } from './scenes/taskbar';
 import { queueBankRefresh, refreshJobsSoon, tickJobs } from './scenes/jobstate';
@@ -66,6 +66,10 @@ const victoryProgress = () => victory ? victory.elapsed / DEFEAT_OUT : null;
 // 无头运行直接结算；浏览器等连招收牌和最后一击后播放退场。
 setSettleHandler(() => {
   if (modalOpen()) return;
+  if (battleWon() && G.enemy) {
+    if (victory?.foe !== G.enemy) victory = { foe: G.enemy, elapsed: 0 };
+    return;
+  }
   if (G.screen === 'battle' && G.pending === 'dead') playBattleSound('defeat');
   // 战斗奖励先显示出来，确认宝物和新卡后才离场或过幕。
   settlePending();
@@ -100,6 +104,7 @@ onFx((e) => {
     case 'cardCommit':
       if (G.screen === 'battle') {
         markCardHandChange();
+        if (e.gain && !e.wrong) FX.heroGain(heroTarget(), e.gain);
         playCardSound(e);
       }
       break;
@@ -109,12 +114,9 @@ onFx((e) => {
       const target = enemyTarget(e.absorbed > 0 && e.n === 0);
       FX.attack({
         from: heroHand(),
-        // 光弧从挥击中的前臂发出。
+        card: e.card,
         follow: heroHand,
-        to: {
-          x: target.x + (Math.random() - 0.5) * 40,
-          y: target.y + (Math.random() - 0.5) * 90,
-        },
+        to: { x: target.x, y: target.y + [0, -21, 16, -10, 24][e.seq % 5] },
         color: EFFS[kind].color,
         kind,
         seq: e.seq,
@@ -126,7 +128,7 @@ onFx((e) => {
       });
       break;
     }
-    case 'dmg': FX.resolveStrike('enemy', e.seq, e); break;
+    case 'dmg': FX.resolveStrike('enemy', e.seq, { ...e, breaksWard: e.absorbed > 0 && enemy?.block === 0 }); break;
     case 'hurt':
       // 事件扣血：这时候没有敌人，只做自身受伤的反馈。
       if (!e.fromCard && G.screen === 'battle' && e.n > 0) playBattleSound('hurt', e.n);
@@ -171,6 +173,7 @@ onFx((e) => {
       break;
     }
     case 'foeHeal':
+      if (e.n > 0) playBattleSound('heal', undefined, 0, 0.81);
       // 敌人回血落在它自己身上，不压在血条文字上。
       const ground = enemyGround();
       if (!modalOpen()) FX.heal(ground.x, ground.y + 15, e.n);
@@ -258,13 +261,19 @@ function frame(now: number) {
   advanceBattleBanner(dt);
   const quizEntry = animateQuestion(G.panel === lastPanel ? t - panelOpenedAt : 0, dt);
 
-  if (G.panel !== lastPanel) {
-    panelOpenedAt = t;
-    lastPanel = G.panel;
-  }
   const panel = G.panel;
+  if (panel !== lastPanel) {
+    if (panel.k === 'relics' || (panel.k !== lastPanel?.k &&
+        (panel.k === 'deck' || panel.k === 'pile' || panel.k === 'help' || panel.k === 'settings'))) {
+      playBattleSound('page');
+    }
+    panelOpenedAt = t;
+    lastPanel = panel;
+  }
+  const inspecting = panel.k === 'relics' && !!panel.focus;
   const age = t - panelOpenedAt;
   const sheet = panel.k === 'none' ? ''
+    : inspecting ? 'relics:focus'
     : panel.k === 'settings' ? (panel.display ? 'settings:display' : `settings:${!!panel.form}:${!!panel.form?.connection}`)
     : panel.k === 'pack' ? `pack:${panel.deletion ? 'delete' : panel.page?.topic ? 'questions' : panel.page ? 'topics' : 'list'}`
     : panel.k === 'cardpick' ? `cardpick:${panel.mode}:${panel.pick !== undefined}`
@@ -282,9 +291,17 @@ function frame(now: number) {
   const battle = screen === 'battle';
   const map = screen === 'map';
   const mapOverReward = mapPreview && panel.k === 'reward';
-  const layer = mapOverReward ? 'full' : reviewingAnswers ? 'backdrop' : worldLayer(panel.k, screen);
+  const fighting = battle && !!G.enemy && G.enemy.hp > 0 && G.hp > 0;
+  updateScore(fighting ? G.enemy?.type === 'boss' ? 'boss' : 'battle'
+    : screen === 'shop' || screen === 'rest' || screen === 'event' ? 'rest' : 'archive',
+    panel.k === 'question' || panel.k === 'deck' || panel.k === 'relics' || reviewingAnswers);
+  const layer = mapOverReward || (inspecting && (battle || map)) ? 'full'
+    : reviewingAnswers ? 'backdrop' : worldLayer(panel.k, screen);
+  const worldInteractive = navigationReady && !exitLocked && !inspecting;
+  const showHud = battle || map || screen === 'rest' || screen === 'shop' || screen === 'event';
+  const passiveRelics = showHud && !inspecting && panel.k !== 'none' && !mapOverReward && layer !== 'covered';
   const closing = runWipeClosing();
-  const backdrop = closing || layer === 'covered' ? undefined : battle ? battleBackdrop(G.stage)
+  const backdrop = closing ? undefined : battle ? battleBackdrop(G.stage)
     : screen === 'title' ? titleBackdrop()
       : map ? mapDesk()
       : screen === 'rest' || screen === 'shop' || screen === 'event' ? stopBackdrop(screen)
@@ -306,7 +323,7 @@ function frame(now: number) {
     g.save();
     if (!mapPreview) g.translate(sh.x, sh.y);
     if (layer === 'full') {
-      inputScope(0, 0, navigationReady && !exitLocked,
+      inputScope(0, 0, worldInteractive,
         () => drawSceneWorld(screen, t, dt, SCENE_HOOKS, showLibraryTools, victoryProgress() ?? 0,
           mapPreview ? closeMapPreview : undefined));
       // 特效和战场在同一层，场景震动时光刃跟着走。
@@ -315,11 +332,15 @@ function frame(now: number) {
     g.restore();
 
     if (battle) {
-      if (layer === 'full') inputScope(0, 0, navigationReady && !exitLocked, () => drawBattleForeground(dt));
+      if (layer === 'full') inputScope(0, 0, worldInteractive, () => drawBattleForeground(dt));
       g.restore();
     }
     if (!mapPreview && layer !== 'covered') FX.drawFlash();
     if (layer === 'backdrop') drawSceneScrim();
+    if (layer === 'covered') drawSceneScrim(.69);
+    // 单件鉴赏保留原场景，连同顶栏一起压到遮罩下，不让切换地图或出牌穿透。
+    if (inspecting && (battle || map)) drawRunHud(false, map, showMap);
+    if (passiveRelics) drawPassiveRelics();
     drawTransition(() => inputScope(0, 0, navigationReady, () => {
       // 浮层不跟屏幕震动；只跟随导航位移，同时移动对应热区。
       if (!mapOverReward) drawOverlay(t, quizEntry, age, showLibraryTools);
@@ -328,16 +349,14 @@ function frame(now: number) {
       }
       if (showHomeTools) drawAnswerbar(dt, () => closeTaskbar(true));
     }));
-    if (battle && layer === 'full') {
-      drawBattleBanner();
-      drawBattleTooltip();
-    }
+    if (battle && layer === 'full' && !inspecting) drawBattleBanner();
   }
   drawRunWipe(RUN_HUD_HEIGHT);
-  if (battle || map || screen === 'rest' || screen === 'shop' || screen === 'event') {
+  if (!inspecting && showHud) {
     drawRunHud(navigationReady && !exitLocked && !combatHold, map, showMap,
-      battle || map, layer !== 'covered');
+      battle || map, layer !== 'covered' && !passiveRelics);
   }
+  if (!closing && battle && layer === 'full' && !inspecting) drawBattleTooltip();
   // 只留背景时不画残留特效，但按 4 倍速散掉：关掉面板时画面已经是干净的。
   FX.update(dt * (layer === 'full' ? 1 : 4));
 

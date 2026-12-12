@@ -10,7 +10,7 @@ import type { GameState, Panel } from '../model/types';
  */
 export function newRunState(): GameState {
   return {
-    screen: 'title', mode: null, stage: 1, stageTopic: '', practice: null, endless: null,
+    screen: 'title', mode: null, stage: 1, legacyStages: 0, stageTopic: '', practice: null, endless: null,
     panel: { k: 'none' }, deck: [], powers: [],
     hp: BAL.baseHp, maxHp: BAL.baseHp, gold: BAL.economy.start, block: 0, stamina: BAL.staminaPerTurn,
     selected: [], combo: null, spentCards: [],

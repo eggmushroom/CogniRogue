@@ -2,8 +2,10 @@ import type {
   Foe, FoeTpl, Mech, ModeId, NodeType, PowerDef, PowerId, StageDef,
 } from './types';
 
-/** 每一幕 20 层，五幕共 100 层。 */
-export const STAGE_ROWS = 20;
+/** 每幕含首领在内共 15 层。 */
+export const STAGE_ROWS = 15;
+/** 旧断点保留已经生成的当前幕；之后的幕按新长度生成。 */
+export const LEGACY_STAGE_ROWS = 20;
 
 /** 五幕各自一套物种与招式表，共用一个 hue；第一幕不教机制，只教一张牌 = 一道题。 */
 export const STAGES: StageDef[] = [

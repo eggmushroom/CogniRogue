@@ -9,6 +9,8 @@ import { ENEMY_MOVEMENT } from './foes/motion';
 import { strikingPart, type EnemyDrawing, type EnemyMotion } from './foes/pose';
 import { bookwormKing, damp, grubQueen, moldCopyist, threadworm } from './foes/stacks';
 import { clamp01 } from './geom';
+import type { HeroMove, enemyPose } from './fx';
+import { isRanged } from './hero-ranged';
 import { PRINT as P, withAlpha } from './theme';
 
 export interface CreaturePose {
@@ -23,13 +25,15 @@ export interface CreaturePose {
 }
 
 interface HeroPose extends CreaturePose {
+  move: HeroMove;
+  gain: number;
   charge: number;
   sweep: number;
   stagger: number;
   idleStrength: number;
 }
 
-interface HeroWardMotion { power: number; opening: boolean; hit: number; still: boolean }
+interface WardMotion { power: number; formation: number; hit: number; still: boolean }
 
 /**
  * 立绘材质：影 / 固有 / 受光 / 高光 / 点睛，五档。
@@ -50,7 +54,9 @@ const MAT = {
 } as const;
 type Material = typeof MAT.jade | typeof MAT.paper | typeof MAT.bronze | typeof MAT.sage | typeof MAT.plum | typeof MAT.steel | typeof MAT.navy | typeof MAT.sky;
 type Point = { x: number; y: number };
-type EnemyPose = CreaturePose & Pick<FoeTpl, 'art' | 'type'> & { still?: boolean; strikeIndex?: number };
+type EnemyPose = CreaturePose & Pick<FoeTpl, 'art' | 'type'> & {
+  still?: boolean; strikeIndex?: number; action?: ReturnType<typeof enemyPose>;
+};
 type Rig = ReturnType<typeof rig>;
 
 type Limb = { root: Point; joint: Point; tip: Point };
@@ -122,24 +128,34 @@ function heroPistonStroke(time: number) {
 }
 
 function heroJoints(o: HeroPose) {
-  const { charge, sweep, stagger } = o;
-  const rest = clamp01(1 - Math.max(charge, sweep, stagger, o.recoil, o.guard));
+  const { charge, sweep, stagger, gain, move } = o;
+  const rest = clamp01(1 - Math.max(charge, sweep, stagger, gain, o.recoil, o.guard));
+  // 腕、髋和头部由同一对蓄力/释放权重驱动，拖尾也取同一套逆解。
+  const lift = move === 'lift' ? sweep : 0;
+  const crouch = move === 'lift' ? charge : 0;
+  const draw = move === 'draw' ? sweep : 0;
+  const drive = move === 'drive' || move === 'volley' ? sweep : 0;
+  const signal = isRanged(move) && move !== 'volley' ? sweep : 0;
+  const overhead = move === 'hammer' ? charge : 0;
   const idleMotion = o.idleStrength * (1 - o.guard);
   const breath = heroBreath(o.t) * idleMotion;
   const armBreath = heroBreath(o.t - 0.15) * idleMotion;
   return {
     idleMotion, breath,
-    rise: 1.2 * rest - breath * 5.1 + o.guard * 2.2 + charge * 5 + sweep * 2 + stagger * 6,
-    shift: -2.6 * rest + sweep * 8 - o.guard * 4 - charge * 6 - stagger * 4,
-    lean: -0.09 - rest * 0.08 - breath * 0.05 + sweep * 0.15 - charge * 0.09 - stagger * 0.24,
-    head: -0.04 + rest * 0.04 + breath * 0.05 + sweep * 0.03 - o.guard * 0.06 - stagger * 0.16,
+    rise: 1.2 * rest - breath * 5.1 + o.guard * 2.2 + charge * 5 + sweep * 2 + stagger * 6
+      + crouch * 5 - lift * 7 - overhead * 7 - gain * 5,
+    shift: -2.6 * rest + sweep * 8 - o.guard * 4 - charge * 6 - stagger * 4 - draw * 6,
+    lean: -0.09 - rest * 0.08 - breath * 0.05 + sweep * 0.15 - charge * 0.09 - stagger * 0.24
+      + crouch * 0.32 - lift * 0.32 - gain * 0.11 - draw * 0.24 + drive * 0.11,
+    head: -0.04 + rest * 0.04 + breath * 0.05 + sweep * 0.03 - o.guard * 0.06 - stagger * 0.16 - gain * 0.19 - drive * 0.17,
     attackArm: bend({ x: -15, y: -30 }, {
-      x: 20 - rest * 10 - armBreath * 3.4 + sweep * 14 - charge * 28 - stagger * 32,
-      y: 2 + rest * 9 + armBreath * 2.2 + sweep * 8 - charge * 60 - stagger * 4 + o.guard * 5,
+      x: 20 - rest * 10 - armBreath * 3.4 + sweep * 14 - charge * 28 - stagger * 32 - lift * 12 - gain * 47 - overhead * 16,
+      y: 2 + rest * 9 + armBreath * 2.2 + sweep * 8 - charge * 10 - stagger * 4 + o.guard * 5
+        - overhead * 66 + crouch * 24 - lift * 73 - drive * 52 - draw * 25 - gain * 64 - signal * 78,
     }, 28, 24, 1),
     guardArm: bend({ x: 9, y: -31 }, {
-      x: 38 - rest * 7 - armBreath * 2.2 + o.guard * 3 - sweep * 20 - charge * 9 - stagger * 19,
-      y: -19 + rest * 8 + armBreath * 1.3 - o.guard * 8 + sweep * 10 + stagger * 4,
+      x: 38 - rest * 7 - armBreath * 2.2 + o.guard * 3 - sweep * 20 - charge * 9 - stagger * 19 + draw * 27 - gain * 11,
+      y: -19 + rest * 8 + armBreath * 1.3 - o.guard * 8 + sweep * 10 + stagger * 4 - gain * 42 - draw * 36 - overhead * 28 - signal * 27,
     }, 19, 18, 1),
   };
 }
@@ -154,7 +170,7 @@ const HERO_STANCE = {
   near: { hip: { x: -17, y: 11 }, x: -23, soleY: 61, scale: 1, thigh: 21, shin: 28, step: 0 },
 };
 
-function heroWardShape(o: CreaturePose, motion: HeroWardMotion) {
+function heroWardShape(o: CreaturePose, motion: WardMotion) {
   const r = heroRig(o);
   const { power, still, hit } = motion;
   const drift = still ? 0 : Math.sin(o.t * 2.9);
@@ -194,7 +210,7 @@ export function heroChest(o: HeroPose): Point {
   return heroPoint(o, heroJoints(o), { x: 4, y: -22 });
 }
 
-export function heroWardImpact(o: CreaturePose, motion: HeroWardMotion) {
+export function heroWardImpact(o: CreaturePose, motion: WardMotion) {
   const { x, y, scale, rx, ry, sweep } = heroWardShape(o, motion);
   return { x: x + rx * scale, y, rx: rx * scale, ry: ry * scale, sweep };
 }
@@ -318,12 +334,27 @@ function drawHeroLeg({ leg: { root, joint: knee, tip: ankle }, scale }: ReturnTy
   joint(ankle.x, ankle.y, 3.4 * scale, far);
 }
 
-/** 淡蓝色弧面悬在迎敌侧，仅迎击边缘和上方反光可见。 */
-export function drawHeroWard(o: CreaturePose, motion: HeroWardMotion) {
-  const { power, hit, opening, still } = motion;
+export function drawHeroWard(o: CreaturePose, motion: WardMotion) {
+  drawWard(o, motion, heroWardShape(o, motion), 1);
+}
+
+export function drawEnemyWard(o: EnemyPose, motion: WardMotion) {
+  if (!motion.power) return;
+  const body = enemyBody(o);
+  const scale = o.size / 136;
+  const rx = 29;
+  drawWard(o, motion, {
+    x: body.x - o.size * 0.26 + rx * scale, y: body.y, scale, rx,
+    ry: 56, sweep: HERO_WARD.sweep * (0.28 + 0.72 * motion.power),
+  }, -1);
+}
+
+// 沿同一条受击弧面从中心向两端合拢，短暂亮起的棱面随后退回常驻的细边。
+function drawWard(o: CreaturePose, motion: WardMotion, shape: ReturnType<typeof heroWardShape>, facing: number) {
+  const { power, hit, formation, still } = motion;
   const energy = clamp01(power * (0.70 + o.guard * 0.19) + hit * 0.30);
   if (energy <= 0.02) return;
-  const { x, y, scale, rx, ry, sweep } = heroWardShape(o, motion);
+  const { x, y, scale, rx, ry, sweep } = shape;
   layer(x, y, 0, () => {
     const surface = g.createLinearGradient(rx * 0.48, 0, rx, 0);
     surface.addColorStop(0, withAlpha('#9bd6fa', 0));
@@ -362,17 +393,38 @@ export function drawHeroWard(o: CreaturePose, motion: HeroWardMotion) {
       g.stroke();
     }
 
-    if (opening && power < 1) {
-      const scan = Math.sin(Math.PI * power) * 0.82;
-      g.strokeStyle = withAlpha('#e1f8ff', scan);
-      g.lineWidth = 1.65;
-      g.beginPath();
-      g.ellipse(0, 0, rx, ry, 0, -sweep, -sweep * 0.76);
-      g.moveTo(rx * Math.cos(sweep * 0.76), ry * Math.sin(sweep * 0.76));
-      g.ellipse(0, 0, rx, ry, 0, sweep * 0.76, sweep);
-      g.stroke();
+    if (!still && formation < 1) {
+      const reach = Math.min(sweep, HERO_WARD.sweep * clamp01(formation / 0.65));
+      const light = clamp01(formation * 10) * clamp01((1 - formation) * 2.4);
+      g.shadowColor = '#53c7ff';
+      g.shadowBlur = 5 * scale;
+      for (const sign of [-1, 1]) {
+        g.save();
+        g.scale(1, sign);
+        for (let i = 0; i < 5; i++) {
+          const a = i * HERO_WARD.sweep / 5;
+          const b = Math.min(reach, a + HERO_WARD.sweep / 5 - 0.018);
+          if (b <= a) break;
+          const bright = light * (1 - 0.66 * (reach - b));
+          g.beginPath();
+          g.ellipse(0, 0, rx, ry, 0, a, b);
+          g.ellipse(-5, 0, rx - 3, ry - 6, 0, b, a, true);
+          g.closePath();
+          g.fillStyle = withAlpha('#55caff', bright * 0.54);
+          g.fill();
+          g.lineWidth = 0.8;
+          g.strokeStyle = withAlpha('#cefbff', bright * 0.82);
+          g.stroke();
+        }
+        g.translate(rx * Math.cos(reach), ry * Math.sin(reach));
+        g.fillStyle = withAlpha('#f6ffff', light);
+        g.beginPath();
+        g.moveTo(0, -6); g.lineTo(2, 0); g.lineTo(0, 6); g.lineTo(-2, 0);
+        g.fill();
+        g.restore();
+      }
     }
-  }, scale, scale);
+  }, facing * scale, scale);
 }
 
 /** 缸体埋入背部机壳，只有活塞杆和端盖往复。 */
@@ -477,7 +529,7 @@ export function drawHero(o: HeroPose) {
   const nearLeg = heroLegPose(o, r, j, false);
   // 答错时发射器和目镜暂时变暗。
   const eye = 1 - o.flash * 0.65;
-  const strike = clamp01(0.25 + o.charge * 0.72 + o.sweep * 0.44) * eye;
+  const strike = clamp01(0.25 + o.charge * 0.72 + o.sweep * 0.44 + o.gain * 0.75) * eye;
   const bronze = MAT.bronze;
   const steel = MAT.steel;
   const ceramic = MAT.paper;
@@ -1568,20 +1620,32 @@ function enemyRig(o: EnemyPose): Rig {
   const scale = o.size / 136;
   const motionScale = o.still ? 0.15 : 1;
   const breathe = o.still ? 0 : Math.sin(o.t * cadence) * (1 - Math.max(attack, wind));
-  const angle = (wind * lean * 0.5 - attack * lean + o.recoil * 0.075 + breathe * bob * 0.007) * motionScale;
+  const act = o.action;
+  const beat = act && !o.still ? Math.sin(Math.PI * act.p) ** 2 : 0;
+  const buff = act?.k === 'buff' ? beat : 0;
+  const scan = act?.k === 'calm' ? beat : 0;
+  const toss = act?.k === 'jam' ? beat * Math.cos(Math.PI * act.p) * 2 : 0;
+  const reverse = (o.strikeIndex ?? 0) % 2 === 1;
+  const twist = reverse ? attack * 0.135 - wind * 0.09 : 0;
+  const angle = (wind * lean * 0.5 - attack * lean + twist + o.recoil * 0.075 + breathe * bob * 0.007
+    + buff * 0.16 + toss * 0.21 - scan * 0.14 + o.guard * 0.09) * motionScale;
   // 足钉在地上的怪物从脚下转动，浮空纸片从自身中心转动。
   const pivot = bob === 0 ? 42 : 0;
   const load = style === 'slam' ? -7 * wind : lift > 0 ? 4 * wind : -lift * wind;
+  const float = bob ? -buff * 10 + scan * 4 + toss * 6 + (reverse ? attack * 9 : 0) : 0;
   return {
     x: o.x + scale * (Math.sin(angle) * pivot + (advance * (0.26 * wind - attack) + 8 * o.recoil) * motionScale),
-    y: o.y + scale * ((1 - Math.cos(angle)) * pivot + (bob * breathe + load - lift * attack) * motionScale),
+    y: o.y + scale * ((1 - Math.cos(angle)) * pivot + (bob * breathe + load - lift * attack + float) * motionScale),
     angle, scale, facing: -1,
   };
 }
 
 function enemyDrawing(o: EnemyPose, a: EnemyArt) {
-  const attack = clamp01(o.lunge);
-  const wind = clamp01(-o.lunge / 0.3);
+  const act = o.action;
+  // 塞牌借用各怪物自己的施力部件，强化时收拢，观察时探出。
+  const beat = act && !o.still ? Math.sin(Math.PI * act.p) : 0;
+  const attack = clamp01(o.lunge + (act?.k === 'jam' ? beat * act.p : act?.k === 'calm' ? beat * 0.3 : 0));
+  const wind = clamp01(-o.lunge / 0.3 + (act?.k === 'buff' ? beat * 0.84 : act?.k === 'jam' ? beat * (1 - act.p) : 0));
   const idleAmount = o.still ? 0 : (1 - Math.max(attack, wind)) * (1 - o.recoil) * (1 - o.guard * 0.75);
   return a.prepare({
     t: o.t, attack, wind, recoil: o.recoil, strikeIndex: o.strikeIndex ?? 0,

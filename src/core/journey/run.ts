@@ -251,7 +251,6 @@ export function settlePending() {
 }
 
 /** 过幕准备：换图并清走过的标记；上限 +stageMaxHp 且回满。宝物已在战斗界面展示。 */
-/** 层号跨幕连续，玩家看到的是 41 → 42。 */
 function nextStage() {
   const next = G.stage + 1;
   G.stage = next;

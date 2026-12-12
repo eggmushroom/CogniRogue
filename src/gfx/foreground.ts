@@ -166,4 +166,14 @@ export function paperSurface(x: number, y: number, w: number, h: number,
   const shadow = surfaceShadow(Math.ceil(w), Math.ceil(h), !compact);
   g.drawImage(shadow, x - SHADOW_PAD, y - SHADOW_PAD, w + SHADOW_PAD * 2, h + SHADOW_PAD * 2);
   paperFace(x, y, w, h, fill, edge, compact ? 2 : 4);
+  // 只在大面积衬纸上留浅纤维，卡纸自身的印刷和纹理保持独立。
+  if (!compact && w >= 200 && h >= 120) {
+    g.save();
+    g.beginPath();
+    cutOutline(g, x, y, w, h);
+    g.globalAlpha *= .32;
+    g.fillStyle = paperGrain(g);
+    g.fill();
+    g.restore();
+  }
 }

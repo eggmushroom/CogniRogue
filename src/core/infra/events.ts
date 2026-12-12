@@ -1,15 +1,16 @@
-import type { Eff, PowerId } from '../model/types';
+import type { CardId, Eff, PowerId, StrikeBoost } from '../model/types';
 
 /** 一手牌的结算计划；攻击即使被敌人全挡也算出手，抽牌数是实际抽到的。 */
 export type CardCommit = {
   t: 'cardCommit'; attack: boolean; wrong: boolean; block: number; heal: number; hurt: number; draw: number;
+  gain?: { grant: StrikeBoost | null; edge: number };
 };
 
 /**
  * 逻辑层与表现层唯一的边界。core 只发事件，表现层在 main.ts 订阅并演出。
  */
 export type GameEvent =
-  | { t: 'heroWindup'; raw: number; n: number; absorbed: number; eff: Eff; seq: number; hits: number }
+  | { t: 'heroWindup'; card: CardId | null; raw: number; n: number; absorbed: number; eff: Eff; seq: number; hits: number }
   | { t: 'dmg'; n: number; absorbed: number; seq: number }
   | CardCommit
   | { t: 'blk'; n: number; card?: CardCommit }

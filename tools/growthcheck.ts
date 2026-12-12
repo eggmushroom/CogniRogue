@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  BAL, EVENTS, G, GROWTH_TIERS, PACK, SAVE_KEY, applyInstant, availableRewardCards,
+  BAL, EVENTS, FLOOR_MAX, G, GROWTH_TIERS, PACK, SAVE_KEY, applyInstant, availableRewardCards,
   answer, answerHistory, askCard, chooseEventOption, confirmReturnHome, endRun, enterNode, growthLevel,
   initStudyMemory, isGrowthCard, loadQuestionBank, mergePacks, openReward, openShop, panelOf, questionProgress,
   recordAnswer, requestReturnHome, resetStageMemory, resumeRun, rulesStatic, saveRun, setScheduler,
@@ -78,7 +78,7 @@ G.runBad = 32;
 G.qAnswered = Object.fromEntries(qids.map(qid => [qid, true]));
 G.qSolved = Object.fromEntries(qids.slice(0, 16).map(qid => [qid, true]));
 G.stage = 3;
-G.pos = { r: 1, i: 0 };
+G.pos = { r: 11, i: 0 }; // 2 × 15 + 12 = 42 completed floors.
 assert.equal(settleBattleGrowth('dead'), 50, 'only distinct questions and completed floors earn XP');
 assert.equal(settleBattleGrowth('dead'), 0, 'battles cannot reissue XP');
 saveRun();
@@ -138,7 +138,7 @@ assert.equal(growthXp(), 50 + BAL.growthXp.victory);
 
 // A 400-question clear cannot unlock the entire five-tier progression.
 const rate = BAL.growthXp;
-const bestWholeBank = Math.floor(400 / rate.attemptsPerXp) + Math.floor(400 / rate.correctPerXp) + 100 * rate.floor + rate.victory;
+const bestWholeBank = Math.floor(400 / rate.attemptsPerXp) + Math.floor(400 / rate.correctPerXp) + FLOOR_MAX * rate.floor + rate.victory;
 assert.ok(bestWholeBank >= second.xp && bestWholeBank * 4 < GROWTH_TIERS.at(-1)!.xp);
 
 // Old growth XP is kept, but an old checkpoint does not pay for the same work twice.

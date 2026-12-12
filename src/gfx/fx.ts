@@ -1,14 +1,16 @@
 import { fillViewport, g } from './canvas';
 import { C, CARD_PAPER, font, FONT_NUM, PRINT, withAlpha } from './theme';
 import { paperFace } from './foreground';
-import { roll } from '../core/infra/util';
+import { drawRanged, isRanged, moveForCard, rangedInk, type HeroMove } from './hero-ranged';
+import type { CardId } from '../core/model/types';
 import { drawArtIcon } from './art/icons';
 import { clamp01, easeOut } from './geom';
 import { reduceMotion } from './motion';
-import { playBattleSound } from './battle-audio';
+import { playBattleSound, playRelease } from './battle-audio';
 import { ENEMY_ATTACK, type EnemyAttackStyle } from './foes/motion';
 import { FOE_IMPACT_MS, FOE_JAM_GAP_MS, FOE_RECOVERY_MS, foeActionTime } from '../core/combat/foe-timing';
 import { heroStrikeTiming } from '../core/combat/hero-timing';
+import type { CardCommit } from '../core/infra/events';
 
 /**
  * 表现层的"后果"。逻辑层只发事件，怎么演由这里决定：
@@ -27,6 +29,7 @@ interface FloatText {
   x: number; y: number; life: number; max: number;
   text: string; color: string; size: number; weight: number;
   vx: number; vy: number;
+  impact?: number;
 }
 
 interface Slash {
@@ -58,11 +61,13 @@ export function flash(color: string, a: number) {
 }
 
 export function floatText(
-  x: number, y: number, text: string, color: string, size = 46, opts: { vy?: number; vx?: number; weight?: number; life?: number } = {},
+  x: number, y: number, text: string, color: string, size = 46,
+  opts: { vy?: number; vx?: number; weight?: number; life?: number; impact?: number } = {},
 ) {
   texts.push({
     x, y, text, color, size,
     weight: opts.weight ?? 800,
+    impact: opts.impact,
     vx: opts.vx ?? 0,
     vy: opts.vy ?? -60,
     life: opts.life ?? 1.1,
@@ -70,8 +75,14 @@ export function floatText(
   });
 }
 
-export function damageText(x: number, y: number, n: number, color = '#ff9a92') {
-  if (n > 0) floatText(x, y, `-${n}`, color, DAMAGE_TEXT, { vy: -62 });
+export function damageText(x: number, y: number, n: number, color = '#ff9a92', seq = 0, enemy = false) {
+  if (n <= 0) return;
+  const lane = [0, -1, 1][seq % 3];
+  const still = reduceMotion();
+  floatText(x + lane * 52, y - (seq % 2) * 16, enemy ? String(n) : `-${n}`, color, DAMAGE_TEXT, {
+    vx: still ? 0 : lane * 18, vy: still ? 0 : -132, life: 0.88, weight: 900,
+    impact: 1.78 + 0.58 * clamp01(n / 24),
+  });
 }
 
 export function burst(
@@ -83,19 +94,19 @@ export function burst(
   const base = opts.angle ?? 0;
   for (let i = 0; i < n; i++) {
     if (particles.length > MAX_P) break;
-    const a = base + (Math.random() - 0.5) * spread;
-    const s = speed * (0.35 + Math.random() * 0.9);
+    const a = base + ((i * .618034 + .19) % 1 - .5) * spread;
+    const s = speed * (.35 + ((i * 7 + 3) % 11) * .09);
     particles.push({
       x, y,
       vx: Math.cos(a) * s,
       vy: Math.sin(a) * s,
-      life: (opts.life ?? 0.55) * (0.6 + Math.random() * 0.7),
+      life: (opts.life ?? 0.55) * (.6 + (i * 5 % 9) * .05),
       max: opts.life ?? 0.55,
-      size: (opts.size ?? 5) * (0.6 + Math.random() * 0.9),
+      size: (opts.size ?? 5) * (.6 + (i * 3 % 7) * .15),
       color,
       grav: opts.grav ?? 420,
       drag: 0.92,
-      shape: roll() <= 30 ? 'spark' : 'chip',
+      shape: i % 3 === 0 ? 'spark' : 'chip',
     });
   }
 }
@@ -129,6 +140,7 @@ interface WardEdge extends Vec { rx: number; ry: number; sweep: number }
 interface WardHit { edge: () => WardEdge; breaks: boolean }
 
 interface Strike {
+  move: HeroMove;
   t: number;
   windup: number;
   release: number;
@@ -160,6 +172,45 @@ interface Strike {
 const strikes: Strike[] = [];
 
 let heroAttackT = 9;
+export type { HeroMove } from './hero-ranged';
+let heroMove: HeroMove = 'drive';
+let gainAge = 9;
+let gainAt: Vec = { x: 0, y: 0 };
+let gainColor: string = C.gold;
+
+export function heroGain(at: Vec, { grant: b, edge }: NonNullable<CardCommit['gain']>) {
+  const labels: string[] = [];
+  if (b?.add) labels.push(`伤害 +${b.add}`);
+  if (b && b.mul !== 1) labels.push(`伤害 ×${b.mul}`);
+  if (b?.hits) labels.push(`连击 +${b.hits}`);
+  if (b && b.guardMul !== 1) labels.push(`格挡 ×${b.guardMul}`);
+  if (edge) labels.push(`锋芒 +${edge}`);
+  if (!labels.length) return;
+  gainAge = 0;
+  gainAt = at;
+  gainColor = b && b.guardMul !== 1 ? C.blue : b?.hits ? C.cyan : C.gold;
+  floatText(at.x, at.y - 182, labels.join('  '), gainColor, 26, { vy: -32, weight: 700, life: 0.82 });
+  if (!reduceMotion()) burst(at.x, at.y + 58, gainColor, 14, { size: 4, grav: -390, speed: 105, life: 0.52 });
+}
+
+// 两列纸折箭从脚边逐段升起，中间留给人物和状态文字。
+function drawGain() {
+  if (gainAge >= 0.66 || reduceMotion()) return;
+  g.save();
+  for (const side of [-1, 1]) for (let i = 0; i < 3; i++) {
+    const u = clamp01((gainAge - i * 0.065) / 0.53);
+    g.globalAlpha = Math.sin(Math.PI * u);
+    const x = gainAt.x + side * (108 + 18 * u), y = gainAt.y + 100 - easeOut(u) * 176 + i * 26;
+    for (const half of [-1, 1]) {
+      g.fillStyle = half < 0 ? PRINT.parchment : gainColor;
+      g.beginPath();
+      g.moveTo(x, y - 13); g.lineTo(x + half * 14, y);
+      g.lineTo(x + half * 12, y + 8); g.lineTo(x, y - 1);
+      g.fill();
+    }
+  }
+  g.restore();
+}
 let heroAttackTimeScale = 1;
 let heroAttackFrom = { charge: 0, sweep: 0 };
 let heroHurtT = 9;
@@ -173,41 +224,53 @@ let eStrikePreviousIndex = 0;
 const ENEMY_CHAIN_SETTLE = 0.036;
 const ENEMY_RELEASE_HOLD = 0.04;
 let eKnock = 0;
+let impactHold = 0;
 let eFlash = 0;
 let hFlash = 0;
 let heroGuardT = 9;
 let enemyGuardT = 9;
 const ward = { hero: 0, enemy: 0 };
+const lastBlock = { hero: 0, enemy: 0 };
+const formation = { hero: 1, enemy: 1 };
 const WARD_TARGETS = ['hero', 'enemy'] as const;
 const WARD_BREAK_TIME = 0.38;
-let heroWardOpening = false;
+const WARD_FORM_TIME = 0.48;
+const WARD_CONTACT_TIME = 0.065;
 let heroWardHitT = 9;
 let heroWardCracked = false;
 let heroWardBreak: { edge: WardEdge; age: number } | null = null;
 
 export function resetWards() {
   ward.hero = ward.enemy = 0;
-  heroWardOpening = heroWardCracked = false;
+  lastBlock.hero = lastBlock.enemy = 0;
+  formation.hero = formation.enemy = 1;
+  heroWardCracked = false;
   heroWardHitT = 9;
   heroWardBreak = null;
 }
 
-export function updateWards(dt: number, hero: boolean, enemy: boolean) {
+export function updateWards(dt: number, hero: number, enemy: number) {
   const instant = reduceMotion();
   for (const target of WARD_TARGETS) {
+    const block = target === 'hero' ? hero : enemy;
+    // 叠盾只重播亮纹，已有的盾面和命中点不收回。
+    if (block > lastBlock[target]) formation[target] = 0;
+    lastBlock[target] = block;
+    formation[target] = instant || block <= 0 ? 1 : Math.min(1, formation[target] + dt / WARD_FORM_TIME);
     // Rules can clear block before the projectile lands. Keep the ward through the last absorbing hit.
-    const holding = (target === 'hero' ? hero : enemy)
+    const holding = block > 0
       || ((target === 'hero' || !instant) && strikes.some((s) => s.target === target && s.absorbed > 0 && !s.landed));
-    if (target === 'hero') {
-      if (holding && heroWardCracked) {
-        ward.hero = 0;
-        heroWardCracked = false;
-      }
-      heroWardOpening = holding && !instant;
+    if (target === 'hero' && holding && heroWardCracked) {
+      ward.hero = 0;
+      heroWardCracked = false;
     }
     if (instant) ward[target] = Number(holding);
-    else if (holding) ward[target] = Math.min(1, ward[target] + dt / (target === 'hero' ? 0.24 : 0.14));
-    else ward[target] = Math.max(0, ward[target] - dt / 0.32);
+    else if (holding) ward[target] = Math.min(1, ward[target] + dt / 0.24);
+    else if (ward[target] > 0) {
+      // 命中帧保留盾面亮度；普通回合清盾不需要停顿，也不重新展开已碎的盾。
+      const contact = strikes.some(s => s.target === target && s.absorbed > 0 && s.landed && s.t - s.fly < WARD_CONTACT_TIME);
+      if (!contact) ward[target] = Math.max(0, ward[target] - dt / 0.32);
+    }
   }
 }
 
@@ -216,11 +279,11 @@ export function wardPower(target: keyof typeof ward) {
   return k * k * (3 - 2 * k);
 }
 
-export function heroWardMotion() {
+export function wardMotion(target: keyof typeof ward) {
   return {
-    power: heroWardCracked ? 0 : wardPower('hero'),
-    opening: heroWardOpening,
-    hit: 1 - smoothProgress(heroWardHitT / 0.24),
+    power: target === 'hero' && heroWardCracked ? 0 : wardPower(target),
+    formation: formation[target],
+    hit: target === 'hero' ? 1 - smoothProgress(heroWardHitT / 0.24) : 0,
     still: reduceMotion(),
   };
 }
@@ -260,7 +323,9 @@ export function heroMotion() {
   const brace = 0.24 * (1 - easeOut(clamp01(heroBraceT / 0.2))) * motion;
   const charge = pose.charge * (1 - stagger) * motion;
   const sweep = pose.sweep * (1 - stagger) * motion;
-  return { charge, sweep, lunge: sweep - charge * 0.26, stagger, recoil: Math.max(stagger, brace) };
+  const gain = gainAge >= 0.52 ? 0 : Math.sin(Math.PI * gainAge / 0.52) * motion * (1 - Math.max(stagger, charge, sweep));
+  const reach = heroMove === 'drive' ? 1.35 : heroMove === 'draw' ? .37 : isRanged(heroMove) ? .08 : .9;
+  return { charge, sweep, move: heroMove, gain, lunge: sweep * reach - charge * 0.26, stagger, recoil: Math.max(stagger, brace) };
 }
 
 export function enemyLunge(): number {
@@ -318,6 +383,7 @@ export function heroBlock(at: Vec, n: number, showFx: boolean) {
  * 一次打击。光弧按原始段值绘制，命中时按实际扣血与格挡显示反馈。
  */
 export function attack(o: {
+  card?: CardId | null;
   from: Vec;
   to: Vec;
   color?: string;
@@ -345,34 +411,35 @@ export function attack(o: {
   const enemyStyle = o.enemyStyle ?? 'slash';
   const enemyAttack = ENEMY_ATTACK[enemyStyle];
   const timing = heroStrikeTiming(kind, o.hits ?? 1);
+  const move = moveForCard(o.card, kind);
   const windup = HERO_WINDUP * timing.timeScale;
   const release = player ? HERO_RELEASE * timing.timeScale : enemyAttack.release;
   const fly = (player ? timing.impact : FOE_IMPACT_MS) / 1000;
   const raw = o.raw ?? (o.dmg ?? 0) + (o.absorbed ?? 0);
   strikes.push({
     t: 0, windup, release, fly,
-    // 大伤害继续增大光弧，极高加成时逐渐趋缓，避免光弧盖过战场。
-    waveScale: 2 - 1.28 / (1 + raw / 12),
+    waveScale: player ? 1.12 : 2 - 1.28 / (1 + raw / 12),
     landed: false,
     synced: o.synced ?? false,
     a: { ...o.from },
     follow: o.follow ?? null,
-    wristTrail: player && o.follow && !reduceMotion() ? [] : null,
+    wristTrail: player && !isRanged(move) && o.follow && !reduceMotion() ? [] : null,
     b: { ...o.to },
     followTarget: o.followTarget ?? null,
     ward: o.ward ?? null,
-    color: o.color ?? C.gold,
+    color: player && isRanged(move) ? rangedInk[move] : o.color ?? C.gold,
     dmg: o.dmg ?? 0,
     absorbed: o.absorbed ?? 0,
     target,
-    kind, enemyStyle,
-    // 每条弧线抬的高度不一样，两段伤害才不会叠成一条
-    arc: player ? 36 + (o.seq ?? 0) % 3 * 23 : enemyAttack.arc,
+    kind, enemyStyle, move,
+    arc: player ? isRanged(move) ? 0 : { drive: 0, lift: -108, hammer: 140, draw: 68 }[move]
+      : (o.seq ?? 0) % 2 ? -enemyAttack.arc * 1.6 : enemyAttack.arc,
     seq: o.seq ?? 0,
     blocked: o.blocked ?? false,
   });
   if (player) {
     heroAttackFrom = heroAttackPose();
+    heroMove = move;
     heroAttackT = 0;
     heroAttackTimeScale = timing.timeScale;
   } else {
@@ -386,7 +453,7 @@ export function attack(o: {
 
 function bezPath(s: Strike, u: number): Vec {
   const cx = (s.a.x + s.b.x) / 2;
-  const cy = Math.min(s.a.y, s.b.y) - (s.kind === 'pierce' ? 24 : s.arc);
+  const cy = (s.a.y + s.b.y) / 2 - s.arc;
   const iu = 1 - u;
   return {
     x: iu * iu * s.a.x + 2 * iu * u * cx + u * u * s.b.x,
@@ -394,7 +461,46 @@ function bezPath(s: Strike, u: number): Vec {
   };
 }
 
-function land(s: Strike) {
+// 曲线在当前点的切线，同时决定纸片朝向和落点碎屑的方向。
+function headingAt(s: Strike, u: number) {
+  return Math.atan2(s.b.y - s.a.y + 2 * s.arc * (2 * u - 1), s.b.x - s.a.x);
+}
+
+function contactPrint(s: Strike) {
+  const { x, y } = s.b;
+  const style = s.target === 'enemy' ? s.move : s.enemyStyle;
+  const direction = headingAt(s, 1);
+  const size = Math.min(s.waveScale, 1.45);
+  switch (style) {
+    case 'lightning': case 'laser': case 'volley': case 'data': case 'matrix':
+      ring(x, y, s.color, style === 'volley' ? 24 : 56, .15, true);
+      break;
+    case 'drive': case 'thrust':
+      slash(x, y, direction, PRINT.parchment, 160 * size);
+      ring(x, y, s.color, 36 * size, 0.14, true);
+      break;
+    case 'lift': case 'slash':
+      slash(x, y, style === 'lift' ? -1.02 : (s.seq % 2 ? -0.8 : 0.8), PRINT.parchment, 188 * size);
+      break;
+    case 'hammer': case 'slam':
+      slash(x, y, 1.28, PRINT.parchment, 128 * size);
+      for (const sign of [-1, 1]) {
+        burst(x, y + 12, s.color, 8, { angle: -Math.PI / 2 + sign * 1.25, spread: .52,
+          speed: 465, grav: 900, size: 6, life: .26 });
+      }
+      break;
+    case 'draw': case 'pulse':
+      ring(x, y, s.color, 62 * size, .22);
+      ring(x, y, PRINT.parchment, 35 * size, .16, true);
+      break;
+    case 'spray':
+      for (const offset of [-.66, 0, .66]) {
+        burst(x, y, s.color, 5, { angle: direction + offset, spread: .3, speed: 380, size: 6, life: .3 });
+      }
+  }
+}
+
+function land(s: Strike, breaksWard = false) {
   const { x, y } = s.b;
   if (s.ward) {
     const edge = s.ward.edge();
@@ -410,26 +516,34 @@ function land(s: Strike) {
     }
   }
   const stopped = s.target === 'hero' ? s.blocked : s.absorbed > 0 && s.dmg === 0;
-  // Sound follows the player: enemy attacks are silent until they actually
-  // hurt the hero or hit the hero's shield. Hits on the enemy are visual only.
-  if (s.target === 'hero' && (stopped || s.dmg > 0)) {
-    playBattleSound(stopped ? 'block' : 'hurt', stopped ? s.absorbed : s.dmg, s.seq);
-  }
+  // 挥击声在离手时触发，接触声与伤害数字同帧。
+  const broken = s.ward?.breaks || breaksWard;
+  if (broken) playBattleSound('shatter', s.absorbed + s.dmg, s.seq);
+  else if (stopped) playBattleSound('block', s.absorbed, s.seq);
+  else if (s.dmg > 0) playBattleSound('hurt', s.dmg, s.seq);
+  if (s.dmg > 0 && !stopped && !reduceMotion()) contactPrint(s);
   if (s.target === 'enemy') {
     if (s.absorbed > 0) {
       enemyGuardT = 0.07;
       shieldPrint(x, y, 132);
     }
-    eKnock = stopped ? 0.28 : 1;
+    const weight = clamp01(s.dmg / 22);
+    const moving = !reduceMotion();
+    eKnock = !moving ? 0 : stopped ? 0.24 : 0.72 + weight * 0.65;
+    impactHold = moving && s.dmg > 0 ? 0.024 + 0.036 * weight : 0;
     eFlash = stopped ? 0 : 1;
-    slash(x, y, s.seq % 2 ? Math.PI / 3 : -Math.PI / 3, stopped ? PRINT.ward : '#c6fff3',
-      (stopped ? 105 : 165) * s.waveScale);
-    burst(x, y, stopped ? PRINT.ward : s.color, 15, { speed: 295, size: 4.5, grav: 280 });
-    if (!stopped) burst(x, y, PRINT.parchment, 6, { speed: 210, size: 3, grav: 240 });
-    shake(stopped ? 3 : 7);
+    if (stopped) ring(x, y, PRINT.ward, 44, .19, true);
+    if (moving && s.dmg > 0) {
+      const angle = s.move === 'lift' ? -1.12 : s.move === 'hammer' || s.move === 'lightning' ? 1.18
+        : s.move === 'laser' ? .72 : s.move === 'data' ? Math.PI / 2 : headingAt(s, 1);
+      burst(x, y, PRINT.parchment, 6 + Math.round(weight * 8), {
+        angle, spread: 1.2, speed: 420 + 260 * weight, size: 3.4, life: 0.19, grav: 320,
+      });
+    }
+    if (moving) burst(x, y, stopped ? PRINT.ward : s.color, 8, { speed: 245, size: 4.5, grav: 280, life: .24 });
+    shake(stopped ? 2 : 4 + weight * 7);
     if (s.dmg > 0) {
-      floatText(x + 44 + (s.seq % 3) * 22, y - 26 - (s.seq % 2) * 24,
-        String(s.dmg), '#fff0c2', DAMAGE_TEXT, { vy: -64 });
+      damageText(x + 42, y - 38, s.dmg, '#fff0c2', s.seq, true);
     }
     if (s.absorbed > 0) floatText(x - 62, y + 24, `吸收 ${s.absorbed}`, C.blue, BLOCK_TEXT, { vy: -42, weight: 700 });
   } else if (s.blocked) {
@@ -448,20 +562,20 @@ function land(s: Strike) {
     heroHurtFrom = Math.max(0.32, heroStagger());
     heroHurtT = 0;
     hFlash = 1;
-    const angle = Math.atan2(y - s.a.y, x - s.a.x);
-    burst(x, y, '#ffc07a', 19, { angle, spread: 1.85, speed: 290, size: 3.8, grav: 570, life: 0.43 });
-    burst(x, y, '#fff2d2', 7, { angle, spread: 1.25, speed: 205, size: 2.8, grav: 435, life: 0.22 });
-    ring(x, y, '#ffe2ad', 32, 0.15, true);
+    if (!reduceMotion()) {
+      const angle = headingAt(s, 1);
+      burst(x, y, s.color, 9, { angle, spread: 1.85, speed: 290, size: 3.8, grav: 570, life: 0.32 });
+      burst(x, y, PRINT.parchment, 6, { angle, spread: 1.25, speed: 205, size: 2.8, grav: 435, life: 0.22 });
+    }
     shake(7);
-    damageText(x - 18, y - 30, s.dmg);
+    damageText(x - 18, y - 38, s.dmg, '#ff9a92', s.seq);
   }
 }
 
 /* ── 语义化特效 ───────────────────────────────────────────── */
 
 function gainBlock(x: number, y: number, n: number) {
-  burst(x, y, '#76e7ff', 7, { speed: 85, size: 3, grav: 105, life: 0.38 });
-  floatText(x, y - 36, `+${n}`, PRINT.ward, BLOCK_TEXT, { vy: -44, weight: 700 });
+  if (n > 0) floatText(x, y - 36, `+${n}`, PRINT.ward, BLOCK_TEXT + 4, { vy: -88, weight: 800, life: 0.85 });
 }
 
 export function heal(x: number, y: number, n: number) {
@@ -548,17 +662,23 @@ export function enemyStrike(o: {
   return poseDuration;
 }
 
-export function resolveStrike(target: Strike['target'], seq: number, hit?: { n: number; absorbed: number }) {
+function releaseSound(s: Strike) {
+  if (s.dmg > 0 || s.absorbed > 0) playRelease(s.target === 'enemy', s.move, s.enemyStyle, s.dmg + s.absorbed, s.seq);
+}
+
+export function resolveStrike(target: Strike['target'], seq: number, hit?: { n: number; absorbed: number; breaksWard: boolean }) {
   const strike = strikes.find(s => s.target === target && s.synced && s.seq === seq && !s.landed);
   if (!strike) return;
   if (hit) {
     strike.dmg = hit.n;
     strike.absorbed = hit.absorbed;
   }
+  // 卡顿跳过发射帧时，结算仍按先出手、后接触的顺序播放。
+  if (strike.t < strike.release) releaseSound(strike);
   strike.t = strike.fly;
   strike.b = strike.followTarget?.() ?? strike.b;
   strike.landed = true;
-  land(strike);
+  land(strike, hit?.breaksWard);
 }
 
 /** 编排一次敌人非攻击动作，返回演完要多久 —— 调用方拿这个数锁输入。 */
@@ -568,9 +688,11 @@ export function enemyAct(o: EnemyActSpec): number {
   poseT = 0;
   const { from } = o;
   poseDuration = foeActionTime(o.k, o.n) / 1000;
+  if (o.k !== 'def') playBattleSound(o.k === 'buff' ? 'grow' : o.k === 'calm' ? 'watch' : 'jam');
 
   if (o.k === 'def') {
     enemyGuardT = 0;
+    if (o.n > 0) playBattleSound('guard', o.n);
     gainBlock(from.x - 128, from.y - 14, o.n);
     return poseDuration;
   }
@@ -595,7 +717,7 @@ export function enemyAct(o: EnemyActSpec): number {
     ring(from.x, from.y, withAlpha(C.red, 0.55), 180, 0.44);
     ring(from.x, from.y, withAlpha(C.orange, 0.4), 240, 0.57);
     burst(from.x, from.y + 100, C.orange, 28, { speed: 150, size: 5, grav: -240, life: 0.54 });
-    floatText(from.x, from.y - 70, `攻击 +${o.n}`, C.orange, 36, { vy: -55, weight: 700 });
+    floatText(from.x, from.y - 154, `攻击 +${o.n}`, C.orange, 30, { vy: -40, weight: 700 });
     shake(5);
     return poseDuration;
   }
@@ -607,6 +729,7 @@ export function enemyAct(o: EnemyActSpec): number {
 /* ── 更新与绘制 ───────────────────────────────────────────── */
 
 export function update(dt: number) {
+  gainAge = Math.min(9, gainAge + dt);
   heroAttackT = Math.min(9, heroAttackT + dt / heroAttackTimeScale);
   heroHurtT = Math.min(9, heroHurtT + dt);
   heroBraceT = Math.min(9, heroBraceT + dt);
@@ -645,7 +768,7 @@ export function update(dt: number) {
     }
     if (release) {
       s.follow = null;
-      if (s.target === 'enemy' && (s.dmg > 0 || s.absorbed > 0)) playBattleSound('thrust', s.dmg + s.absorbed, s.seq);
+      releaseSound(s);
     }
     if (!s.synced && !s.landed && s.t >= s.fly) { s.landed = true; land(s); }
     if (s.t > s.fly + 0.26) strikes.splice(i, 1);
@@ -660,12 +783,16 @@ export function update(dt: number) {
     if (d.t > d.delay + d.fly + 0.18) debris.splice(i, 1);
   }
   poseT = Math.min(9, poseT + dt);
-  eKnock = Math.max(0, eKnock - dt * 4.2);
-  eFlash = Math.max(0, eFlash - dt * 3.4);
+  // 只停住受击姿态，连击与结算继续走原时钟。
+  const recovery = Math.max(0, dt - impactHold);
+  impactHold = Math.max(0, impactHold - dt);
+  eKnock = Math.max(0, eKnock - recovery * 6.5);
+  eFlash = Math.max(0, eFlash - recovery * 7.5);
   for (let i = texts.length - 1; i >= 0; i--) {
     const t = texts[i];
     t.life -= dt;
     if (t.life <= 0) { texts.splice(i, 1); continue; }
+    if (t.impact && reduceMotion()) continue;
     t.x += t.vx * dt;
     t.y += t.vy * dt;
     t.vy += 90 * dt;
@@ -685,7 +812,7 @@ export function update(dt: number) {
 export function shakeOffset() {
   if (shakeAmp <= 0 || reduceMotion()) return { x: 0, y: 0 };
   const a = shakeAmp;
-  return { x: (Math.random() - 0.5) * a * 2, y: (Math.random() - 0.5) * a * 2 };
+  return { x: Math.cos(shakeT * 92) * a, y: Math.sin(shakeT * 71) * a * 0.48 };
 }
 
 export function drawFlash() {
@@ -697,64 +824,124 @@ export function drawFlash() {
   g.restore();
 }
 
-/** 光弧以弯月形离手，扫过的方向留下一道短拖影。 */
+// 坐标原点是纸锋最前端，沿局部 +x 前进。双色折面沿用卡牌的油墨色。
+function paperShape(ink: string, ...points: number[]) {
+  g.beginPath();
+  g.moveTo(points[0], points[1]);
+  for (let i = 2; i < points.length; i += 2) g.lineTo(points[i], points[i + 1]);
+  g.closePath();
+  g.fillStyle = ink;
+  g.fill();
+}
+
+function drawFold(move: HeroMove, ink: string, p: number) {
+  const paper = PRINT.parchment;
+  switch (move) {
+    case 'drive':
+      paperShape(ink, 0, 0, -106, -19, -73, 0, -106, 17);
+      paperShape(paper, 0, 0, -94, -13, -73, 0);
+      paperShape(paper, -32, 1, -166, -2, -82, 4);
+      for (const side of [-1, 1]) paperShape(ink, -65, side * 20, -145, side * 22, -98, side * 17);
+      break;
+    case 'lift':
+      // 从手腕下方兜起，外沿留一道窄的纸白。
+      g.rotate(-.24 - p * .25);
+      g.beginPath();
+      g.moveTo(-14, -70);
+      g.quadraticCurveTo(30, 23, -109, 64);
+      g.quadraticCurveTo(-23, 13, -14, -70);
+      g.fillStyle = ink;
+      g.fill();
+      g.beginPath();
+      g.moveTo(-14, -70);
+      g.quadraticCurveTo(30, 23, -109, 64);
+      g.quadraticCurveTo(12, 14, -14, -70);
+      g.fillStyle = paper;
+      g.fill();
+      paperShape(paper, -41, -8, -64, 25, -108, 46);
+      break;
+    case 'hammer':
+      g.rotate(.12 + p * .34);
+      paperShape(ink, 0, -31, 0, 29, -31, 44, -111, 8, -80, 2, -128, -38, -54, -25, -77, -50);
+      paperShape(paper, 0, -31, 0, 29, -12, 32, -16, -34);
+      paperShape(paper, -16, -34, -12, -24, -77, -50);
+      paperShape(paper, -28, 20, -32, 30, -111, 8);
+      break;
+    case 'draw':
+      g.translate(-24, 0);
+      g.rotate(p * Math.PI);
+      for (let i = 0; i < 2; i++) {
+        g.rotate(Math.PI);
+        g.beginPath();
+        g.moveTo(-45, 3);
+        g.bezierCurveTo(-40, -52, 25, -53, 39, -6);
+        g.bezierCurveTo(9, -31, -17, -34, -45, 3);
+        g.fillStyle = ink;
+        g.fill();
+        paperShape(paper, -20, -22, 7, -32, 27, -20);
+      }
+      paperShape(paper, 0, -17, 10, 0, 0, 17, -10, 0);
+      break;
+  }
+}
+
+// 汲取确实打进生命后，沿下弧把纸屑收回出手点；全挡时不会穿盾。
+function drawReturn(s: Strike) {
+  const age = s.t - s.fly;
+  for (let i = 0; i < 3; i++) {
+    const u = (age - .028 * i) / .19;
+    if (u <= 0 || u >= 1) continue;
+    const point = bezPath(s, 1 - u);
+    const curve = Math.sin(u * Math.PI);
+    g.save();
+    g.translate(point.x, point.y + curve * (84 + 13 * i));
+    g.rotate(headingAt(s, 1 - u));
+    g.globalAlpha *= curve;
+    paperShape(s.color, -19, 0, 0, -9, 26, 0, 0, 9);
+    paperShape(PRINT.parchment, -19, 0, 0, -9, 12, 0);
+    g.restore();
+  }
+}
+
 function drawHeroArc(s: Strike) {
+  if (s.landed && s.kind === 'drain' && s.dmg > 0 && !reduceMotion()) drawReturn(s);
+  if (isRanged(s.move)) return drawRanged(s, s.move, reduceMotion());
   const trailFade = 1 - clamp01((s.t - s.release) / 0.075);
   if (s.wristTrail && s.wristTrail.length > 1 && trailFade > 0) {
     const first = s.wristTrail[0];
     const last = s.wristTrail[s.wristTrail.length - 1];
     const tint = g.createLinearGradient(first.x, first.y, last.x, last.y);
-    tint.addColorStop(0, withAlpha('#69decb', 0));
-    tint.addColorStop(1, withAlpha('#bdfff2', trailFade * 0.82));
+    tint.addColorStop(0, withAlpha(s.color, 0));
+    tint.addColorStop(1, withAlpha(s.color, trailFade * 0.92));
     g.save();
     g.beginPath();
     g.moveTo(first.x, first.y);
     for (const point of s.wristTrail.slice(1)) g.lineTo(point.x, point.y);
     g.strokeStyle = tint;
-    g.lineWidth = 3.5;
+    g.lineWidth = s.move === 'hammer' ? 10 : s.move === 'lift' ? 7 : 4;
     g.lineJoin = 'round';
     g.lineCap = 'round';
-    g.shadowColor = '#52ebdc';
-    g.shadowBlur = 9;
     g.stroke();
     g.restore();
   }
   if (s.t < s.release) return;
-  const fade = 1 - clamp01((s.t - s.fly) / 0.14);
+  const fade = 1 - clamp01((s.t - s.fly) / (s.absorbed && !s.dmg ? .035 : .085));
   if (fade <= 0) return;
   const p = clamp01((s.t - s.release) / (s.fly - s.release));
   const progress = p * (1.25 - 0.25 * p);
-  const at = bezPath(s, progress);
-  const tangent = bezPath(s, progress + 0.015);
-  const angle = Math.atan2(tangent.y - at.y, tangent.x - at.x);
-  const reach = 50 * s.waveScale * (0.62 + 0.38 * easeOut(p));
-  const sweep = reach * 0.57;
-  const thickness = reach * (s.kind === 'pierce' ? 0.23 : 0.37);
-
-  g.save();
-  g.translate(at.x, at.y);
-  g.rotate(angle);
-  const color = g.createLinearGradient(-sweep - thickness, 0, 1, 0);
-  color.addColorStop(0, withAlpha(s.color, 0));
-  color.addColorStop(0.7, withAlpha(s.color, 0.60 * fade));
-  color.addColorStop(1, withAlpha('#75e9da', 0.9 * fade));
-  g.beginPath();
-  g.moveTo(-sweep * 1.38, -reach);
-  g.quadraticCurveTo(sweep, 0, -sweep, reach);
-  g.quadraticCurveTo(sweep - thickness * 2, 0, -sweep * 1.38, -reach);
-  g.fillStyle = color;
-  g.fill();
-
-  g.beginPath();
-  g.moveTo(-sweep * 1.38, -reach);
-  g.quadraticCurveTo(sweep, 0, -sweep, reach);
-  g.strokeStyle = withAlpha('#dcfff6', 0.94 * fade);
-  g.lineWidth = (s.kind === 'pierce' ? 1.8 : 2.4) * s.waveScale;
-  g.lineCap = 'round';
-  g.shadowColor = '#52ebdc';
-  g.shadowBlur = 8;
-  g.stroke();
-  g.restore();
+  for (let i = reduceMotion() ? 0 : 2; i >= 0; i--) {
+    const u = progress - i * .115;
+    if (u < 0) continue;
+    const at = bezPath(s, u);
+    const size = Math.min(1.25, s.waveScale) * (.55 + .45 * easeOut(u)) * (1 - .21 * i);
+    g.save();
+    g.translate(at.x, at.y);
+    g.rotate(headingAt(s, u));
+    g.scale(size, size);
+    g.globalAlpha *= fade * (i === 0 ? 1 : .33 / i);
+    drawFold(s.move, s.color, u);
+    g.restore();
+  }
 }
 
 function drawEnemyStrike(s: Strike) {
@@ -767,7 +954,7 @@ function drawEnemyStrike(s: Strike) {
     return;
   }
 
-  const narrow = s.kind === 'pierce' || s.enemyStyle === 'thrust';
+  const narrow = s.enemyStyle === 'thrust';
   const tailLen = narrow ? 0.48 : 0.62;
   const tail = Math.max(0, head - tailLen * fade);
   const N = 26;
@@ -828,14 +1015,13 @@ function drawEnemyStrike(s: Strike) {
 
 // A press leaves square impressions, a bell sends pressure rings, and droplets scatter.
 function drawEnemyMarks(s: Strike, progress: number, fade: number) {
-  const heading = Math.atan2(s.b.y - s.a.y, s.b.x - s.a.x);
   for (let i = 0; i < 5; i++) {
     const u = progress - i * 0.093;
     if (u <= 0) break;
     const point = bezPath(s, u);
     g.save();
     g.translate(point.x, point.y);
-    g.rotate(heading);
+    g.rotate(headingAt(s, u));
     g.globalAlpha *= fade * (1 - i * 0.15);
     g.strokeStyle = s.color;
     g.fillStyle = s.color;
@@ -846,13 +1032,14 @@ function drawEnemyMarks(s: Strike, progress: number, fade: number) {
       g.stroke();
     } else if (s.enemyStyle === 'slam') {
       const height = 12 + u * 18;
-      g.strokeRect(-7, -height, 14, height * 2);
-      g.fillRect(1, -height + 4, 4, height * 2 - 8);
+      paperShape(s.color, 0, -height, 0, height, -21, height - 6, -33, -height + 4);
+      paperShape(PRINT.parchment, 0, -height, 0, height, -6, height - 2, -6, -height + 1);
     } else {
       const offset = (i % 2 ? -1 : 1) * i * (3 + u * 4);
-      g.beginPath();
-      g.ellipse(0, offset, 9 - i, 5 - i * 0.55, 0.12 * (i - 2), 0, Math.PI * 2);
-      g.fill();
+      g.translate(0, offset);
+      g.rotate(.14 * (i - 2));
+      paperShape(s.color, 0, 0, -11, -8, -32, 3, -13, 7);
+      paperShape(PRINT.parchment, 0, 0, -11, -8, -22, 0);
     }
     g.restore();
   }
@@ -944,6 +1131,7 @@ export function draw() {
   }
   if (heroWardBreak) drawWardBreak(heroWardBreak);
   drawEnemyMotion();
+  drawGain();
 
   for (const s of slashes) {
     const t = 1 - s.life / s.max;
@@ -1007,16 +1195,21 @@ export function draw() {
 
   for (const t of texts) {
     const k = t.life / t.max;
-    const pop = k > 0.82 ? 1 + (k - 0.82) * 1.2 : 1;
+    const age = t.max - t.life;
+    // 首帧就是峰值，短暂停留后快速收字，留出后续连击的阅读空间。
+    const pop = reduceMotion() ? 1 : t.impact
+      ? 0.83 + 0.22 * k + (t.impact - 1.05) * (1 - easeOut(clamp01((age - 0.045) / 0.32)))
+      : 1 + Math.max(0, k - 0.82) * 1.2;
     g.save();
-    g.globalAlpha = Math.min(1, k * 2.2);
+    g.globalAlpha = Math.min(1, k * (t.impact ? 3.1 : 2.2));
     g.translate(t.x, t.y);
     g.scale(pop, pop);
     g.font = font(t.size, t.weight, FONT_NUM);
+    if (t.impact) g.textBaseline = 'middle';
     g.textAlign = 'center';
     g.lineJoin = 'round';
     g.lineWidth = Math.max(2, t.size * 0.12);
-    g.strokeStyle = 'rgba(0,0,0,.72)';
+    g.strokeStyle = t.impact ? '#2b1716' : 'rgba(0,0,0,.72)';
     g.strokeText(t.text, 0, 0);
     g.fillStyle = t.color;
     g.fillText(t.text, 0, 0);
@@ -1037,6 +1230,8 @@ export function clearFx() {
   flashA = 0;
   poseT = 9;
   heroAttackT = 9;
+  gainAge = 9;
+  heroMove = 'drive';
   heroAttackTimeScale = 1;
   heroAttackFrom = { charge: 0, sweep: 0 };
   heroHurtT = 9;
@@ -1049,6 +1244,7 @@ export function clearFx() {
   enemyGuardT = 9;
   resetWards();
   eKnock = 0;
+  impactHold = 0;
   eFlash = 0;
   hFlash = 0;
 }

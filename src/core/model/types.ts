@@ -216,7 +216,7 @@ export type Mech =
   | 'reviewer' | 'pierce' | 'oblivion' | 'leech' | 'lethe'
   | 'thorns' | 'bulwark' | 'fog' | 'haste';
 
-/** 一幕：100 层分五幕，每幕 20 层，有自己的色相与机制母题。 */
+/** 每幕有自己的色相与机制母题。 */
 export interface StageDef {
   /** 1..5 */
   i: number;
@@ -389,7 +389,7 @@ export interface ReportData {
   test?: EndlessTest & { reason: 'quit' | 'dead'; answered: number; total: number };
   practice?: true;
   study?: { remaining: number; total: number };
-  /** 死在第几层（1..100）。Boss 处死掉记的是 Boss 那一层 */
+  /** 结算时的全局层号，包含正在挑战的首领层。 */
   floor: number;
   /** 走到第几幕（1..5） */
   stage: number;
@@ -491,7 +491,7 @@ export type Panel =
   | { k: 'answer-review'; entries: RunAnswer[]; index: number }
   | { k: 'reward'; cards: CardDef[]; ledger?: boolean; gold?: number }
   | ShopPanel
-  | { k: 'relics'; from?: ReportData }
+  | { k: 'relics'; from?: ReportData; focus?: { id: PowerId; viaList?: boolean } }
   /**
    * 精英 / Boss 掉落；只有一个 id，没有"要不要拿"。
    *
@@ -585,8 +585,10 @@ export interface GameState {
   screen: 'title' | 'map' | 'battle' | 'rest' | 'shop' | 'event' | 'report' | 'atlas';
   /** 开局模式，决定初始宝物。 */
   mode: ModeId | null;
-  /** 当前幕（1..5）；地图只装这一幕的 20 行，层号由 `floorOf()` 换算成 1..100。 */
+  /** 当前幕（1..5），地图只装这一幕。 */
   stage: number;
+  /** 旧局开头按原长度生成的幕数，包含尚未走完的旧地图。 */
+  legacyStages: number;
   /** 当前章节或所选主题的显示名。 */
   stageTopic: string;
   /** 学习章节或短复习。 */

@@ -12,7 +12,7 @@ import { groundGlow, shieldDome } from '../gfx/aura';
 import { clamp01, easeOut } from '../gfx/geom';
 import { battleArrival, CARD_TRANSFER_MS, questionEntry, reduceMotion } from '../gfx/motion';
 import * as FX from '../gfx/fx';
-import { drawEnemy as drawCreatureEnemy, drawHero as drawCreatureHero, drawHeroWard, enemyBody, enemyWeapon, heroChest, heroWardImpact, heroWrist } from '../gfx/creatures';
+import { drawEnemy as drawCreatureEnemy, drawHero as drawCreatureHero, drawHeroWard, drawEnemyWard, enemyBody, enemyWeapon, heroChest, heroWardImpact, heroWrist } from '../gfx/creatures';
 import { ENEMY_MOVEMENT } from '../gfx/foes/motion';
 import { BAL, mechAmt, mechNote } from '../core/model';
 import type { EffOut } from '../core/model';
@@ -108,7 +108,7 @@ function scaleAtFoot(foot: Point) {
 const heroPose = () => {
   const motion = FX.heroMotion();
   return { x: arena.hero.x, y: arena.enemy.y, size: 410, ...motion, t: battleT, flash: FX.heroFlash(), guard: FX.heroGuard(motion.lunge),
-    idleStrength: reduceMotion() ? 0 : 1 - Math.max(motion.charge, motion.sweep, motion.recoil) };
+    idleStrength: reduceMotion() ? 0 : 1 - Math.max(motion.charge, motion.sweep, motion.recoil, motion.gain) };
 };
 
 const foePose = (e: Foe, lunge = FX.enemyLunge(), strikeIndex = FX.enemyStrikeIndex()) => {
@@ -117,7 +117,7 @@ const foePose = (e: Foe, lunge = FX.enemyLunge(), strikeIndex = FX.enemyStrikeIn
   return {
     x: arena.enemy.x, y, t: battleT, size,
     art: e.art, type: e.type, lunge, strikeIndex, recoil: FX.enemyRecoil(),
-    flash: FX.enemyFlash(), guard: FX.enemyGuard(), still: reduceMotion(),
+    flash: FX.enemyFlash(), guard: FX.enemyGuard(), still: reduceMotion(), action: FX.enemyPose(),
   };
 };
 
@@ -126,7 +126,7 @@ export const heroHand = () => scaledCreaturePoint(heroWrist(heroPose()), arena.h
 export const heroHitTarget = () => scaledCreaturePoint(heroChest(heroPose()), arena.heroGround);
 export function heroWardTarget(guard?: number) {
   const pose = heroPose();
-  const motion = FX.heroWardMotion();
+  const motion = FX.wardMotion('hero');
   const edge = heroWardImpact(guard === undefined ? pose : { ...pose, guard }, motion);
   return { ...scaledCreaturePoint(edge, arena.heroGround), rx: edge.rx * CREATURE_SCALE,
     ry: edge.ry * CREATURE_SCALE, sweep: edge.sweep };
@@ -233,7 +233,7 @@ export function drawBattle(t: number, dt: number, defeat = 0) {
   }
   battleT = reduceMotion() ? 0 : t;
   battleTooltip = null;
-  FX.updateWards(dt, G.block > 0, (G.enemy?.block ?? 0) > 0);
+  FX.updateWards(dt, G.block, G.enemy?.block ?? 0);
   const arrival = battleArrival();
   const distance = 560 * (1 - arrival);
   if (G.enemy && defeat < 1) drawEnemy(G.enemy, t, dt, defeat, distance);
@@ -571,6 +571,7 @@ function drawEnemy(e: Foe, t: number, dt: number, defeat: number, offset: number
   } else {
     const canHover = G.panel.k === 'none' && hover(viewport.x, viewport.y, viewport.w, viewport.h);
     showName = drawCreatureEnemy(pose, canHover ? toCanvasPixel(pointer.x, pointer.y) : undefined);
+    drawEnemyWard(pose, FX.wardMotion('enemy'));
   }
   g.restore();
 
@@ -600,7 +601,7 @@ function drawHero(t: number, offset: number) {
     color: pose.flash > 0 ? C.red : C.gold, t, power: 0.22, phase: 0.6, motes: 0, boost: pose.flash * 0.3,
   });
   drawCreatureHero(pose);
-  drawHeroWard(pose, FX.heroWardMotion());
+  drawHeroWard(pose, FX.wardMotion('hero'));
   g.restore();
 
   const hpPct = G.hp / G.maxHp;

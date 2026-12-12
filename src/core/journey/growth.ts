@@ -9,7 +9,7 @@ function targetXp(cleared = false, win = false): GrowthParts {
   const answered = Object.keys(G.qAnswered).length;
   const correct = G.endless?.firstCorrect ?? Object.keys(G.qSolved).length;
   const completedRows = Math.max(G.pos ? G.pos.r + 1 : 0, cleared && G.node ? G.node.r + 1 : 0);
-  const floors = G.endless ? 0 : floorOf(G.stage, completedRows) - 1;
+  const floors = G.endless ? 0 : floorOf(G.stage, completedRows, G.legacyStages) - 1;
   return {
     attempts: Math.floor(answered / rate.attemptsPerXp),
     accuracy: Math.floor(Math.min(correct, answered) / rate.correctPerXp),

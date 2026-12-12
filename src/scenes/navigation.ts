@@ -40,6 +40,7 @@ export function panelExit(): ExitAction | null {
     }
     case 'relics': {
       const from = p.from;
+      if (p.focus?.viaList) return back(() => { G.panel = { k: 'relics', from }; });
       return from ? back(() => { G.panel = { k: 'report', data: from }; })
         : close(() => { G.panel = { k: 'none' }; });
     }

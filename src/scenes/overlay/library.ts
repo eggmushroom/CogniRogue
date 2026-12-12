@@ -4,7 +4,7 @@ import { cutRule, action, BTN_H, BTN_H_SM, text } from '../../gfx/ui';
 import { paperFace } from '../../gfx/foreground';
 import { drawArtIcon } from '../../gfx/art/icons';
 import { AccordionMotion } from '../../gfx/motion';
-import { battleSoundEnabled, toggleBattleSound } from '../../gfx/battle-audio';
+import { battleSoundEnabled, musicEnabled, toggleBattleSound, toggleMusic } from '../../gfx/battle-audio';
 import { drawMarkdown, drawMarkdownTitle, layoutMarkdown } from '../../gfx/markdown';
 import { hover, onClick } from '../../input';
 import { MAX_AGENTIC_WINDOW, MIN_AGENTIC_WINDOW } from '../../core/model/plan';
@@ -673,6 +673,7 @@ export function drawSettingsPanel(showLibraryTools: boolean) {
       toggle: battleSoundEnabled(),
       run: toggleBattleSound,
     },
+    { name: '背景音乐', icon: 'sound', toggle: musicEnabled(), run: toggleMusic },
   ] as const;
   const rowSpace = rows.length * (rowH + MENU_GAP) - MENU_GAP;
   const h = 102 + rowSpace + 72;

@@ -1,16 +1,16 @@
 import type { MapNode, NodeType } from '../model/types';
-import { STAGES, STAGE_ROWS } from '../model/data';
+import { LEGACY_STAGE_ROWS, STAGES, STAGE_ROWS } from '../model/data';
 import { G } from '../infra/state';
 import { shuffle, pick, roll } from '../infra/util';
 import { joinRows } from './routes';
 
 /**
- * 一幕的分支地图与层号换算。一局 100 层，但地图一次只装 20 行，过幕换图。
+ * 一幕的分支地图与层号换算。地图一次只装一幕，过幕换图。
  * 只负责拓扑和可达性；节点颜色在 `NODE_META`，图标在 `gfx/art/icons`，
  * 怎么画在 `scenes/map.ts`。
  */
 export const MAP_ROWS = STAGE_ROWS;
-/** 全流程层数。UI 上的「第 37 / 100 层」用的就是它 */
+/** 新局的全流程层数。 */
 export const FLOOR_MAX = STAGE_ROWS * STAGES.length;
 
 /**
@@ -26,13 +26,16 @@ export const FLOOR_MAX = STAGE_ROWS * STAGES.length;
 export const MAP_COLS = 5;
 const SLOTS = Array.from({ length: MAP_COLS }, (_, i) => i);
 
-/** 全局层号（1..100）：第 3 幕第 0 行 = 41 层 */
-export const floorOf = (stage: number, r: number) => (stage - 1) * STAGE_ROWS + r + 1;
+/** 旧局只补算已走完的长幕，避免读档或换幕时层号和探索经验倒退。 */
+export function floorOf(stage: number, r: number, legacyStages = 0) {
+  const extra = Math.min(stage - 1, legacyStages) * (LEGACY_STAGE_ROWS - STAGE_ROWS);
+  return (stage - 1) * STAGE_ROWS + extra + r + 1;
+}
 
 /** 当前所在层。还没进节点时算这一幕的入口层。 */
 export function curFloor(): number {
   const r = G.node ? G.node.r : G.pos ? G.pos.r : 0;
-  return floorOf(G.stage, r);
+  return floorOf(G.stage, r, G.legacyStages);
 }
 
 /** 起点和中间层放 2–4 个节点。 */
@@ -87,18 +90,15 @@ function rowPlan(stage: number, size: number): RowRole[] {
     if (size >= 7) middle[middle.length - 2] = 'event';
     return ['fight', ...middle, 'rest', 'boss'];
   }
-  // 晚段事件和商店共用一段，中间隔一个复习点。
-  const [lateA, lateB] = within('shop', 'event');
+  // 前四层至少三场普通战，确保首店买得起卡；第二家店隔开后段的两次挑战。
   return [
     'fight',
     ...within('fight', 'event-choice'),
-    ...within('fight', 'event'),
-    ...within('fight', 'shop'),
+    'fight',
+    ...within('shop', 'event'),
     ...within('elite', 'rest'),
-    ...within('fight', 'event'),
-    ...within('rest-choice', 'elite'),
-    lateA, 'rest', lateB,
-    ...within(stage >= 3 ? 'elite' : 'fight', 'event'),
+    ...within('fight', 'rest-choice'),
+    'elite', 'shop', stage >= 3 ? 'elite' : 'fight',
     'rest', 'boss',
   ];
 }

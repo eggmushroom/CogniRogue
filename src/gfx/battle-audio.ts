@@ -1,5 +1,19 @@
 import { readStore, writeStore } from '../core/infra/storage';
 import type { CardCommit } from '../core/infra/events';
+import { createScore, type Score } from './score';
+import { isRanged, type HeroMove } from './hero-ranged';
+import lightningUrl from '../../assets/sfx/lightning.wav';
+import laserUrl from '../../assets/sfx/laser.wav';
+import volleyUrl from '../../assets/sfx/volley.wav';
+import dataUrl from '../../assets/sfx/data.wav';
+import matrixUrl from '../../assets/sfx/matrix.wav';
+import type { EnemyAttackStyle } from './foes/motion';
+import gainUrl from '../../assets/sfx/gain.wav';
+import growUrl from '../../assets/sfx/grow.wav';
+import jamUrl from '../../assets/sfx/jam.wav';
+import rushUrl from '../../assets/sfx/rush.wav';
+import pageUrl from '../../assets/sfx/page.wav';
+import watchUrl from '../../assets/sfx/watch.wav';
 import hurtUrl from '../../assets/sfx/hurt.wav';
 import blockUrl from '../../assets/sfx/block.wav';
 import thrustUrl from '../../assets/sfx/thrust.wav';
@@ -8,6 +22,7 @@ import drawUrl from '../../assets/sfx/draw.wav';
 import playUrl from '../../assets/sfx/play.wav';
 import discardUrl from '../../assets/sfx/discard.wav';
 import guardUrl from '../../assets/sfx/guard.wav';
+import shatterUrl from '../../assets/sfx/shatter.wav';
 import healUrl from '../../assets/sfx/heal.wav';
 import verdictRightUrl from '../../assets/sfx/verdict-right.wav';
 import verdictWrongUrl from '../../assets/sfx/verdict-wrong.wav';
@@ -20,14 +35,26 @@ import relicUrl from '../../assets/sfx/relic.wav';
 
 // Vite embeds these short clips in the standalone HTML.
 const clips = {
-  hurt: { url: hurtUrl, gain: 0.79 },
-  block: { url: blockUrl, gain: 0.88 },
-  thrust: { url: thrustUrl, gain: 0.73 },
+  lightning: { url: lightningUrl, gain: .40 },
+  laser: { url: laserUrl, gain: .34 },
+  volley: { url: volleyUrl, gain: .43 },
+  data: { url: dataUrl, gain: .31 },
+  matrix: { url: matrixUrl, gain: .32 },
+  gain: { url: gainUrl, gain: 0.37 },
+  grow: { url: growUrl, gain: 0.41 },
+  jam: { url: jamUrl, gain: 0.44 },
+  rush: { url: rushUrl, gain: 0.34 },
+  page: { url: pageUrl, gain: 0.22 },
+  watch: { url: watchUrl, gain: 0.21 },
+  hurt: { url: hurtUrl, gain: 0.82 },
+  block: { url: blockUrl, gain: 0.68 },
+  shatter: { url: shatterUrl, gain: 0.76 },
+  thrust: { url: thrustUrl, gain: 0.49 },
   select: { url: selectUrl, gain: 0.20 },
   draw: { url: drawUrl, gain: 0.32 },
   play: { url: playUrl, gain: 0.38 },
   discard: { url: discardUrl, gain: 0.34 },
-  guard: { url: guardUrl, gain: 0.26 },
+  guard: { url: guardUrl, gain: 0.39 },
   heal: { url: healUrl, gain: 0.50 },
   verdictRight: { url: verdictRightUrl, gain: 0.37 },
   verdictWrong: { url: verdictWrongUrl, gain: 0.41 },
@@ -45,6 +72,11 @@ const kinds = Object.keys(clips) as Cue[];
 const KEY = 'cognirogue.impactSound';
 const VOLUME = 0.86;
 let enabled = readStore(KEY) !== 'off';
+const MUSIC_KEY = 'cognirogue.music';
+let music = (readStore(MUSIC_KEY) ?? (enabled ? 'on' : 'off')) !== 'off';
+let score: ReturnType<typeof createScore> | undefined;
+let master: GainNode | undefined;
+let quietUntil = 0;
 let ctx: AudioContext | undefined;
 let bus: GainNode | undefined;
 let victoryEndsAt = 0;
@@ -53,8 +85,25 @@ const prefetched = new Map<Cue, Promise<ArrayBuffer | null>>();
 const decoding = new Set<Cue>();
 
 export const battleSoundEnabled = () => enabled;
+export const musicEnabled = () => music;
+
+export function toggleMusic() {
+  music = !music;
+  writeStore(MUSIC_KEY, music ? 'on' : 'off');
+  if (music) unlock();
+}
+
+export function updateScore(theme: Score, reading: boolean) {
+  if (!ctx || !score) return;
+  try {
+    const quiet = reading || ctx.currentTime < quietUntil;
+    score(theme, !music || document.hidden ? 0 : quiet ? 0.065 : 0.225);
+  } catch { score = undefined; }
+}
 
 export function toggleBattleSound() {
+  // 从只有总静音的旧存档迁移后，首次切换就固定音乐偏好。
+  if (readStore(MUSIC_KEY) == null) writeStore(MUSIC_KEY, music ? 'on' : 'off');
   enabled = !enabled;
   writeStore(KEY, enabled ? 'on' : 'off');
   if (bus) bus.gain.value = enabled ? VOLUME : 0;
@@ -62,16 +111,24 @@ export function toggleBattleSound() {
 }
 
 function unlock() {
-  if (!enabled || typeof AudioContext === 'undefined') return;
+  if ((!enabled && !music) || typeof AudioContext === 'undefined') return;
   try {
     if (!ctx) {
       ctx = new AudioContext();
       bus = ctx.createGain();
-      bus.gain.value = VOLUME;
-      bus.connect(ctx.destination);
+      bus.gain.value = enabled ? VOLUME : 0;
+      master = ctx.createGain();
+      const limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = -7;
+      limiter.knee.value = 6;
+      limiter.ratio.value = 10;
+      limiter.attack.value = 0.003;
+      limiter.release.value = 0.14;
+      bus.connect(master).connect(limiter).connect(ctx.destination);
+      score = createScore(ctx, master);
     }
     if (ctx.state !== 'running') void ctx.resume().catch(() => {});
-    preload(ctx);
+    if (enabled) preload(ctx);
   } catch {
     // Audio availability must not affect the game.
   }
@@ -91,6 +148,11 @@ export function bindBattleAudio() {
   // Give the audio context the press-to-release window for immediate pick-up cues.
   window.addEventListener('pointerdown', unlockFromInput, true);
   window.addEventListener('pointerup', unlockFromInput, true);
+  window.addEventListener('keydown', unlockFromInput, true);
+  document.addEventListener('visibilitychange', () => {
+    if (!master || !ctx) return;
+    master.gain.setTargetAtTime(document.hidden ? 0 : 1, ctx.currentTime, 0.02);
+  });
 }
 
 function loadClip(kind: Cue) {
@@ -132,7 +194,7 @@ function preload(context: BaseAudioContext) {
   }
 }
 
-export function playBattleSound(kind: Cue, force?: number, segment = 0) {
+export function playBattleSound(kind: Cue, force?: number, segment = 0, rate = 1) {
   if (!enabled || document.hidden || ctx?.state !== 'running' || !bus) return;
   const sample = sounds.get(kind);
   if (!sample) return; // Never play a late impact if the clip is still loading.
@@ -142,20 +204,32 @@ export function playBattleSound(kind: Cue, force?: number, segment = 0) {
     hit.buffer = sample;
     if (force !== undefined) {
       const weight = Math.min(1, Math.sqrt(Math.max(0, force) / 20));
-      hit.playbackRate.value = 1.02 - weight * 0.06 + (segment % 3) * 0.018;
-      level.gain.value = clips[kind].gain * (0.76 + weight * 0.24);
+      const pitch = kind === 'guard' ? 1 : 1.08 - weight * 0.2 + [0, 0.045, -0.025][segment % 3];
+      hit.playbackRate.value = pitch;
+      level.gain.value = clips[kind].gain * (0.72 + weight * 0.28) * (segment > 0 ? 0.9 : 1);
     } else {
       level.gain.value = clips[kind].gain;
     }
     hit.connect(level).connect(bus);
+    hit.playbackRate.value *= rate;
     hit.onended = () => { hit.disconnect(); level.disconnect(); };
     const now = ctx.currentTime;
     // 过幕时胜利与宝物同时结算，让拾取声等胜利尾音落下再响。
     const startAt = kind === 'relic' ? Math.max(now, victoryEndsAt) : now;
     hit.start(startAt);
     if (kind === 'victory') victoryEndsAt = startAt + sample.duration / hit.playbackRate.value + 0.04;
+    if (kind === 'victory' || kind === 'defeat') quietUntil = startAt + 1.1;
   } catch {
     // An interrupted audio device should not interrupt the animation.
+  }
+}
+
+export function playRelease(player: boolean, move: HeroMove, style: EnemyAttackStyle, force: number, seq: number) {
+  if (player) {
+    if (isRanged(move)) playBattleSound(move);
+    else playBattleSound('thrust', undefined, 0, { drive: 1.17, lift: 1, hammer: 0.74, draw: 0.86 }[move]);
+  } else {
+    playBattleSound('rush', force, seq, { slash: 1.16, thrust: 1.33, slam: 0.68, pulse: 0.79, spray: 0.98 }[style]);
   }
 }
 
@@ -171,7 +245,9 @@ function cardCue(card: CardCommit): Cue | undefined {
 }
 
 export function playCardSound(card: CardCommit) {
+  if (card.gain && !card.wrong) playBattleSound('gain');
   const kind = cardCue(card);
+  if (card.gain && kind === 'play') return;
   // 光弧与护盾亮起在实际开始演出时播放。
   if (!kind || kind === 'thrust' || kind === 'guard') return;
   playBattleSound(kind, kind === 'hurt' ? card.hurt : undefined);
@@ -184,5 +260,5 @@ export function playGuardGlow(card?: CardCommit) {
     if (cardCue(card) !== 'guard' || litCards.has(card)) return;
     litCards.add(card);
   }
-  playBattleSound('guard');
+  playBattleSound('guard', card?.block);
 }

@@ -1,6 +1,6 @@
 import { G, newRunState } from '../infra/state';
 import { readStore, removeStore, writeStore } from '../infra/storage';
-import { MODE_BY_ID, NODE_META, POWER_BY_ID, STAGES, STAGE_ROWS } from '../model/data';
+import { LEGACY_STAGE_ROWS, MODE_BY_ID, NODE_META, POWER_BY_ID, STAGES, STAGE_ROWS } from '../model/data';
 import { MAP_COLS, floorOf, repairCrossingRoutes } from '../map';
 import { isKnownCardId } from '../cards/registry';
 import { runLabel, studyTopicLabel } from '../library/stage';
@@ -26,6 +26,7 @@ type SavedFields = Pick<GameState,
 
 interface Snapshot extends SavedFields {
   v: typeof SNAP_V;
+  legacyStages?: number;
   /** 本版本早期的断点没有钱包，续档时使用初始余额。 */
   gold?: GameState['gold'];
   /** Older checkpoints already settled XP at the previous rate. */
@@ -67,6 +68,7 @@ export function saveRun() {
   const snap: Snapshot = {
     v: SNAP_V,
     stage: G.stage,
+    legacyStages: G.legacyStages,
     mode: G.mode,
     hp: G.hp,
     maxHp: G.maxHp,
@@ -131,7 +133,7 @@ function computeInfo(): SaveInfo | null {
     stage: s.stage,
     stageName: s.practice && !s.practice.study ? '主题复习' : stage.name,
     // 层号统一走 floorOf，别在这里重写公式
-    floor: floorOf(s.stage, r),
+    floor: floorOf(s.stage, r, s.legacyStages),
     hp: s.hp,
     maxHp: s.maxHp,
   };
@@ -142,7 +144,7 @@ export function resumeRun(): boolean {
   if (!s) return false;
   repairCrossingRoutes(s.map, s.pos, s.seen);
   Object.assign(G, newRunState(), {
-    screen: 'map', mode: s.mode, stage: s.stage,
+    screen: 'map', mode: s.mode, stage: s.stage, legacyStages: s.legacyStages ?? 0,
     deck: s.deck, map: s.map, pos: s.pos, seen: s.seen,
     eventsSeen: s.eventsSeen,
     hp: s.hp, maxHp: s.maxHp,
@@ -232,8 +234,16 @@ function readSnapshot(): Snapshot | null {
   }
   if (!isNum(s.hp) || !isNum(s.maxHp) || s.hp <= 0 || s.maxHp <= 0 || s.hp > s.maxHp) return null;
   if (s.gold !== undefined && (!Number.isSafeInteger(s.gold) || s.gold < 0)) return null;
-  if (!Array.isArray(s.map) || (s.practice && !s.practice.study
-    ? s.map.length < 4 || s.map.length > STAGE_ROWS : s.map.length !== STAGE_ROWS)) return null;
+  if (!Array.isArray(s.map) || (s.legacyStages !== undefined && !Number.isInteger(s.legacyStages))) return null;
+  if (s.practice && !s.practice.study) {
+    if (s.map.length < 4 || s.map.length > LEGACY_STAGE_ROWS || s.legacyStages) return null;
+  } else {
+    // 不裁掉老地图末尾的节点和出口，下一幕再切到新长度。
+    if (s.map.length === LEGACY_STAGE_ROWS) s.legacyStages ??= s.stage;
+    const legacy = s.legacyStages ?? 0;
+    if (legacy < 0 || legacy > s.stage
+      || s.map.length !== (legacy === s.stage ? LEGACY_STAGE_ROWS : STAGE_ROWS)) return null;
+  }
   // key 与数组位置对不上能过形状校验，但点下去取到 undefined
   if (!s.map.every((row, r) => Array.isArray(row)
     && row.length > 0 && row.length <= MAP_COLS

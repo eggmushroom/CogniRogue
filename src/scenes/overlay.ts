@@ -30,7 +30,7 @@ import type { CardPickMode, Panel, Question, QView } from '../core/model';
 import { drawPackPanel, drawPlanPanel, drawSettingsPanel } from './overlay/library';
 import { box, heading, hint, menuFrame, overflowAffordance, PANEL_W, resetScroll, scrollArea } from './overlay/common';
 import { drawEndTest, drawTestDeck, TEST_CATALOG_SCROLL } from './overlay/test';
-import { drawRelicList, RELIC_SCOPE } from './overlay/relics';
+import { drawRelicDetail, drawRelicList, RELIC_SCOPE } from './overlay/relics';
 import { drawReport } from './report';
 import { drawGrowth } from './growth';
 import { questionCard, returnQuestionCard } from './battle';
@@ -61,7 +61,7 @@ export function drawOverlay(t: number, entry: QuestionMotion | null, age: number
     case 'test-end': return drawEndTest(p);
     case 'run-home': return drawRunHome(p);
     case 'reward': return drawReward(age);
-    case 'relics': return drawRelicList(p.from?.powers ?? G.powers);
+    case 'relics': return p.focus ? drawRelicDetail(POWER_BY_ID[p.focus.id], p) : drawRelicList(p);
     case 'powerdrop': return drawPowerDrop(age);
     case 'cardget': return drawCardGet();
     case 'cardpick': return drawCardPick(p.mode);

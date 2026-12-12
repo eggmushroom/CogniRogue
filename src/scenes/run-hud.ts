@@ -2,6 +2,7 @@ import { G } from '../core/infra';
 import { canEndTest, canReturnHome, requestEndTest, requestReturnHome } from '../core/journey';
 import { runQuestionProgress } from '../core/library';
 import { curFloor } from '../core/map';
+import type { PowerId } from '../core/model';
 import { drawArtIcon, type ArtIconName } from '../gfx/art/icons';
 import { battleFigure } from '../gfx/battle-ui';
 import { g, viewport } from '../gfx/canvas';
@@ -83,6 +84,10 @@ export function drawRunHud(interactive: boolean, mapVisible: boolean, showMap: (
   for (const x of dividers) g.fillRect(x, cy - 12, 1, 24);
   g.restore();
 
+  const openRelics = ready ? (id: PowerId) => { G.panel = { k: 'relics', focus: { id } }; } : undefined;
+  relicDetail = showRelics
+    ? drawRelicStrip(G.powers, start, relicTop(), w - RUN_EDGE_INSET * 2, openRelics)
+    : undefined;
   drawArtIcon('heart', start + 11, cy, 22, C.red);
   battleFigure(`${Math.max(0, G.hp)}/${G.maxHp}`, start + 28, cy, { color: C.red, size: 20 });
   drawArtIcon('coin', start + 126, cy, 22, C.gold);
@@ -107,9 +112,9 @@ export function drawRunHud(interactive: boolean, mapVisible: boolean, showMap: (
   }
   control(deck, 'cards', '查看牌组', ready, () => { G.panel = { k: 'deck' }; }, G.deck.length, false, 'deck');
   control(home, 'home', '回到首页', interactive && canReturnHome(), requestReturnHome);
+}
 
-  const openRelics = ready ? () => { G.panel = { k: 'relics' }; } : undefined;
-  relicDetail = showRelics
-    ? drawRelicStrip(G.powers, start, relicTop(), w - RUN_EDGE_INSET * 2, openRelics)
-    : undefined;
+export function drawPassiveRelics() {
+  const { x, w } = runTopbar();
+  drawRelicStrip(G.powers, x + RUN_EDGE_INSET, relicTop(), w - RUN_EDGE_INSET * 2);
 }

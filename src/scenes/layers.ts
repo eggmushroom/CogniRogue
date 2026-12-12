@@ -21,7 +21,7 @@ import { drawInterludeIllustration, drawShopkeeper } from './interlude-illustrat
  * 现在每块浮层声明自己要看到多少底层世界：
  *   full      答题 —— 战场与立绘都要看得见，沿用 dimQuestion 的渐变
  *   backdrop  其余浮层 —— 只画场景背景，根本不生成会被透出来的文字和卡
- *   covered   战后奖励 —— 在不透明的底色上展示奖励
+ *   covered   战后奖励 —— 只保留压暗的战场布景，隐藏手牌与宝物栏
  *
  * 遮罩因此退回单纯的氛围层（theme.ts 的 SCRIM），不再承担「挡字」的职责。
  * 顺带一个好处：被面板盖住的按钮不再注册热区，因为它们压根没被画出来。
@@ -43,8 +43,8 @@ export interface SceneHooks {
 }
 
 /** 只留背景的浮层共用整屏遮罩。 */
-export function drawSceneScrim() {
-  g.fillStyle = withAlpha(C.void, SCRIM);
+export function drawSceneScrim(alpha = SCRIM) {
+  g.fillStyle = withAlpha(C.void, alpha);
   fillViewport();
 }
 

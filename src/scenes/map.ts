@@ -1,10 +1,11 @@
-import { g, onViewportResize, viewport, VH, VW, withContext } from '../gfx/canvas';
-import { CARD_PAPER, MAP, NODE_TINT, withAlpha } from '../gfx/theme';
-import { BTN_H, button, hoverLabel, iconAction, paperLabel, text } from '../gfx/ui';
+import { g, onViewportResize, viewport, VW, withContext } from '../gfx/canvas';
+import { CARD_PAPER, MAP } from '../gfx/theme';
+import { BTN_H, button, hoverLabel, iconAction, text } from '../gfx/ui';
 import { paperSurface } from '../gfx/foreground';
 import { playBattleSound } from '../gfx/battle-audio';
 import { drawArtIcon } from '../gfx/art/icons';
-import { drawMapBoss, inkRing, mapBackdrop, MAP_PAPER_WIDTH, ROUTE_ICONS } from '../gfx/map-backdrop';
+import { BOSS_RADIUS, drawBossSeal, drawMapBoss, drawScrollTurn, legendPaper, mapBackdrop,
+  MAP_CURL_BLEED, MAP_PAPER_WIDTH, ROUTE_ICONS, scrollHead } from '../gfx/map-backdrop';
 import { reduceMotion } from '../gfx/motion';
 import { consumeDragY, consumeWheel, hover, onClick } from '../input';
 import { FOES, NODE_META } from '../core/model';
@@ -16,24 +17,26 @@ import { RUN_HUD_HEIGHT } from './run-hud';
 
 const ROW_GAP = 92;
 const END_GAP = 18;
-const BELOW_START = 56;
-const BOSS_RISE = 26;
-const ABOVE_BOSS = 114;
+const BELOW_START = 150;
+const BOSS_RISE = 155;
+const ABOVE_BOSS = 290;
 const COL_GAP = 170;
 const ROUTE_CENTER = VW / 2;
 const LEGEND = ['event', 'shop', 'rest', 'fight', 'elite'] as const satisfies readonly NodeType[];
-const LEGEND_SIZE = { w: 204, h: 235 };
+const LEGEND_SIZE = { w: 268, h: 386 };
 
 function mapLayout({ y, w, h }: typeof viewport) {
   const paperWidth = Math.min(1520, Math.round(w * (MAP_PAPER_WIDTH / VW)));
   const paperLeft = ROUTE_CENTER + 10 - paperWidth / 2;
+  const bleed = Math.round(paperWidth * MAP_CURL_BLEED / MAP_PAPER_WIDTH);
   const top = y + RUN_HUD_HEIGHT, bottom = y + h;
   const height = bottom - top;
-  const legend = { ...LEGEND_SIZE, x: paperLeft + paperWidth - LEGEND_SIZE.w - 30,
-    y: top + height * (244 / (VH - RUN_HUD_HEIGHT)) };
+  const legend = { ...LEGEND_SIZE, x: Math.min(ROUTE_CENTER + w / 2 - LEGEND_SIZE.w - 58, paperLeft + paperWidth - 96),
+    y: top + (height - LEGEND_SIZE.h) / 2 };
   const halfGraph = Math.min(Math.round(paperWidth * (423 / MAP_PAPER_WIDTH)), Math.floor(legend.x - ROUTE_CENTER - 23));
   return {
     paper: { x: paperLeft, y: top, w: paperWidth, h: height }, bottom, legend,
+    sheet: { x: paperLeft - bleed, y: top, w: paperWidth + bleed, h: height },
     route: { x: ROUTE_CENTER - halfGraph, right: ROUTE_CENTER + halfGraph, top: top + 4, bottom: bottom - 18 },
   };
 }
@@ -44,8 +47,8 @@ type NodePlacement = { x: number; dy: number };
 type MapMarker = { node: MapNode; x: number; y: number; open: boolean; current: boolean; passed: boolean };
 type RouteState = 'future' | 'open' | 'walked' | 'passed';
 const ROUTE_STYLE: Record<RouteState, { color: string; alpha: number; width: number }> = {
-  future: { color: MAP.ink, alpha: 0.48, width: 2.1 },
-  open: { color: MAP.open, alpha: 1, width: 3.2 },
+  future: { color: MAP.ink, alpha: 0.65, width: 2.4 },
+  open: { color: MAP.open, alpha: 1, width: 4 },
   walked: { color: MAP.inkStrong, alpha: 1, width: 3 },
   passed: { color: MAP.ink, alpha: 0.3, width: 2.1 },
 };
@@ -66,7 +69,7 @@ let routeInk: CanvasRenderingContext2D | undefined;
 let graph: ReturnType<typeof layoutGraph> | undefined;
 const markerImages = new Map<string, HTMLCanvasElement>();
 const INK_SCALE = 2;
-const MARKER_PAD = 74;
+const markerPad = (type: NodeType) => type === 'boss' ? Math.ceil(BOSS_RADIUS * 1.3) : 74;
 
 function arrangeNodes(rows: MapNode[][], key: string): NodePlacement[][] {
   const { x, right } = layout.route;
@@ -141,13 +144,14 @@ export function updateMapBackdrop(dt: number, preview: boolean) {
   const lastRow = Math.max(0, G.map.length - 1);
   paperHeight = ABOVE_BOSS + BOSS_RISE + lastRow * ROW_GAP + BELOW_START;
   const bottom = viewBottom - Math.max(END_GAP, (paper.h - paperHeight) / 2);
-  const range = Math.max(0, (paperHeight + END_GAP * 2 - paper.h) / ROW_GAP);
+  const headroom = Math.min(44, paper.h * 0.05);
+  const range = Math.max(0, (paper.y + headroom + paperHeight - bottom) / ROW_GAP);
   const next = G.pos ? G.map[G.pos.r][G.pos.i].next : G.map[0];
   const followRow = preview && G.node ? G.node.r : (G.pos?.r ?? -1) + Number(!!next?.length);
   focus = followRow === lastRow ? range : Math.max(0, Math.min(range, followRow - 2));
   updateCam(dt, followRow, range, preview);
   paperTop = bottom - paperHeight + cam * ROW_GAP;
-  return mapBackdrop(paper, paperHeight, paperTop);
+  return mapBackdrop(layout.sheet, paperHeight, paperTop);
 }
 
 const edgeFade = (y: number) => Math.max(0, Math.min(1, (y - layout.route.top) / 32, (layout.route.bottom - y) / 32));
@@ -215,8 +219,9 @@ export function drawMap(closePreview?: () => void) {
       if (!drawMarker(marker, boss)) continue;
       const { x, node } = marker;
       const y = marker.y + paperTop;
-      const label = (node.type === 'boss' && boss?.name) || NODE_META[node.type].k;
-      const offset = node.type === 'boss' ? 58 : 30;
+      const name = (node.type === 'boss' && boss?.name) || NODE_META[node.type].k;
+      const label = marker.current ? `当前位置 · ${name}` : marker.open ? `可前往 · ${name}` : name;
+      const offset = node.type === 'boss' ? markerPad(node.type) : 35;
       tooltip = { label, x, y: y < layout.route.top + offset + 40 ? y + offset : y - offset - 38 };
     }
   }
@@ -230,7 +235,7 @@ export function drawMap(closePreview?: () => void) {
     onClick(x, y, w, h, closePreview, '关闭路线图');
   }
   if (camManual && Math.abs(cam - focus) > 0.01) {
-    iconAction(layout.legend.x + layout.legend.w - 44, layout.legend.y + layout.legend.h + 21, 44, 44,
+    iconAction(layout.legend.x + layout.legend.w / 2 - 22, layout.legend.y + layout.legend.h + 21, 44, 44,
       'mapPin', '回到当前位置', resetMapScroll, { above: true, paper: true });
   }
   if (runSaveFailed()) {
@@ -245,9 +250,8 @@ export function drawMap(closePreview?: () => void) {
 
 function drawPath(a: MapMarker, b: MapMarker, state: RouteState) {
   const length = Math.hypot(b.x - a.x, b.y - a.y);
-  const onRoute = state === 'open' || state === 'walked';
-  const start = onRoute || a.node.r === 0 ? 26 : 14;
-  const end = b.node.type === 'boss' ? 50 : onRoute ? 24 : 14;
+  const start = a.current || a.open ? 31 : 22;
+  const end = b.node.type === 'boss' ? BOSS_RADIUS + 5 : b.current || b.open ? 31 : 22;
   if (length <= start + end) return;
   const dx = (b.x - a.x) / length, dy = (b.y - a.y) / length;
   const x1 = a.x + dx * start, y1 = a.y + dy * start;
@@ -255,35 +259,37 @@ function drawPath(a: MapMarker, b: MapMarker, state: RouteState) {
   g.save();
   g.beginPath();
   g.moveTo(x1, y1);
-  g.lineTo(x2, y2);
+  const bend = Math.min(14, (length - start - end) * 0.12) * Math.sign(dx);
+  g.quadraticCurveTo((x1 + x2) / 2 - dy * bend, (y1 + y2) / 2 + dx * bend, x2, y2);
   g.lineCap = 'round';
   g.strokeStyle = ROUTE_STYLE[state].color;
   g.globalAlpha = ROUTE_STYLE[state].alpha;
   g.lineWidth = ROUTE_STYLE[state].width;
-  if (state === 'future' || state === 'passed') g.setLineDash([5, 7]);
+  g.setLineDash([6, 7]);
   g.stroke();
   g.restore();
 }
 
-/** 节点底下的水彩晕染：中心实、边缘化开，像颜料洇在纸上。 */
-function wash(x: number, y: number, r: number, color: string, alpha: number) {
-  const blot = g.createRadialGradient(x, y, r * 0.2, x, y, r);
-  blot.addColorStop(0, withAlpha(color, alpha));
-  blot.addColorStop(0.62, withAlpha(color, alpha * 0.72));
-  blot.addColorStop(1, withAlpha(color, 0));
-  g.fillStyle = blot;
+function circleNote(color: string) {
+  g.strokeStyle = color;
+  g.lineCap = 'round';
+  g.lineWidth = 4.5;
   g.beginPath();
-  g.arc(x, y, r, 0, Math.PI * 2);
-  g.fill();
+  g.ellipse(0, 0, 28, 26, -0.2, -0.9, 5.1);
+  g.stroke();
+  g.lineWidth = 1.8;
+  g.beginPath();
+  g.ellipse(-1, 1, 30, 24, 0.15, 2, 5.5);
+  g.stroke();
 }
-
 /** 复用印好的章，当前位置仍按本帧的滚动量和鼠标坐标计算。 */
 function drawMarker(marker: MapMarker, boss: FoeTpl | undefined) {
   const { node, x, current, open, passed } = marker;
   const y = marker.y + paperTop;
-  const fade = edgeFade(y);
+  const pad = markerPad(node.type);
+  const fade = node.type === 'boss' ? Number(y + pad > layout.route.top && y - pad < layout.route.bottom) : edgeFade(y);
   if (!fade) return false;
-  const radius = node.type === 'boss' ? 53 : 30;
+  const radius = node.type === 'boss' ? BOSS_RADIUS : 30;
   const hitTop = Math.max(layout.route.top, y - radius);
   const hitBottom = Math.min(layout.route.bottom, y + radius);
   const withinView = y >= layout.route.top + 16 && y <= layout.route.bottom - 16;
@@ -291,9 +297,9 @@ function drawMarker(marker: MapMarker, boss: FoeTpl | undefined) {
 
   g.save();
   g.globalAlpha = fade * (passed && !hot ? 0.4 : 1);
-  const image = markerImage(node.type, current ? 'current' : open ? 'open' : 'plain', (current || open) && hot,
+  const image = markerImage(node.type, current ? 'current' : open ? 'open' : G.seen[node.key] ? 'visited' : 'plain', hot,
     node.type === 'boss' ? boss : undefined);
-  g.drawImage(image, x - MARKER_PAD, y - MARKER_PAD, MARKER_PAD * 2, MARKER_PAD * 2);
+  g.drawImage(image, x - pad, y - pad, pad * 2, pad * 2);
   g.restore();
 
   if (open && withinView) {
@@ -304,25 +310,36 @@ function drawMarker(marker: MapMarker, boss: FoeTpl | undefined) {
   return hot;
 }
 
-function markerImage(type: NodeType, state: 'current' | 'open' | 'plain', hot: boolean, boss?: FoeTpl) {
+function markerImage(type: NodeType, state: 'current' | 'visited' | 'open' | 'plain', hot: boolean, boss?: FoeTpl) {
   const key = `${boss?.art ?? type}:${state}:${hot}`;
   const cached = markerImages.get(key);
   if (cached) return cached;
   const image = document.createElement('canvas');
-  image.width = image.height = MARKER_PAD * 2 * INK_SCALE;
+  image.width = image.height = markerPad(type) * 2 * INK_SCALE;
   const ctx = image.getContext('2d')!;
   ctx.setTransform(INK_SCALE, 0, 0, INK_SCALE, image.width / 2, image.height / 2);
   const isBoss = type === 'boss';
   const current = state === 'current';
   const marked = state !== 'plain';
   withContext(ctx, () => {
-    wash(0, 0, isBoss ? 66 : marked ? 27 : 21, NODE_TINT[type], isBoss || current ? MAP.washHere : MAP.wash);
-    if (marked) {
-      inkRing(0, 0, isBoss ? 63 : current ? 31 : 27, isBoss ? 54 : current ? 29 : 25,
-        current ? MAP.inkStrong : MAP.open, hot ? 3.6 : 2.8);
+    if (isBoss) {
+      g.globalAlpha = marked || hot ? 0.94 : 0.66;
+      drawBossSeal(state === 'open' ? MAP.open : MAP.ink);
+      g.globalAlpha = marked || hot ? 1 : 0.84;
+      if (boss) drawMapBoss(boss, 0, 0);
+      else drawArtIcon('crown', 0, 0, 142, MAP.inkStrong);
+      return;
     }
-    if (boss) drawMapBoss(boss, 0, 0);
-    else drawArtIcon(ROUTE_ICONS[type], 0, 0, isBoss ? 62 : marked ? 37 : 27, marked ? MAP.inkStrong : MAP.ink);
+    if (current || state === 'visited') circleNote(MAP.inkStrong);
+    const size = hot ? 46 : state === 'open' ? 40 : 34;
+    const icon = ROUTE_ICONS[type];
+    if (state === 'open' || hot) {
+      for (let i = 0; i < 12; i++) {
+        const angle = i * Math.PI / 6, radius = hot ? 4 : 3;
+        drawArtIcon(icon, Math.cos(angle) * radius, Math.sin(angle) * radius, size, CARD_PAPER.backInk);
+      }
+    }
+    drawArtIcon(icon, 0, 0, size, state === 'open' ? MAP.open : marked || hot ? MAP.inkStrong : MAP.ink);
   });
   markerImages.set(key, image);
   return image;
@@ -330,7 +347,7 @@ function markerImage(type: NodeType, state: 'current' | 'open' | 'plain', hot: b
 
 function drawLegend() {
   const { x, y, w, h } = layout.legend;
-  const pad = 28;
+  const pad = 48;
   if (!legend) {
     legend = document.createElement('canvas');
     legend.width = (w + 2 * pad) * 2;
@@ -345,17 +362,43 @@ function drawLegend() {
 
 function paintLegend() {
   const { w, h } = LEGEND_SIZE;
-  // 图例是压在纸面上的一张卡纸：和卡牌同一族纸，墨色与地图上的节点一致。
-  paperSurface(0, 0, w, h, CARD_PAPER.face, false, CARD_PAPER.edge);
-  paperLabel('图例', 23, 29, 20, w - 46);
+  const sheet = new Path2D(`${scrollHead(w)} L${w - 5} 158 L${w} 155
+    Q${w - 3} 254 ${w - 1} ${h - 20} Q${w} ${h} ${w - 13} ${h}
+    L9 ${h - 2} Q-3 ${h - 5} 1 ${h - 32} L3 248 L9 241 L2 243 Z`);
   g.save();
-  g.fillStyle = withAlpha(MAP.inkStrong, 0.22);
-  g.fillRect(24, 53, w - 48, 1);
+  drawScrollTurn(g, w);
+  g.save();
+  g.shadowColor = 'rgba(21,14,7,0.48)';
+  g.shadowOffsetY = 10;
+  g.shadowBlur = 16;
+  g.fillStyle = CARD_PAPER.face;
+  g.fill(sheet);
   g.restore();
+  g.save();
+  g.clip(sheet);
+  g.drawImage(legendPaper(w, h), 0, 0);
+  const shade = g.createLinearGradient(0, 0, 0, h);
+  shade.addColorStop(0, 'rgba(255,244,205,0.56)');
+  shade.addColorStop(0.06, 'transparent');
+  shade.addColorStop(0.83, 'transparent');
+  shade.addColorStop(0.95, 'rgba(73,45,19,0.43)');
+  shade.addColorStop(1, 'rgba(73,45,19,0.2)');
+  g.fillStyle = shade;
+  g.fillRect(0, 0, w, h);
+  g.restore();
+  const lip = g.createLinearGradient(0, h - 29, 0, h);
+  lip.addColorStop(0, MAP.sheetTop);
+  lip.addColorStop(0.36, CARD_PAPER.backInk);
+  lip.addColorStop(0.56, CARD_PAPER.face);
+  lip.addColorStop(1, MAP.sheetBottom);
+  g.fillStyle = lip;
+  g.fill(new Path2D(`M-20 ${h - 12} Q-19 ${h - 27} 1 ${h - 26} Q123 ${h - 30} ${w - 26} ${h - 25}
+    C${w - 9} ${h - 25} ${w - 22} ${h} ${w - 7} ${h - 1} L5 ${h - 2} Q-9 ${h - 3} -11 ${h - 14}Z`));
+  text('图例', w / 2, 43, { size: 32, align: 'center', color: MAP.inkStrong });
   LEGEND.forEach((type, index) => {
-    const cy = 76 + 33 * index;
-    wash(44, cy, 15, NODE_TINT[type], MAP.wash);
-    drawArtIcon(ROUTE_ICONS[type], 44, cy, 23, MAP.inkStrong);
-    text(NODE_META[type].k, 72, cy, { size: 19, color: CARD_PAPER.body });
+    const cy = 101 + 53 * index;
+    drawArtIcon(ROUTE_ICONS[type], 65, cy, 39, MAP.inkStrong);
+    text(NODE_META[type].k, 110, cy, { size: 28, color: MAP.inkStrong });
   });
+  g.restore();
 }

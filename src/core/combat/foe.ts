@@ -17,8 +17,7 @@ import { foeActionTime } from './foe-timing';
  * 光刃事件落在同一个调度点，不再「一帧扣完、表现层用原生 setTimeout 补播」。
  */
 /**
- * 幕内强度台阶：每 5 层上一档，一共四档。查表而不是比例 ——
- * "第 16 层比第 1 层厚 12 点"是能写进卡面的数，"厚 1.42 倍"不是。
+ * 幕内每 5 层上一档，新图用前三档，第四档仅供未走完的旧图使用。
  */
 const TIER = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3];
 
@@ -30,7 +29,7 @@ const TIER = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3];
  * 多 2 点血，得反算改哪一个。
  */
 export function makeFoe(tpl: FoeTpl, floor: number): Foe {
-  const row = Math.max(1, Math.min(STAGE_ROWS, floor - (tpl.stage - 1) * STAGE_ROWS));
+  const row = Math.max(1, Math.min(TIER.length, floor - (tpl.stage - 1) * STAGE_ROWS));
   const hp = tpl.hp + tpl.hpStep * TIER[row - 1] + BAL.foeHpAdd;
   const baseDmg = tpl.dmg + BAL.foeDmgAdd;
   return {
@@ -109,12 +108,14 @@ export function onPlayerMiss(s: Settlement): string {
   if (e.mech === 'lethe') {
     const n = mechAmt(e);
     s.instant.push(() => { e.dmg += n; });
+    if (n > 0) s.events.push({ t: 'enemyAct', k: 'buff', n });
     return `${e.name}吞下这次遗忘：它的攻击永久 +${n}。`;
   }
   if (e.mech === 'bulwark') {
     // 答错让它多一层甲：惩罚落在节奏上，不落在血量上。
     const n = mechAmt(e);
     s.instant.push(() => { e.block += n; });
+    if (n > 0) s.events.push({ t: 'enemyAct', k: 'def', n });
     return `它趁机加固：获得 ${n} 点格挡。`;
   }
   return '';

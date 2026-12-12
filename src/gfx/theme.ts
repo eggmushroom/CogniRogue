@@ -14,18 +14,18 @@ import type { NodeType } from '../core/model';
 
 
 /**
- * 暗部「桌面」与文字。冷中性（略带蓝绿），四档明度 + 两档线。
+ * 暗部是压低饱和度的炭墨衬纸，文字、卡面和场景印色各自独立。
  * 不用纯黑：纯黑配纯白的对比峰值会在散光人群里产生光晕。
  */
 export const C = {
   void: '#0b0d0e',
   bg: '#121517',
-  panel: '#1a1e21',
-  panelHi: '#22272b',
+  panel: '#2b2926',
+  panelHi: '#36332e',
   /** 装饰性分隔线（不必达 3:1）。 */
-  line: '#4a525a',
+  line: '#574f45',
   /** 控件描边与需要识别的边线（≥3:1）。 */
-  lineHi: '#6f7880',
+  lineHi: '#91836f',
 
   /** 暗底文字：暖白而非纯白，正文不用红色。 */
   ink: '#e2ddd1',
@@ -79,9 +79,9 @@ export const PRINT = {
 
 /** 界面印色比立绘更平，给密集规则文字留足对比度。 */
 export const PRESS = {
-  sheet: '#1a1e21',
-  cut: '#6f7880',
-  groove: '#0f1214',
+  sheet: C.panel,
+  cut: C.lineHi,
+  groove: '#171613',
   stock: '#c4b594',
 } as const;
 
@@ -98,12 +98,12 @@ export const UI_EDGE = {
 
 /** 档案封面、纸签和阅读区域的印色。 */
 export const ARCHIVE = {
-  panel: '#1a1e21',
-  inset: '#15181b',
-  row: '#22272b',
-  hover: '#2c3237',
-  edge: withAlpha(C.ink, 0.24),
-  backing: '#5a5751',
+  panel: C.panel,
+  inset: '#1e1d1a',
+  row: C.panelHi,
+  hover: '#484137',
+  edge: withAlpha(C.ink, 0.28),
+  backing: '#594b3d',
   label: '#b5a382',
   labelHover: '#c6b593',
   labelEdge: '#d6c8a8',
@@ -149,11 +149,11 @@ export const MAP = {
   sheetTop: '#d8caa6',
   sheetBottom: '#c6b48d',
   /** 未走的路与节点：偏淡的暖褐墨，让它退到纸里。 */
-  ink: '#4a3d33',
+  ink: CARD_PAPER.muted,
   /** 当前所在、已走过的路、能点的节点：最实的一档墨。 */
-  inkStrong: '#2b211a',
-  /** 能走的路与能点的节点外圈：朱砂，全图唯一的强调色。 */
-  open: '#8a3729',
+  inkStrong: CARD_PAPER.ink,
+  /** 朱砂只标记下一步。 */
+  open: CARD_PAPER.attack,
   /** 节点水彩晕染的不透明度：只做底色，不抢墨线。 */
   wash: 0.2,
   /** 当前所在节点的晕染重一档，一眼能认出"我在这"。 */
@@ -175,7 +175,7 @@ export const NODE_TINT: Record<NodeType, string> = {
  * 在只留背景的面板下根本不画世界层，所以底层没有文字可透出来。
  * 答题面板走 `dimQuestion()` 的渐变，让周围的战场退到背景。
  */
-export const SCRIM = 0.27;
+export const SCRIM = 0.42;
 
 /**
  * 字体只留两族：界面与标题共用无衬线（黑体在屏幕上的辨认阈值最低，小字号尤其明显），

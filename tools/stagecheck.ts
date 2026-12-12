@@ -86,7 +86,8 @@ ok(new Set(FOES.map((f) => f.key)).size === FOES.length, `敌人 key 不重复�
 }
 
 // ── 2. 地图 ──
-ok(floorOf(3, 0) === 41 && floorOf(5, 19) === 100, '层号连续：第 3 幕第 1 层 = 41，第 5 幕末 = 100');
+ok(STAGE_ROWS === 15 && floorOf(3, 0) === 31 && floorOf(5, 14) === 75 && FLOOR_MAX === 75,
+  '每幕 15 层：第 3 幕第 1 层 = 31，第 5 幕末 = 75');
 
 {
   const types: NodeType[] = ['fight', 'elite', 'event', 'rest', 'shop', 'boss'];
@@ -117,9 +118,9 @@ ok(floorOf(3, 0) === 41 && floorOf(5, 19) === 100, '层号连续：第 3 幕第 
         startSizes.add(g[0].length);
         noBottlenecks &&= g.slice(0, -1).every(row => row.length >= 2 && row.length <= 4);
         pace &&= full
-          ? collapse('rest') === 3 && collapse('event') === 4 && shops.length === 2 && elites.length === (stage >= 3 ? 3 : 2)
-            && shops[0].r >= 5 && shops[0].r <= 6 && shops[1].r >= 13 && shops[1].r <= 15
-            && elites.every(nd => nd.r >= 7 && nd.r <= 17)
+          ? collapse('rest') === 2 && collapse('event') === 1 && shops.length === 2 && elites.length === (stage >= 3 ? 3 : 2)
+            && shops[0].r >= 4 && shops[0].r <= 5 && shops[1].r === 11
+            && elites.every(nd => nd.r >= 6 && nd.r <= 12)
           : collapse('rest') === 1 && shops.length === (size >= 6 ? 1 : 0) && elites.length === 0;
         shapes.add(g.map(row => row.map(nd => nd.col).join('')).join('/'));
 
@@ -165,9 +166,9 @@ ok(floorOf(3, 0) === 41 && floorOf(5, 19) === 100, '层号连续：第 3 幕第 
       ok(pace && choices && affordable && maxStreak <= 4 && maxEventStreak <= 2,
         `${label}：精英与商店可绕开，靠战斗能挣够卡牌钱；最多连战 ${maxStreak} 场、连续事件 ${maxEventStreak} 个`);
       if (full) {
-        ok(avg.fight >= 7 && avg.fight <= 8.2 && avg.fight + avg.elite + avg.boss <= 10
+        ok(avg.fight >= 6 && avg.fight <= 7.2 && avg.fight + avg.elite + avg.boss <= 9
           && avg.elite >= 0.5 && avg.elite <= 2
-          && avg.shop >= 0.5 && avg.shop <= 1.5 && avg.rest >= 3 && avg.rest <= 4,
+          && avg.shop >= 0.5 && avg.shop <= 1.5 && avg.rest >= 2 && avg.rest <= 3,
         `${label}单线均值（普通／精英／事件／复习／商店／首领）：${types.map(t => avg[t].toFixed(2)).join('／')}`);
       }
     }
@@ -284,11 +285,11 @@ ok(floorOf(3, 0) === 41 && floorOf(5, 19) === 100, '层号连续：第 3 幕第 
   atRest(1, 5);
   const atSix = restWanted();
   ok(atFive === BAL.restHp && atSix === atFive + 1, '复习：第 5 层到第 6 层增加 1 点，读取新节点位置');
-  atRest(5, 18);
+  atRest(5, STAGE_ROWS - 2);
   G.powers = ['mend', 'atlas'];
   const first = restWanted();
-  ok(restWanted() === first && !G.onceStage.atlas && first === BAL.restHp + 19 + BAL.mendRest + BAL.atlasHeal,
-    '复习：第 99 层叠加楼层、修书胶和地图册，查看不消耗地图册');
+  ok(restWanted() === first && !G.onceStage.atlas && first === BAL.restHp + 14 + BAL.mendRest + BAL.atlasHeal,
+    '复习：第 74 层叠加楼层、修书胶和地图册，查看不消耗地图册');
   restHeal();
   ok(G.hp - 1 === first && !!G.onceStage.atlas && restWanted() === first - BAL.atlasHeal,
     '复习：实际回复与预览一致，地图册一幕只触发一次');
@@ -1033,7 +1034,7 @@ function missGain(eff: string) {
   };
   let mono = true;
   for (let r = 1; r < STAGE_ROWS; r++) if (hpAt(r) < hpAt(r - 1)) mono = false;
-  ok(mono, `幕内血量只增不减（第 1 层 ${hpAt(0)} → 第 20 层 ${hpAt(STAGE_ROWS - 1)}）`);
+  ok(mono, `幕内血量只增不减（第 1 层 ${hpAt(0)} → 第 ${STAGE_ROWS} 层 ${hpAt(STAGE_ROWS - 1)}）`);
   ok(hpAt(STAGE_ROWS - 1) > hpAt(0),
     `幕末比幕初厚 ${hpAt(STAGE_ROWS - 1) - hpAt(0)} 点（每档 +${shard.hpStep}）`);
   ok(hpAt(5) - hpAt(4) === shard.hpStep, `第 6 层跳一档（+${hpAt(5) - hpAt(4)} 点）`);
@@ -1041,8 +1042,8 @@ function missGain(eff: string) {
 
   // 伤害不随层数变：轻击 / 重击的差值是固定的几点，不是"后期连轻击都变重"。
   const d0 = makeFoe(shard, floorOf(1, 0)).dmg;
-  const d19 = makeFoe(shard, floorOf(1, STAGE_ROWS - 1)).dmg;
-  ok(d0 === d19 && d0 === shard.dmg, `伤害就是招式表上的数（${d0} 点，不随层数变）`);
+  const lastDmg = makeFoe(shard, floorOf(1, STAGE_ROWS - 1)).dmg;
+  ok(d0 === lastDmg && d0 === shard.dmg, `伤害就是招式表上的数（${d0} 点，不随层数变）`);
 
   // 幕与幕之间：越靠后的幕，怪越厚。
   const thickest = (stage: number) => Math.max(
@@ -2316,6 +2317,22 @@ function missGain(eff: string) {
   put({ ...base, map: oldMap });
   ok(resumeRun() && availableNodes().join() === '0:0' && G.gold === BAL.economy.start
     && !G.map.flat().some(nd => nd.type === 'shop'), '旧断点保留单起点和原路线，缺少钱包时仍可续档');
+  const longMap: MapNode[][] = Array.from({ length: 20 }, (_, r) => [{
+    r, i: 0, key: `${r}:0`, col: 2, type: r === 19 ? 'boss' : r === 18 ? 'rest' : 'fight', next: r === 19 ? [] : [0],
+  }]);
+  put({ ...base, map: longMap, stage: 2, pos: { r: 18, i: 0 } });
+  ok(runSaveInfo()?.floor === 39 && resumeRun() && curFloor() === 39 && availableNodes().join() === '19:0',
+    '20 层旧图保留原出口、位置和全局层号');
+  ok(enterNode('19:0') && curFloor() === 40, '旧图首领仍是第 40 层');
+  G.enemy!.hp = 0;
+  G.pending = 'win';
+  requestSettle();
+  if (panelOf('powerdrop')) acknowledgeStageReward();
+  if (panelOf('cardget')) acknowledgeStageReward();
+  ok(G.map.length === 15 && curFloor() === 41 && runSaveInfo()?.floor === 41 && resumeRun() && curFloor() === 41,
+    '旧图通关后切换 15 层新图，重新续档仍是第 41 层');
+  put({ ...base, map: longMap.slice(0, 18).concat([{ ...longMap[19][0], r: 18, key: '18:0' }]) });
+  ok(runSaveInfo() === null, '不接受非标准长度的完整地图');
   const crossingMap = structuredClone(base.map);
   crossingMap[2] = [0, 1].map(i => ({
     ...crossingMap[2][0], i, col: i + 1, key: `2:${i}`, type: 'fight', next: [0],
@@ -3593,12 +3610,12 @@ C) 3
       && currentStudyChapter()?.index === 1, `第 ${i} 幕首领过后续塔，不强制切换章节，保留牌组`);
     route.push(curFloor());
   }
-  ok(route.join() === '1,21,41,61,81', '学习楼层跨幕连续');
+  ok(route.join() === '1,16,31,46,61', '学习楼层跨幕连续');
   backToTitle();
-  ok(resumeRun() && G.practice?.study === true && curFloor() === 81 && G.runQuestions.length === 400,
+  ok(resumeRun() && G.practice?.study === true && curFloor() === 61 && G.runQuestions.length === 400,
     '五幕学习断点保留楼层和整库快照');
   const final = finishBoss();
-  ok(!!final?.win && final.floor === FLOOR_MAX && final.study?.remaining === 400, '第 100 层才结算胜利，未掌握题仍保留');
+  ok(!!final?.win && final.floor === FLOOR_MAX && final.study?.remaining === 400, '第 75 层才结算胜利，未掌握题仍保留');
 
   ok(startStudy(), '从零开始验证 400 题首轮覆盖');
   startBattle(G.map[0][0]);

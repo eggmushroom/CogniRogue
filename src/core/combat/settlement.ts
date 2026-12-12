@@ -59,6 +59,7 @@ export interface Budget {
 }
 
 export interface Settlement {
+  gain?: CardCommit['gain'];
   /** 敌人回合没有出牌者，用 null 表示；计划的身份由 target 决定。 */
   id: CardId | null;
   eff: Eff;
@@ -168,7 +169,7 @@ export function buildSettlement(
   const card = defOf(id);
   // 答错不构造这份计划，也不推进成功牌计数。
   G.cardsThisTurn += 1;
-  const { out, next, edge } = planCardStrike(id, opts);
+  const { out, next, edge, grant } = planCardStrike(id, opts);
 
   const ghost: Foe | null = G.enemy ? { ...G.enemy } : null;
   const hits: Hit[] = out.hits.map((raw) => {
@@ -194,6 +195,7 @@ export function buildSettlement(
   const healed = hits.reduce((n, h) => n + Math.min(out.healPer, h.dealt), out.heal);
   if (healed > 0) b.heal = Math.max(0, Math.min(G.maxHp - G.hp, healed));
   commitLink(id, next, out.hits.length, edge);
+  if (grant || edge) s.gain = { grant, edge };
 
   return s;
 }
@@ -263,7 +265,7 @@ export function settle(s: Settlement, opts: SettleOpts = {}) {
     t: 'cardCommit', attack: G.enemy !== null && hasHits, wrong: s.wrong && !hasHits,
     block: s.budget.blkEarly + s.budget.blk,
     heal: Math.min(s.budget.heal, Math.max(0, G.maxHp - G.hp)),
-    hurt: s.budget.hurt, draw: s.budget.draw,
+    hurt: s.budget.hurt, draw: s.budget.draw, gain: s.gain,
   } : undefined;
   if (card) emit(card);
   if (s.budget.blkEarly > 0) {
@@ -313,7 +315,7 @@ export function settle(s: Settlement, opts: SettleOpts = {}) {
           emit({ t: 'enemyWindup', n: h.dealt, absorbed: h.absorbed,
             seq: i, breaksWard: h.absorbed > 0 && h.absorbed === guardLeft });
         } else {
-          emit({ t: 'heroWindup', raw: h.raw, n: h.dealt, absorbed: h.absorbed,
+          emit({ t: 'heroWindup', card: s.id, raw: h.raw, n: h.dealt, absorbed: h.absorbed,
             eff: s.eff, seq: i, hits: s.hits.length });
         }
       };
