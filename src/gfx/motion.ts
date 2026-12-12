@@ -5,6 +5,14 @@ import { inputScope } from '../input';
 
 const preference = window.matchMedia('(prefers-reduced-motion: reduce)');
 export const reduceMotion = () => preference.matches;
+
+/** 悬停中途换目标时，从当前幅度直接折返。位移、旋转和缩放共用同一个进度。 */
+export function advanceHover(value: number, active: boolean, dt: number) {
+  const target = Number(active);
+  if (reduceMotion() || value === target) return target;
+  const remaining = (value - target) * Math.exp(-dt * (active ? 24 : 30));
+  return Math.abs(remaining) < 0.005 ? target : target + remaining;
+}
 // 局部界面用同一节拍，卡片跨区域移动和整幕切换留出更长时间。
 const PANEL_MS = 220;
 export const CARD_TRANSFER_MS = 280;

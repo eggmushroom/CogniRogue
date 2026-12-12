@@ -1,7 +1,7 @@
 import { readStore, writeStore } from '../core/infra/storage';
 import type { CardCommit } from '../core/infra/events';
 import { createScore, type Score } from './score';
-import { isRanged, type HeroMove } from './hero-ranged';
+import type { HeroMove } from '../core/combat/hero-moves';
 import lightningUrl from '../../assets/sfx/lightning.wav';
 import laserUrl from '../../assets/sfx/laser.wav';
 import volleyUrl from '../../assets/sfx/volley.wav';
@@ -224,10 +224,17 @@ export function playBattleSound(kind: Cue, force?: number, segment = 0, rate = 1
   }
 }
 
+const releaseCues: Record<HeroMove, [Cue, number]> = {
+  drive: ['thrust', 1.17], lift: ['thrust', 1], hammer: ['thrust', .74], draw: ['thrust', .86],
+  ram: ['rush', .72], bash: ['guard', .83], drill: ['volley', .68],
+  pulse: ['laser', 1.42], reflect: ['laser', 1.16], heat: ['laser', .72], probe: ['volley', 1.4],
+  lightning: ['lightning', 1], laser: ['laser', 1], volley: ['volley', 1], data: ['data', 1], matrix: ['matrix', 1],
+};
+
 export function playRelease(player: boolean, move: HeroMove, style: EnemyAttackStyle, force: number, seq: number) {
   if (player) {
-    if (isRanged(move)) playBattleSound(move);
-    else playBattleSound('thrust', undefined, 0, { drive: 1.17, lift: 1, hammer: 0.74, draw: 0.86 }[move]);
+    const [cue, rate] = releaseCues[move];
+    playBattleSound(cue, undefined, seq, rate);
   } else {
     playBattleSound('rush', force, seq, { slash: 1.16, thrust: 1.33, slam: 0.68, pulse: 0.79, spray: 0.98 }[style]);
   }

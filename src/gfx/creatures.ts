@@ -9,8 +9,9 @@ import { ENEMY_MOVEMENT } from './foes/motion';
 import { strikingPart, type EnemyDrawing, type EnemyMotion } from './foes/pose';
 import { bookwormKing, damp, grubQueen, moldCopyist, threadworm } from './foes/stacks';
 import { clamp01 } from './geom';
+import { isRanged, rangedInk } from './hero-ranged';
+import { drawToolHead, launchesTool } from './hero-projectile';
 import type { HeroMove, enemyPose } from './fx';
-import { isRanged } from './hero-ranged';
 import { PRINT as P, withAlpha } from './theme';
 
 export interface CreaturePose {
@@ -26,6 +27,13 @@ export interface CreaturePose {
 
 interface HeroPose extends CreaturePose {
   move: HeroMove;
+  wardSource: boolean;
+  kick: number;
+  load: number;
+  plant: number;
+  commanding: boolean;
+  released: boolean;
+  vent: number;
   gain: number;
   charge: number;
   sweep: number;
@@ -134,8 +142,30 @@ function heroJoints(o: HeroPose) {
   const lift = move === 'lift' ? sweep : 0;
   const crouch = move === 'lift' ? charge : 0;
   const draw = move === 'draw' ? sweep : 0;
-  const drive = move === 'drive' || move === 'volley' ? sweep : 0;
-  const signal = isRanged(move) && move !== 'volley' ? sweep : 0;
+  const drive = move === 'drive' || move === 'drill' ? sweep : 0;
+  const rush = move === 'ram' ? sweep : 0;
+  const shield = o.wardSource ? sweep : 0;
+  const aim = !o.wardSource && isRanged(move) ? charge : 0;
+  const { kick, load, plant, commanding } = o;
+  const wristRise = move === 'hammer' ? 11 : move === 'lift' ? -8 : move === 'volley' ? 4 : 1;
+  // 近臂以肩为轴指向目标，远臂负责架盾、托举或展开阵列。
+  let armX = 0, armY = 0, braceX = 0, braceY = 0, tilt = 0;
+  if (commanding) {
+    armX = 0; armY = -39; braceX = -3; braceY = -14; tilt = -.08;
+  } else if (o.wardSource) {
+    armX = -19; armY = -22; braceX = 27; braceY = -14; tilt = move === 'bash' ? .15 : -.06;
+  } else switch (move) {
+    case 'ram': armX = 1; armY = -32; braceX = 18; braceY = -14; tilt = .16; break;
+    case 'drill': braceX = 16; braceY = -12; tilt = .03; break;
+    case 'volley': armY = -36; braceX = 20; braceY = -18; tilt = -.09; break;
+    case 'pulse': armX = 2; armY = -40; braceY = -12; tilt = -.06; break;
+    case 'probe': armX = 5; armY = -36; braceX = -9; tilt = .1; break;
+    case 'laser': armX = 2; armY = -37; braceX = 22; braceY = -19; tilt = -.12; break;
+    case 'heat': armX = -1; armY = -29; braceX = 24; braceY = -21; tilt = -.17; break;
+    case 'lightning': armY = -49; braceX = 18; braceY = -9; tilt = .03; break;
+    case 'data': armX = -2; armY = -41; braceY = -8; tilt = .04; break;
+    case 'matrix': armX = -1; armY = -29; braceX = 24; braceY = -31; tilt = -.06; break;
+  }
   const overhead = move === 'hammer' ? charge : 0;
   const idleMotion = o.idleStrength * (1 - o.guard);
   const breath = heroBreath(o.t) * idleMotion;
@@ -143,19 +173,20 @@ function heroJoints(o: HeroPose) {
   return {
     idleMotion, breath,
     rise: 1.2 * rest - breath * 5.1 + o.guard * 2.2 + charge * 5 + sweep * 2 + stagger * 6
-      + crouch * 5 - lift * 7 - overhead * 7 - gain * 5,
-    shift: -2.6 * rest + sweep * 8 - o.guard * 4 - charge * 6 - stagger * 4 - draw * 6,
+      + crouch * 5 - lift * 3 - overhead * 7 - gain * 5 + rush * 8 + load * 4 + plant * 6,
+    shift: -2.6 * rest + sweep * 8 - o.guard * 4 - charge * 6 - stagger * 4 - draw * 6 - load * 2 + plant * 3,
     lean: -0.09 - rest * 0.08 - breath * 0.05 + sweep * 0.15 - charge * 0.09 - stagger * 0.24
-      + crouch * 0.32 - lift * 0.32 - gain * 0.11 - draw * 0.24 + drive * 0.11,
-    head: -0.04 + rest * 0.04 + breath * 0.05 + sweep * 0.03 - o.guard * 0.06 - stagger * 0.16 - gain * 0.19 - drive * 0.17,
+      + crouch * 0.32 - lift * 0.32 - gain * 0.11 - draw * 0.24 + drive * 0.11 + sweep * tilt - load * .09 + plant * .16,
+    head: -0.04 + rest * 0.04 + breath * 0.05 + sweep * 0.03 - o.guard * 0.06 - stagger * 0.16 - gain * 0.19
+      - drive * .17 - rush * .28 - shield * .12 + load * .16 - plant * .14,
     attackArm: bend({ x: -15, y: -30 }, {
-      x: 20 - rest * 10 - armBreath * 3.4 + sweep * 14 - charge * 28 - stagger * 32 - lift * 12 - gain * 47 - overhead * 16,
+      x: 20 - rest * 10 - armBreath * 3.4 + sweep * (14 + armX) - charge * 28 + aim * 31 - stagger * 32 - gain * 47 - overhead * 16 - kick * 10,
       y: 2 + rest * 9 + armBreath * 2.2 + sweep * 8 - charge * 10 - stagger * 4 + o.guard * 5
-        - overhead * 66 + crouch * 24 - lift * 73 - drive * 52 - draw * 25 - gain * 64 - signal * 78,
+        - overhead * 54 + crouch * 24 - lift * 35 - drive * 44 - draw * 25 - gain * 64 + sweep * armY - aim * 12 - kick * wristRise,
     }, 28, 24, 1),
     guardArm: bend({ x: 9, y: -31 }, {
-      x: 38 - rest * 7 - armBreath * 2.2 + o.guard * 3 - sweep * 20 - charge * 9 - stagger * 19 + draw * 27 - gain * 11,
-      y: -19 + rest * 8 + armBreath * 1.3 - o.guard * 8 + sweep * 10 + stagger * 4 - gain * 42 - draw * 36 - overhead * 28 - signal * 27,
+      x: 38 - rest * 7 - armBreath * 2.2 + o.guard * 3 + sweep * (braceX - 20) - charge * 9 - stagger * 19 + draw * 27 - gain * 11 - shield * kick * 8,
+      y: -19 + rest * 8 + armBreath * 1.3 - o.guard * 8 + sweep * (10 + braceY) + stagger * 4 - gain * 42 - draw * 36 - overhead * 28 - shield * 4,
     }, 19, 18, 1),
   };
 }
@@ -166,8 +197,8 @@ const HERO_SOLE_DEPTH = 8;
 const HERO_WARD = { rx: 34, ry: 59, sweep: 1.16 };
 // 髋轴与肩轴同向投影。近腿在画面左下方支撑，远腿在右前方领步。
 const HERO_STANCE = {
-  far: { hip: { x: -5, y: 7 }, x: 7, soleY: 54, scale: 0.86, thigh: 20, shin: 27, step: 7 },
-  near: { hip: { x: -17, y: 11 }, x: -23, soleY: 61, scale: 1, thigh: 21, shin: 28, step: 0 },
+  far: { hip: { x: -5, y: 7 }, x: 7, soleY: 54, scale: 0.86, thigh: 20, shin: 27 },
+  near: { hip: { x: -17, y: 11 }, x: -23, soleY: 61, scale: 1, thigh: 21, shin: 28 },
 };
 
 function heroWardShape(o: CreaturePose, motion: WardMotion) {
@@ -199,11 +230,26 @@ function heroPoint(o: CreaturePose, j: ReturnType<typeof heroJoints>, p: Point):
   return world(heroRig(o), heroBodyPoint(j, p));
 }
 
-export function heroWrist(o: HeroPose): Point {
-  const j = heroJoints(o);
+// 腕轴独立于肘轴。绘制机械爪和计算弹道起点必须共用末端位置。
+function heroTool(o: HeroPose, j: ReturnType<typeof heroJoints>) {
   const { joint, tip } = j.attackArm;
   const angle = Math.atan2(tip.y - joint.y, tip.x - joint.x);
-  return heroPoint(o, j, { x: tip.x + Math.cos(angle) * 5, y: tip.y + Math.sin(angle) * 5 });
+  const ranged = !o.wardSource && !o.commanding && isRanged(o.move);
+  const head = !o.wardSource && launchesTool(o.move) ? o.move : null;
+  const deploy = ranged || head ? o.charge * .68 + o.sweep : 0;
+  const align = deploy ? clamp01(deploy * 1.5) : 0;
+  const axis = angle * (1 - align) - (heroRig(o).angle + j.lean) * align;
+  const reach = 5 + deploy * ((head ? 38 : 21) - o.kick * 5);
+  const ink = isRanged(o.move) ? rangedInk[o.move] : P.parchment;
+  const scanner = o.move === 'matrix' || o.move === 'data';
+  return { axis, reach, deploy, ink, head, scanner, released: o.released };
+}
+
+export function heroWrist(o: HeroPose): Point {
+  const j = heroJoints(o);
+  const { tip } = j.attackArm;
+  const { axis, reach } = heroTool(o, j);
+  return heroPoint(o, j, { x: tip.x + Math.cos(axis) * reach, y: tip.y + Math.sin(axis) * reach });
 }
 
 export function heroChest(o: HeroPose): Point {
@@ -239,7 +285,31 @@ function mechLimb({ root, joint: mid, tip }: Limb, m: Material, width: number, f
 }
 
 /** 带减速箱的前臂，末端是两片短夹爪和光弧发射口。 */
-function heroArm({ root, joint: elbow, tip }: Limb, far: boolean, power: number) {
+function drawClawTool({ reach, deploy, head, ink, scanner, released }: ReturnType<typeof heroTool>) {
+  const bronze = MAT.bronze, steel = MAT.steel;
+  // 伸缩杆藏在两片钳口之间，爪尖随锁环合拢。
+  layer(4, 0, 0, () => {
+    cut('M0 -4 H18 V4 H0Z', steel[1], steel[3], .8, .1);
+    line('M0 -2 H18', P.parchment, 1.1);
+  }, head ? .6 : (reach - 4) / 18, deploy);
+  if (head) {
+    if (!released) layer(reach, 0, 0, () => drawToolHead(head), .36 * deploy, .36 * deploy);
+    return;
+  }
+  layer(reach, 0, 0, () => {
+    cut('M-13 -6 L-6 -9 H-2 L0 -6 V6 L-2 9 H-6 L-13 6Z', bronze[1], bronze[3], 1, .18);
+    cut('M-9 -8 H-6 V8 H-9Z', steel[0], steel[3], .75, 0);
+    cut('M-3 -7 Q2 0 -3 7 Q-7 0 -3 -7Z', ink, P.parchment, .85, 0);
+    if (scanner) {
+      for (const sign of [-1, 1]) layer(-8, 0, 0, () => {
+        cut('M-3 -7 L-4 -20 L0 -25 L3 -9Z', steel[1], bronze[3], .9, .1);
+        line('M0 -10 L-1 -20', ink, 1.7);
+      }, 1, sign);
+    }
+  }, deploy, deploy);
+}
+
+function heroArm({ root, joint: elbow, tip }: Limb, far: boolean, power: number, tool?: ReturnType<typeof heroTool>) {
   const steel = MAT.steel;
   const bronze = MAT.bronze;
   const metal = steel[far ? 1 : 2];
@@ -261,12 +331,14 @@ function heroArm({ root, joint: elbow, tip }: Limb, far: boolean, power: number)
   }, length / 20, far ? 0.83 : 1);
   joint(elbow.x, elbow.y, far ? 3.6 : 5, far);
 
-  layer(tip.x, tip.y, angle, () => {
+  layer(tip.x, tip.y, tool?.axis ?? angle, () => {
     const slit = 'M3 -1.6 L7 -1.6 L7 1.6 L3 1.6Z';
     cut('M-4 -4 L2 -5 L6 -2 L6 2 L2 5 L-4 4Z', steel[0], edge, 0.9, 0.16);
-    cut('M-2 -4 L1 -8 L8 -9 L14 -6 L12 -2 L9 -5 L3 -4 L1 -1Z',
-      bronze[far ? 1 : 2], bronze[far ? 2 : 4], 0.9, 0.16);
-    cut('M-1 3 L3 3 L8 6 L12 3 L14 6 L10 10 L4 10 L0 7Z', metal, edge, 0.9, 0.16);
+    if (tool?.deploy) drawClawTool(tool);
+    const jaw = (tool?.deploy ?? 0) * (tool?.head && !tool.released ? .18 : -.24);
+    layer(0, 0, jaw, () => cut('M-2 -4 L1 -8 L8 -9 L14 -6 L12 -2 L9 -5 L3 -4 L1 -1Z',
+      bronze[far ? 1 : 2], bronze[far ? 2 : 4], 0.9, 0.16));
+    layer(0, 0, -jaw, () => cut('M-1 3 L3 3 L8 6 L12 3 L14 6 L10 10 L4 10 L0 7Z', metal, edge, 0.9, 0.16));
     cut(slit, steel[0], P.ink, 0);
     inkAccent(slit, '#a7cfb7', power);
   }, far ? 0.82 : 1, far ? 0.82 : 1);
@@ -276,10 +348,13 @@ function heroArm({ root, joint: elbow, tip }: Limb, far: boolean, power: number)
 function heroLegPose(o: HeroPose, r: Rig, j: ReturnType<typeof heroJoints>, far: boolean) {
   const stance = far ? HERO_STANCE.far : HERO_STANCE.near;
   const hip = world(r, heroBodyPoint(j, stance.hip));
-  const footX = stance.x + stance.step * o.sweep + o.guard * 3 - (far ? 1 : 10) * o.stagger;
+  // 机身可前倾和后坐，支撑脚留在己方站位。
+  const step = -o.lunge * 58 / r.scale;
+  const footX = stance.x + step + o.guard * 3 - (far ? 1 : 10) * o.stagger + (far ? 13 : -8) * o.plant;
+  const lift = o.plant > 0 && far ? Math.sin(Math.PI * clamp01((o.charge + o.sweep) * 1.3)) * 4 : 0;
   const leg = bend(
     { x: (hip.x - r.x) / r.scale, y: (hip.y - r.y) / r.scale },
-    { x: footX, y: stance.soleY - HERO_SOLE_DEPTH * stance.scale },
+    { x: footX, y: stance.soleY - HERO_SOLE_DEPTH * stance.scale - lift },
     stance.thigh, stance.shin, 1,
   );
   return { leg, scale: stance.scale };
@@ -334,8 +409,32 @@ function drawHeroLeg({ leg: { root, joint: knee, tip: ankle }, scale }: ReturnTy
   joint(ankle.x, ankle.y, 3.4 * scale, far);
 }
 
-export function drawHeroWard(o: CreaturePose, motion: WardMotion) {
-  drawWard(o, motion, heroWardShape(o, motion), 1);
+export function drawHeroWard(o: HeroPose, motion: WardMotion) {
+  const shape = heroWardShape(o, motion);
+  drawWard(o, motion, shape, 1);
+  // 护板用伸缩臂连接远侧钳口和盾缘，不改变实际格挡值。
+  const glow = o.wardSource ? o.charge + o.sweep : 0;
+  if (glow <= 0) return;
+  const j = heroJoints(o);
+  const wrist = heroPoint(o, j, j.guardArm.tip);
+  const edge = shape.x + shape.rx * shape.scale;
+  const dx = edge - wrist.x, dy = shape.y - wrist.y;
+  layer(wrist.x, wrist.y, Math.atan2(dy, dx), () => {
+    g.globalAlpha *= glow;
+    cut('M0 -3 H24 V3 H0Z', MAT.steel[1], MAT.steel[3], 1, .12);
+    line('M1 -1 H23', MAT.bronze[3], 1.4);
+  }, Math.hypot(dx, dy) / 24, shape.scale);
+  layer(edge, shape.y, 0, () => {
+    g.globalAlpha *= glow;
+    for (const side of [-1, 1]) layer(-6, 0, 0, () => {
+      cut('M-7 1 L-13 -27 L-9 -34 L3 -20 L6 0Z', MAT.steel[1], MAT.bronze[3], 1.3, .18);
+      cut('M-7 -25 L1 -18 L4 -6 L-3 -7Z', MAT.steel[2], MAT.steel[3], .8, .12);
+      line('M-7 -28 L1 -19 L4 -9', '#a1f2ff', 1.8);
+    }, 1, side * (.25 + .75 * glow));
+    joint(-6, 0, 7);
+    inkAccent(dot(-4, 0, 3.5), '#a1f2ff');
+    if (o.move === 'bash' && !o.released) layer(0, 0, 0, () => drawToolHead('bash'), .36 * glow, .36 * glow);
+  }, shape.scale, shape.scale);
 }
 
 export function drawEnemyWard(o: EnemyPose, motion: WardMotion) {
@@ -455,7 +554,7 @@ export function drawHeroExhaust() {
   });
 }
 
-function drawHeroEngine(t: number, motion: number) {
+function drawHeroEngine(t: number, motion: number, charge: number, sweep: number) {
   const bronze = MAT.bronze;
   const steel = MAT.steel;
   const run = t % HERO_ENGINE_PERIOD - HERO_ENGINE_START;
@@ -473,13 +572,23 @@ function drawHeroEngine(t: number, motion: number) {
   for (const { x, y, height, delay } of cylinders) {
     const lift = heroBreath(t - delay);
     const pump = heroPistonStroke(run - delay);
-    const extension = height + (3.4 * lift + 4.7 * pump) * motion;
+    const extension = height + (3.4 * lift + 4.7 * pump) * motion + 8 * charge - 4 * sweep;
     layer(x, y, -0.24, () => drawHeroPiston(extension));
   }
 }
 
 /** 排汽从背部阀口向后冲出，随后上浮、扩散。 */
-function drawHeroSteam(t: number, outlet: Point, scale: number, strength: number) {
+function drawHeroSteam(t: number, outlet: Point, scale: number, strength: number, vent: number) {
+  if (vent >= 0) layer(outlet.x, outlet.y, 0, () => {
+    for (let i = 0; i < 5; i++) {
+      const p = clamp01(vent * 1.4 - i * .1);
+      const radius = 3 + p * 8;
+      layer(-p * (33 + i * 3), -p * (28 - i * 4), -.5, () => {
+        g.globalAlpha *= .68 * Math.sin(p * Math.PI);
+        inkAccent(dot(0, 0, 1), P.parchment);
+      }, radius, radius * .7);
+    }
+  }, scale, scale);
   const run = t % HERO_ENGINE_PERIOD - HERO_ENGINE_START;
   const release = 0.28;
   const secondRelease = release + HERO_PISTON_BEAT * 1.3;
@@ -538,14 +647,14 @@ export function drawHero(o: HeroPose) {
     drawHeroFootShadow(farLeg);
     drawHeroFootShadow(nearLeg);
   }, r.scale, r.scale);
-  drawHeroSteam(o.t, world(r, heroBodyPoint(j, HERO_EXHAUST)), r.scale, j.idleMotion);
+  drawHeroSteam(o.t, world(r, heroBodyPoint(j, HERO_EXHAUST)), r.scale, j.idleMotion, o.vent);
 
   drawPaperCutout(o, r, () => {
     layer(r.x, r.y, 0, () => drawHeroLeg(farLeg, true), r.scale, r.scale);
     heroBodyLayer(r, j, () => {
       heroArm(j.guardArm, true, 0.12 + o.guard * 0.55);
 
-      drawHeroEngine(o.t, j.idleMotion);
+      drawHeroEngine(o.t, j.idleMotion, o.charge, o.sweep);
 
       // 驱动舱的后壳盖住发动机，底部两侧直接承接髋轴。
       cut('M-32 -28 Q-29 -36 -16 -41 L-2 -41 L12 -35 L18 -25 L15 -11 L13 3 L8 14 L-18 14 L-25 7 L-29 -8Z',
@@ -580,7 +689,7 @@ export function drawHero(o: HeroPose) {
       });
     });
     layer(r.x, r.y, 0, () => drawHeroLeg(nearLeg, false), r.scale, r.scale);
-    heroBodyLayer(r, j, () => heroArm(j.attackArm, false, strike));
+    heroBodyLayer(r, j, () => heroArm(j.attackArm, false, strike, heroTool(o, j)));
   }, { pad: 0.95 });
 }
 

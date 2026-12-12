@@ -57,7 +57,7 @@ function reviewAnswers() {
 
 /** 地图、战斗和局内面板共用同一个坐标系。 */
 export function drawRunHud(interactive: boolean, mapVisible: boolean, showMap: () => void, showMapButton = true,
-  showRelics = true,
+  showRelics = true, dt = 1 / 60,
 ) {
   const ready = interactive && G.panel.k === 'none' && !G.busy && !G.pending;
   const { floor, answered, unanswered } = runHudProgress();
@@ -86,7 +86,7 @@ export function drawRunHud(interactive: boolean, mapVisible: boolean, showMap: (
 
   const openRelics = ready ? (id: PowerId) => { G.panel = { k: 'relics', focus: { id } }; } : undefined;
   relicDetail = showRelics
-    ? drawRelicStrip(G.powers, start, relicTop(), w - RUN_EDGE_INSET * 2, openRelics)
+    ? drawRelicStrip(G.powers, start, relicTop(), w - RUN_EDGE_INSET * 2, openRelics, dt)
     : undefined;
   drawArtIcon('heart', start + 11, cy, 22, C.red);
   battleFigure(`${Math.max(0, G.hp)}/${G.maxHp}`, start + 28, cy, { color: C.red, size: 20 });
@@ -114,7 +114,7 @@ export function drawRunHud(interactive: boolean, mapVisible: boolean, showMap: (
   control(home, 'home', '回到首页', interactive && canReturnHome(), requestReturnHome);
 }
 
-export function drawPassiveRelics() {
+export function drawPassiveRelics(dt = 1 / 60) {
   const { x, w } = runTopbar();
-  drawRelicStrip(G.powers, x + RUN_EDGE_INSET, relicTop(), w - RUN_EDGE_INSET * 2);
+  drawRelicStrip(G.powers, x + RUN_EDGE_INSET, relicTop(), w - RUN_EDGE_INSET * 2, undefined, dt);
 }

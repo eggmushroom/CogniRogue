@@ -10,7 +10,7 @@ import { drawArtIcon } from '../gfx/art/icons';
 import { onClick, hover, pointer, setInputLock } from '../input';
 import { groundGlow, shieldDome } from '../gfx/aura';
 import { clamp01, easeOut } from '../gfx/geom';
-import { battleArrival, CARD_TRANSFER_MS, questionEntry, reduceMotion } from '../gfx/motion';
+import { advanceHover, battleArrival, CARD_TRANSFER_MS, questionEntry, reduceMotion } from '../gfx/motion';
 import * as FX from '../gfx/fx';
 import { drawEnemy as drawCreatureEnemy, drawHero as drawCreatureHero, drawHeroWard, drawEnemyWard, enemyBody, enemyWeapon, heroChest, heroWardImpact, heroWrist } from '../gfx/creatures';
 import { ENEMY_MOVEMENT } from '../gfx/foes/motion';
@@ -122,7 +122,11 @@ const foePose = (e: Foe, lunge = FX.enemyLunge(), strikeIndex = FX.enemyStrikeIn
 };
 
 // FX uses these anchors rather than tracking another copy of the rig's transforms.
-export const heroHand = () => scaledCreaturePoint(heroWrist(heroPose()), arena.heroGround);
+export const heroHand = () => {
+  const pose = heroPose();
+  const source = pose.wardSource ? heroWardImpact(pose, FX.wardMotion('hero')) : heroWrist(pose);
+  return scaledCreaturePoint(source, arena.heroGround);
+};
 export const heroHitTarget = () => scaledCreaturePoint(heroChest(heroPose()), arena.heroGround);
 export function heroWardTarget(guard?: number) {
   const pose = heroPose();
@@ -597,7 +601,7 @@ function drawHero(t: number, offset: number) {
   g.save();
   scaleAtFoot(arena.heroGround);
   groundGlow({
-    x: pose.x + pose.lunge * 58 - pose.recoil * 24, y: pose.y + 160, rx: 144, ry: 26,
+    x: pose.x, y: pose.y + 160, rx: 144, ry: 26,
     color: pose.flash > 0 ? C.red : C.gold, t, power: 0.22, phase: 0.6, motes: 0, boost: pose.flash * 0.3,
   });
   drawCreatureHero(pose);
@@ -1138,15 +1142,12 @@ function drawFanCards(fan: FanCard[], canPick: boolean, dt: number) {
   const lifted = topFirst.find(({ fx, flying }) => !flying && hoverCard(fx.shown))
     ?? topFirst.find(({ fx, last, flying }) => !flying && !!fx.hoverProgress
       && last.y < fx.shown.y && hoverCard(last));
-  // 抬起前露出的牌边留作后备命中区，盖在它上方的可见牌面仍优先。
-  if (lifted) bindHandCard(lifted.fx.shown, lifted.id, lifted.idx, lifted.fx, false);
+  // 原槽位只维持悬停。点击按实际绘制顺序注册，每张牌只有一个热区。
   for (const s of fan) {
     const home = s.fx.shown;
     const focused = s === lifted;
-    const step = dt / (focused ? .12 : .16);
-    s.fx.hoverProgress = reduceMotion() ? Number(focused)
-      : clamp01((s.fx.hoverProgress ?? 0) + (focused ? step : -step));
-    const p = easeOut(s.fx.hoverProgress);
+    const p = advanceHover(s.fx.hoverProgress ?? 0, focused, dt);
+    s.fx.hoverProgress = p;
     if (p > 0 && !s.flying) {
       const aim = liftedHandPose(home);
       s.fx.shown = {
@@ -1166,18 +1167,16 @@ function drawFanCards(fan: FanCard[], canPick: boolean, dt: number) {
 }
 
 function liftedHandPose(home: CardPose) {
-  const pose = { ...home, y: home.y - HAND.lift, rot: home.rot * 0.15, scale: home.scale * 1.09 };
-  const card = cardHitArea(pose);
-  const nearStatus = [arena.hero.x, arena.enemy.x].some(cx =>
-    card.x < cx + STATUS.w / 2 + STATUS_HAND_GAP && card.x + card.w > cx - STATUS.w / 2 - STATUS_HAND_GAP);
-  if (nearStatus) {
-    const clearance = effectTop() + EFFECT_SIZE + 2 + STATUS_HAND_GAP;
-    const y = pose.y + Math.max(0, clearance - card.y);
-    const bottom = viewport.y + viewport.h - HAND_BOTTOM;
-    if (y > home.y || y + handReach(pose.rot) * pose.scale > bottom) return home;
-    pose.y = y;
-  }
-  return pose;
+  const zoom = 1.18;
+  const reach = (STATUS.w + HAND.w * zoom) / 2 + STATUS_HAND_GAP;
+  const nearBar = Math.min(Math.abs(home.x - arena.hero.x), Math.abs(home.x - arena.enemy.x)) < reach;
+  // 空间富余时给状态图标留一行；窄处以血条为界，至少保留可用的抬升空间。
+  const top = home.y - HAND.h / 2;
+  const aboveHand = Math.max(0, top - arena.statusTop - STATUS.trackH - STATUS_HAND_GAP);
+  const room = nearBar ? Math.max(Math.min(aboveHand, 32), top - effectTop() - EFFECT_SIZE - 2) : Infinity;
+  const scale = Math.min(zoom, 1 + room / HAND.h);
+  const lift = Math.min(HAND.lift, room - (scale - 1) * HAND.h / 2);
+  return { x: home.x, y: home.y - lift, rot: 0, scale };
 }
 
 function queueStamp(line: Combo | null, order: number) {

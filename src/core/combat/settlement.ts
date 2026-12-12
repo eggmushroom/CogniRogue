@@ -14,6 +14,7 @@ import type { StrikeOpts } from './strike';
 import { drawCards } from './deck';
 import { FOE_IMPACT_MS, FOE_RECOVERY_MS, FOE_STRIKE_GAP_MS } from './foe-timing';
 import { heroStrikeTiming } from './hero-timing';
+import { attackForCard } from './hero-moves';
 
 /**
  * 一次出手 = 一份 Settlement（计划）+ 一个执行器（settle）。
@@ -276,10 +277,10 @@ export function settle(s: Settlement, opts: SettleOpts = {}) {
 
   const last = s.hits.length - 1;
   const foeAttack = s.target === 'hero' && s.hits.length > 0;
-  const timing = heroStrikeTiming(s.eff, s.hits.length);
-  const segmentDelay = foeAttack ? FOE_STRIKE_GAP_MS : timing.gap;
-  const impactDelay = foeAttack ? FOE_IMPACT_MS : hasHits ? timing.impact : 0;
+  let lastImpact = 0;
   if (hasHits || foeAttack) {
+    const { move } = attackForCard(s.id, s.eff);
+    let nextStart = 0;
     let guardLeft = s.guardCap ?? G.block;
     const totalAbsorbed = s.hits.reduce((n, h) => n + h.absorbed, 0);
     s.hits.forEach((h, i) => {
@@ -309,7 +310,10 @@ export function settle(s: Settlement, opts: SettleOpts = {}) {
         }
         if (i === last) checkPending();
       };
-      const delay = i * segmentDelay;
+      const delay = nextStart;
+      const beat = foeAttack ? { gap: FOE_STRIKE_GAP_MS, impact: FOE_IMPACT_MS } : heroStrikeTiming(move, s.hits.length, i);
+      nextStart += beat.gap;
+      lastImpact = delay + beat.impact;
       const windup = () => {
         if (foeAttack) {
           emit({ t: 'enemyWindup', n: h.dealt, absorbed: h.absorbed,
@@ -320,7 +324,7 @@ export function settle(s: Settlement, opts: SettleOpts = {}) {
         }
       };
       if (delay) after(delay, windup); else windup();
-      after(delay + impactDelay, land);
+      after(lastImpact, land);
     });
   }
 
@@ -349,5 +353,5 @@ export function settle(s: Settlement, opts: SettleOpts = {}) {
   const { blk, heal, hurt } = s.budget;
   if (s.wrong && !hasHits && blk <= 0 && heal <= 0 && hurt <= 0) return finish();
   const tail = opts.finishDelay ?? (foeAttack ? FOE_RECOVERY_MS : hasHits ? 60 : s.wrong ? 220 : 140);
-  after(Math.max(last * segmentDelay, 0) + impactDelay + tail, finish);
+  after(lastImpact + tail, finish);
 }

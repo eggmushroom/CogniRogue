@@ -1,36 +1,20 @@
-import { baseIdOf } from '../core/cards/registry';
-import type { CardId, Eff } from '../core/model/types';
 import { g } from './canvas';
 import { clamp01 } from './geom';
+import type { HeroMove, RangedMove } from '../core/combat/hero-moves';
 import { PRINT, withAlpha } from './theme';
 
-export type RangedMove = 'lightning' | 'laser' | 'volley' | 'data' | 'matrix';
-export type HeroMove = RangedMove | 'drive' | 'lift' | 'hammer' | 'draw';
-export const rangedInk = { lightning: '#78d6c9', laser: '#f17b57', volley: '#efb34e', data: '#79dfb4', matrix: '#9bc5f5' };
-export const isRanged = (move: HeroMove): move is RangedMove => move in rangedInk;
-
-// 用基础 ID 识别攻击；同为连击的三缸活塞、双击护架仍然是近身动作。
-const byCard: Partial<Record<CardId, HeroMove>> = {
-  'base:heavy': 'lightning', c02: 'lightning', c16: 'lightning', c25: 'lightning', c28: 'lightning',
-  c41: 'lightning', c57: 'lightning', c83: 'lightning', c89: 'lightning',
-  c08: 'volley', c21: 'volley', c48: 'volley', c63: 'volley', c68: 'volley', c71: 'volley',
-  c76: 'volley', c90: 'volley', c94: 'volley', c98: 'volley', c107: 'volley', c114: 'volley',
-  c84: 'laser', c32: 'laser', c18: 'data', c50: 'data', c70: 'data', c109: 'data',
-  c56: 'matrix', c102: 'matrix', c111: 'matrix', c113: 'matrix',
-  c26: 'hammer', c36: 'hammer', c37: 'hammer', c86: 'hammer', c88: 'hammer',
-  c06: 'lift', c10: 'lift', c47: 'lift', c80: 'lift',
+export const rangedInk: Record<RangedMove, string> = {
+  pulse: '#65d9ed', lightning: '#78d6c9', laser: '#f17b57', volley: '#efb34e', probe: '#94e6c9',
+  heat: '#ff793c', reflect: '#96e5ff', data: '#79dfb4', matrix: '#9bc5f5',
 };
-
-// 不读取伤害、连击数或出牌顺序。精炼和追加段使用同一招式。
-export function moveForCard(card: CardId | null | undefined, kind: Eff): HeroMove {
-  const id = card ? baseIdOf(card) : '';
-  return byCard[id] ?? (kind === 'pierce' ? 'laser' : kind === 'drain' ? 'draw' : 'drive');
-}
+export const isRanged = (move: HeroMove): move is RangedMove => move in rangedInk;
+export const sustained = (move: HeroMove) => isRanged(move) && move !== 'volley' && move !== 'probe' && move !== 'pulse';
 
 type Point = { x: number; y: number };
 interface Flight {
   a: Point; b: Point; t: number; release: number; fly: number;
   landed: boolean; seq: number; waveScale: number; absorbed: number; dmg: number;
+  scan?: boolean;
 }
 
 function shard(color: string, ...xy: number[]) {
@@ -90,8 +74,7 @@ function lightning(len: number, p: number, seq: number, weight: number, still: b
   flare(0, 0, 30 * weight, ink, sign * .25);
 }
 
-function laser(len: number, p: number, weight: number) {
-  const ink = rangedInk.laser;
+function laser(len: number, p: number, weight: number, ink: string) {
   const r = (3 + 9 * p) * weight;
   // 聚焦的扁环和细瞄线先出现，中心光束在命中时最宽。
   shard(withAlpha(ink, .24), 0, -r * 2.1, len, -r, len, r, 0, r * 2.1);
@@ -183,16 +166,42 @@ function network(p: number, ink: string) {
   }
 }
 
-function projector(ink: string) {
-  shard('#342e30', -26,-16, -6,-37, 9,-25, 9,25, -6,37, -26,16);
-  shard('#b58954', -22,-13, -7,-31, 3,-22, 3,22, -7,31, -22,13);
+function pulse(x: number, p: number, ink: string, scan: boolean) {
+  // 同一段只画一道波前，扫频沿纵轴打开。
+  const h = (scan ? 92 : 47) * (.55 + .45 * p);
+  g.translate(x, 0);
   for (const side of [-1, 1]) {
-    shard(PRINT.parchment, -20,side*15, -32,side*56, -10,side*40, -4,side*24);
-    shard(ink, -16,side*19, -25,side*48, -14,side*40, -9,side*26);
+    const y = h * side;
+    shard(withAlpha(ink, .38), 0, 0, -43, y, -122, y * .62, -182, 0);
+    shard(ink, 0, 0, -14, y * .56, -48, y, -31, y * .44, -24, 0);
+    shard(PRINT.parchment, 0, 0, -14, y * .56, -39, y * .89, -21, y * .47, -9, 0);
+    shard(ink, -32, side * 3, -144, side * 3, -64, side * 10);
   }
-  g.fillStyle = '#342e30'; g.fillRect(-11,-19,17,38);
-  g.fillStyle = ink; g.fillRect(-6,-13,10,26);
-  g.fillStyle = PRINT.parchment; g.fillRect(0,-8,5,16);
+}
+
+function probe(x: number, ink: string) {
+  g.translate(x, 0);
+  shard('#233a39', 0, 0, -47, -9, -80, -5, -80, 5, -47, 9);
+  shard(ink, 0, 0, -46, -6, -65, 0, -46, 6);
+  shard(PRINT.parchment, 0, 0, -46, -6, -65, 0);
+  g.fillStyle = ink;
+  g.fillRect(-194, -1.5, 122, 3);
+  for (const i of [0, 1, 2]) g.fillRect(-76 - i * 15, -7, 5, 14);
+}
+
+function heat(len: number, p: number, ink: string) {
+  const h = 15 + p * 14;
+  for (const side of [-1, 1]) {
+    const y = side * h;
+    shard(withAlpha(ink, .36), 0, 0, 25, y * 1.6, len, y * .36, len, 0);
+    shard(ink, 0, 0, 12, y, len, y * .21, len, 0);
+    shard('#fff0a1', 0, 0, 24, y * .52, len, 0);
+    for (let i = 0; i < 6; i++) {
+      const x = ((i + p * 2) / 6 % 1) * len;
+      const dy = y * (1.3 + .6 * Math.sin(i * 7 + p * 5));
+      shard('#ffb23f', x, dy, x - 54, dy + side * 6, x - 21, dy - side * 3);
+    }
+  }
 }
 
 export function drawRanged(s: Flight, move: RangedMove, still: boolean) {
@@ -200,8 +209,7 @@ export function drawRanged(s: Flight, move: RangedMove, still: boolean) {
   const stopped = s.absorbed > 0 && !s.dmg;
   const fade = 1 - clamp01(age / (stopped ? .042 : move === 'volley' ? .05 : .095));
   if (!fade) return;
-  const origin = move === 'laser' ? { x: s.b.x - 276, y: s.b.y - 240 }
-    : move === 'lightning' ? { x: s.b.x - 122, y: s.b.y - 282 } : s.a;
+  const origin = s.a;
   const dx = s.b.x - origin.x, dy = s.b.y - origin.y;
   const len = Math.hypot(dx, dy);
   const p = clamp01((s.t - s.release) / (s.fly - s.release));
@@ -209,10 +217,23 @@ export function drawRanged(s: Flight, move: RangedMove, still: boolean) {
   const weight = Math.min(1.32, s.waveScale);
   g.save();
   g.globalAlpha *= fade * (still ? .65 : 1);
+  if (stopped) {
+    g.beginPath();
+    g.rect(origin.x - 320, s.b.y - 640, dx + 320, 1280);
+    g.clip();
+  }
   if (move === 'data' || move === 'matrix') {
-    g.translate(s.b.x, s.b.y);
-    if (stopped) { g.beginPath(); g.rect(-320, -320, 320, 640); g.clip(); }
     const progress = still ? .62 : clamp01(s.t / s.fly);
+    g.beginPath();
+    for (const side of [-1, 1]) {
+      g.moveTo(origin.x, origin.y);
+      g.lineTo(s.b.x - 24, s.b.y + side * 90 * (1 - progress));
+    }
+    g.lineWidth = 2;
+    g.strokeStyle = withAlpha(ink, .56 * progress);
+    g.stroke();
+    flare(origin.x, origin.y, 18 * progress, ink, progress);
+    g.translate(s.b.x, s.b.y);
     if (move === 'data') dataColumns(progress, s.seq, ink);
     else network(progress, ink);
     g.restore();
@@ -220,18 +241,26 @@ export function drawRanged(s: Flight, move: RangedMove, still: boolean) {
   }
   g.translate(origin.x, origin.y);
   g.rotate(Math.atan2(dy, dx));
-  if (move === 'laser') projector(ink);
   if (s.t < s.release) {
     const charge = s.t / s.release;
-    if (move === 'laser') {
+    if (move === 'laser' || move === 'probe') {
       g.fillStyle = withAlpha(ink, .62 * charge);
       g.fillRect(0, -1, len, 2);
     }
-    if (!still && move !== 'volley') flare(0, 0, 22 * charge, ink, charge * .8);
+    if (!still && move !== 'volley') flare(0, 0, (move === 'heat' ? 40 : 26) * charge, ink, charge * .8);
   } else {
-    if (move === 'lightning') lightning(len, p, s.seq, weight, still);
-    if (move === 'laser') laser(len, p, weight);
-    if (move === 'volley') volley(len, p, s.seq, weight, still);
+    const phase = still ? 1 : p;
+    switch (move) {
+      case 'lightning': lightning(len, phase, s.seq, weight, still); break;
+      case 'laser': case 'reflect': laser(len, phase, weight, ink); break;
+      case 'volley': volley(len, phase, s.seq, weight, still); break;
+      case 'heat': heat(len, phase, ink); break;
+      case 'pulse': case 'probe':
+        g.beginPath(); g.rect(0, -130, len, 260); g.clip();
+        if (move === 'pulse') pulse(len * phase, phase, ink, !!s.scan);
+        else probe(len * phase, ink);
+        break;
+    }
     if (s.landed && !stopped && !still) flare(len, 0, (move === 'volley' ? 30 : 49) * weight, ink, s.seq + .16);
   }
   g.restore();

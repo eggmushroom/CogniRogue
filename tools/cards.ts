@@ -4,6 +4,8 @@ import type { CardAmount } from '../src/core';
 import { cardRuleOf, dynamicAmount } from '../src/core/cards/synergy';
 import { EMPTY_LINK } from '../src/core/combat/link';
 import { planCardStrike } from '../src/core/combat/strike';
+import { attackForCard, cardAttacks } from '../src/core/combat/hero-moves';
+import { heroStrikeTiming } from '../src/core/combat/hero-timing';
 
 let fails = 0;
 const ok = (cond: boolean, msg: string) => {
@@ -13,6 +15,29 @@ const ok = (cond: boolean, msg: string) => {
 
 const basics = [...new Map(BASICS.map((c) => [c.id, c])).values()];
 const cards = [...PACK.cards, ...basics];
+const attacks = cards.filter(c => c.effects.attack);
+ok([['c63', 2], ['c98', 3], ['c102', 2], ['c114', 3]].every(([id, n]) => cardAttacks[id]?.drones === n)
+  && !cardAttacks.c08?.drones && !cardAttacks['base:heavy']?.drones,
+  '编队牌按预设架数轮流出手，点射与脉冲保持本机发射');
+ok(attacks.every(c => {
+  const { move } = attackForCard(c.id, c.eff);
+  const hits = c.effects.attack!.count + 1;
+  return Array.from({ length: hits }, (_, i) => heroStrikeTiming(move, hits, i)).every(t =>
+    0 < t.windup && t.windup < t.release && t.release < t.impact && t.impact < t.gap && t.hold < t.recovery);
+}), '每段先蓄力再出手，命中后再开始下一段');
+const shot = heroStrikeTiming('volley', 3, 0);
+const heavy = heroStrikeTiming('hammer', 1, 0);
+ok(heavy.windup > shot.impact && heavy.release - heavy.windup < heavy.windup / 2
+  && heroStrikeTiming('volley', 3, 1).impact < shot.impact && heroStrikeTiming('volley', 6, 0).impact === shot.impact,
+  '重击慢蓄快放，连续射击只加速追击');
+const missing = attacks.filter(c => !cardAttacks[c.id] || attackForCard(c.id, c.eff) !== cardAttacks[c.id]
+  || attackForCard(c.id + '+', c.eff) !== cardAttacks[c.id]);
+ok(!missing.length && Object.keys(cardAttacks).length === attacks.length,
+  `每张攻击牌均有明确动作，精炼后与原牌一致（${attacks.length} 种）${missing.map(c => c.name).join('、')}`);
+ok(cardAttacks['base:heavy']?.move === 'pulse' && cardAttacks.c26?.move === 'ram'
+  && cardAttacks.c36?.move === 'bash' && ['c84', 'c32'].every(id => cardAttacks[id]?.ward && cardAttacks[id]?.move === 'reflect')
+  && ['c17', 'c70'].every(id => cardAttacks[id]?.sample && cardAttacks[id]?.move === 'probe'),
+  '脉冲、冲撞、盾击、反射和探针采样各用对应动作');
 ok(new Set(cards.map((c) => c.id)).size === cards.length
   && new Set(cards.map((c) => c.name)).size === cards.length, `牌的 ID 与名称均唯一（${cards.length} 种）`);
 ok(PACK.cards.every((c) => c.kind === 'knowledge'), '奖励卡池只有知识卡');

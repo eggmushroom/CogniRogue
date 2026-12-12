@@ -1,7 +1,10 @@
 import { fillViewport, g } from './canvas';
 import { C, CARD_PAPER, font, FONT_NUM, PRINT, withAlpha } from './theme';
 import { paperFace } from './foreground';
-import { drawRanged, isRanged, moveForCard, rangedInk, type HeroMove } from './hero-ranged';
+import { drawRanged, isRanged, rangedInk, sustained } from './hero-ranged';
+import { drawDrones, droneEmitter, type Formation } from './hero-drones';
+import { drawFlyingTool } from './hero-projectile';
+import { attackForCard, type HeroAttack, type HeroMove } from '../core/combat/hero-moves';
 import type { CardId } from '../core/model/types';
 import { drawArtIcon } from './art/icons';
 import { clamp01, easeOut } from './geom';
@@ -139,8 +142,7 @@ interface Vec { x: number; y: number }
 interface WardEdge extends Vec { rx: number; ry: number; sweep: number }
 interface WardHit { edge: () => WardEdge; breaks: boolean }
 
-interface Strike {
-  move: HeroMove;
+interface Strike extends Omit<HeroAttack, 'ward'> {
   t: number;
   windup: number;
   release: number;
@@ -172,8 +174,9 @@ interface Strike {
 const strikes: Strike[] = [];
 
 let heroAttackT = 9;
-export type { HeroMove } from './hero-ranged';
-let heroMove: HeroMove = 'drive';
+export type { HeroMove } from '../core/combat/hero-moves';
+let heroAttack: HeroAttack = { move: 'drive' };
+let formationFlight: Formation | null = null;
 let gainAge = 9;
 let gainAt: Vec = { x: 0, y: 0 };
 let gainColor: string = C.gold;
@@ -211,7 +214,28 @@ function drawGain() {
   }
   g.restore();
 }
-let heroAttackTimeScale = 1;
+let heroBeat = heroStrikeTiming('drive', 1, 0);
+// 发射反冲和受伤硬直分开。后坐沿腕、肩、膝传递，连续攻击不叠加位移。
+const reaction: Record<HeroMove, number> = {
+  drive: .68, lift: .58, hammer: .96, ram: 1, bash: .88, drill: .46, draw: 0,
+  volley: .72, pulse: .84, probe: .34, laser: .18, heat: .55, reflect: .42,
+  lightning: .25, data: 0, matrix: 0,
+};
+let impulseAge = 1;
+let impulseForce = 0;
+
+function startImpulse(move: HeroMove) {
+  impulseForce = reaction[move];
+  impulseAge = 0;
+}
+
+function impulseAt(peak: number, end: number) {
+  if (impulseAge >= end) return 0;
+  return impulseForce * (impulseAge < peak ? easeOut(impulseAge / peak)
+    : 1 - smoothProgress((impulseAge - peak) / (end - peak)));
+}
+let finalStrike = true;
+let heroReload = 0;
 let heroAttackFrom = { charge: 0, sweep: 0 };
 let heroHurtT = 9;
 let heroHurtFrom = 0.32;
@@ -287,10 +311,6 @@ export function wardMotion(target: keyof typeof ward) {
     still: reduceMotion(),
   };
 }
-const HERO_WINDUP = 0.065;
-const HERO_RELEASE = 0.108;
-const HERO_FOLLOW_THROUGH = 0.144;
-const HERO_RECOVERY = 0.295;
 
 function smoothProgress(progress: number): number {
   const k = clamp01(progress);
@@ -298,17 +318,19 @@ function smoothProgress(progress: number): number {
 }
 
 function heroAttackPose() {
-  const t = heroAttackT;
-  if (t < HERO_WINDUP) {
-    // 连击从上一挥的姿势收臂蓄力。
-    const k = smoothProgress(t / HERO_WINDUP);
-    return { charge: heroAttackFrom.charge * (1 - k) + k, sweep: heroAttackFrom.sweep * (1 - k) };
+  const t = heroAttackT * 1000;
+  const { windup, release, hold, recovery } = heroBeat;
+  if (t < windup) {
+    const k = smoothProgress(t / windup);
+    return { charge: heroAttackFrom.charge * (1 - k) + (1 - heroReload) * k,
+      sweep: heroAttackFrom.sweep * (1 - k) + heroReload * k };
   }
-  if (t < HERO_RELEASE) {
-    const k = smoothProgress((t - HERO_WINDUP) / (HERO_RELEASE - HERO_WINDUP));
-    return { charge: 1 - k, sweep: k };
+  if (t < release) {
+    const progress = smoothProgress((t - windup) / (release - windup));
+    const charge = (1 - heroReload) * (1 - progress);
+    return { charge, sweep: 1 - charge };
   }
-  return { charge: 0, sweep: 1 - smoothProgress((t - HERO_FOLLOW_THROUGH) / (HERO_RECOVERY - HERO_FOLLOW_THROUGH)) };
+  return { charge: 0, sweep: finalStrike ? 1 - smoothProgress((t - hold) / (recovery - hold)) : 1 };
 }
 
 function heroStagger() {
@@ -324,8 +346,17 @@ export function heroMotion() {
   const charge = pose.charge * (1 - stagger) * motion;
   const sweep = pose.sweep * (1 - stagger) * motion;
   const gain = gainAge >= 0.52 ? 0 : Math.sin(Math.PI * gainAge / 0.52) * motion * (1 - Math.max(stagger, charge, sweep));
-  const reach = heroMove === 'drive' ? 1.35 : heroMove === 'draw' ? .37 : isRanged(heroMove) ? .08 : .9;
-  return { charge, sweep, move: heroMove, gain, lunge: sweep * reach - charge * 0.26, stagger, recoil: Math.max(stagger, brace) };
+  const { move, ward: wardSource = false } = heroAttack;
+  const fired = heroAttackT - heroBeat.release / 1000;
+  const commanding = !!heroAttack.drones;
+  const strength = commanding ? 0 : motion * (1 - stagger);
+  const kick = strength * impulseAt(.028, .114);
+  const load = strength * impulseAt(.056, move === 'volley' ? .138 : .18);
+  const vent = !commanding && motion && fired >= 0 && fired < .18 ? fired / .18 : -1;
+  const plant = commanding ? 0 : reaction[move] * clamp01((charge + sweep) * 1.3);
+  return { charge, sweep, move, wardSource, commanding, plant, kick, load, vent, gain, released: fired >= 0,
+    lunge: commanding ? 0 : sweep * .08 - charge * (.26 - plant * .21) - load * .19,
+    stagger, recoil: Math.max(stagger, brace) };
 }
 
 export function enemyLunge(): number {
@@ -356,7 +387,7 @@ export const heroFlash = () => hFlash;
 const GUARD_DUR = 0.41;
 
 function guardPose(t: number, power: number, lunge: number, duration = GUARD_DUR) {
-  const rest = power * 0.32 * (1 - Math.max(0, lunge));
+  const rest = power * 0.32 * (1 - clamp01(lunge));
   if (t >= duration) return rest;
   const raise = Math.min(1, t / 0.09);
   const lower = Math.min(1, (duration - t) / 0.23);
@@ -410,10 +441,28 @@ export function attack(o: {
   const player = target === 'enemy';
   const enemyStyle = o.enemyStyle ?? 'slash';
   const enemyAttack = ENEMY_ATTACK[enemyStyle];
-  const timing = heroStrikeTiming(kind, o.hits ?? 1);
-  const move = moveForCard(o.card, kind);
-  const windup = HERO_WINDUP * timing.timeScale;
-  const release = player ? HERO_RELEASE * timing.timeScale : enemyAttack.release;
+  const style = attackForCard(o.card, kind);
+  const { move, scan, sample, drones } = style;
+  const seq = o.seq ?? 0;
+  const timing = heroStrikeTiming(move, o.hits ?? 1, seq);
+  if (player) {
+    heroAttackFrom = heroAttackPose();
+    heroAttack = style;
+    heroAttackT = 0;
+    heroBeat = timing;
+    finalStrike = seq + 1 >= (o.hits ?? 1);
+    heroReload = seq > 0 && isRanged(move) ? (drones ? .96 : move === 'volley' ? .86 : .6) : 0;
+    if (!drones) formationFlight = null;
+    else if (seq === 0 || !formationFlight) {
+      formationFlight = { home: { ...o.from }, count: drones, age: 0, deploy: timing.release / 1000,
+        recall: Infinity, ink: move === 'matrix' ? rangedInk.matrix : rangedInk.volley, firedAt: Array(drones).fill(-1) };
+    }
+    if (formationFlight && finalStrike) formationFlight.recall = formationFlight.age + timing.impact / 1000 + .22;
+  }
+  const team = player && drones ? formationFlight : null;
+  const follow = team ? () => droneEmitter(team, seq, reduceMotion()) : o.follow;
+  const windup = timing.windup / 1000;
+  const release = player ? timing.release / 1000 : enemyAttack.release;
   const fly = (player ? timing.impact : FOE_IMPACT_MS) / 1000;
   const raw = o.raw ?? (o.dmg ?? 0) + (o.absorbed ?? 0);
   strikes.push({
@@ -421,28 +470,23 @@ export function attack(o: {
     waveScale: player ? 1.12 : 2 - 1.28 / (1 + raw / 12),
     landed: false,
     synced: o.synced ?? false,
-    a: { ...o.from },
-    follow: o.follow ?? null,
+    a: player && follow ? follow() : { ...o.from },
+    follow: follow ?? null,
     wristTrail: player && !isRanged(move) && o.follow && !reduceMotion() ? [] : null,
     b: { ...o.to },
     followTarget: o.followTarget ?? null,
     ward: o.ward ?? null,
-    color: player && isRanged(move) ? rangedInk[move] : o.color ?? C.gold,
+    color: player && isRanged(move) ? rangedInk[move] : player && move === 'bash' ? PRINT.ward : o.color ?? C.gold,
     dmg: o.dmg ?? 0,
     absorbed: o.absorbed ?? 0,
     target,
-    kind, enemyStyle, move,
-    arc: player ? isRanged(move) ? 0 : { drive: 0, lift: -108, hammer: 140, draw: 68 }[move]
+    kind, enemyStyle, move, scan, sample, drones,
+    arc: player ? isRanged(move) ? 0 : { drive: 0, lift: -108, hammer: 140, draw: 68, ram: 0, bash: 0, drill: 0 }[move]
       : (o.seq ?? 0) % 2 ? -enemyAttack.arc * 1.6 : enemyAttack.arc,
     seq: o.seq ?? 0,
     blocked: o.blocked ?? false,
   });
-  if (player) {
-    heroAttackFrom = heroAttackPose();
-    heroMove = move;
-    heroAttackT = 0;
-    heroAttackTimeScale = timing.timeScale;
-  } else {
+  if (!player) {
     eLungeFrom = enemyLunge();
     eStrikePreviousIndex = enemyStrikeIndex();
     eStrikeStyle = enemyStyle;
@@ -472,8 +516,29 @@ function contactPrint(s: Strike) {
   const direction = headingAt(s, 1);
   const size = Math.min(s.waveScale, 1.45);
   switch (style) {
-    case 'lightning': case 'laser': case 'volley': case 'data': case 'matrix':
-      ring(x, y, s.color, style === 'volley' ? 24 : 56, .15, true);
+    case 'volley': case 'probe': case 'laser': case 'reflect': case 'drill':
+      slash(x, y, direction, s.color, style === 'volley' ? 74 : style === 'probe' ? 135 : 195);
+      ring(x, y, PRINT.parchment, style === 'drill' ? 51 : 24, .13, true);
+      break;
+    case 'lightning':
+      for (const offset of [-1, .3, 1.3]) slash(x, y, direction + offset, s.color, 102);
+      break;
+    case 'heat':
+      burst(x, y, '#ffbb5e', 15, { angle: -1.5, spread: 1.7, speed: 360, size: 5, grav: -150, life: .32 });
+      ring(x, y, s.color, 63, .2);
+      break;
+    case 'data':
+      burst(x, y, s.color, 12, { angle: Math.PI / 2, spread: .8, speed: 295, size: 5, life: .22 });
+      break;
+    case 'matrix':
+      for (let i = 0; i < 6; i++) {
+        burst(x, y, s.color, 2, { angle: i * Math.PI / 3, spread: .05, speed: 295, size: 5, life: .22 });
+      }
+      break;
+    case 'ram': case 'bash':
+      ring(x, y, s.color, 93, .21, true);
+      slash(x, y, direction + Math.PI / 2, PRINT.parchment, 155);
+      burst(x, y, s.color, 12, { angle: direction, spread: .8, speed: 520, size: 7, life: .24 });
       break;
     case 'drive': case 'thrust':
       slash(x, y, direction, PRINT.parchment, 160 * size);
@@ -534,8 +599,8 @@ function land(s: Strike, breaksWard = false) {
     eFlash = stopped ? 0 : 1;
     if (stopped) ring(x, y, PRINT.ward, 44, .19, true);
     if (moving && s.dmg > 0) {
-      const angle = s.move === 'lift' ? -1.12 : s.move === 'hammer' || s.move === 'lightning' ? 1.18
-        : s.move === 'laser' ? .72 : s.move === 'data' ? Math.PI / 2 : headingAt(s, 1);
+      const angle = s.move === 'lift' ? -1.12 : s.move === 'hammer' ? 1.18
+        : s.move === 'data' ? Math.PI / 2 : headingAt(s, 1);
       burst(x, y, PRINT.parchment, 6 + Math.round(weight * 8), {
         angle, spread: 1.2, speed: 420 + 260 * weight, size: 3.4, life: 0.19, grav: 320,
       });
@@ -663,6 +728,10 @@ export function enemyStrike(o: {
 }
 
 function releaseSound(s: Strike) {
+  if (s.target === 'enemy' && (s.dmg || s.absorbed)) {
+    if (s.drones && formationFlight) formationFlight.firedAt[s.seq % s.drones] = formationFlight.age;
+    else startImpulse(s.move);
+  }
   if (s.dmg > 0 || s.absorbed > 0) playRelease(s.target === 'enemy', s.move, s.enemyStyle, s.dmg + s.absorbed, s.seq);
 }
 
@@ -729,8 +798,13 @@ export function enemyAct(o: EnemyActSpec): number {
 /* ── 更新与绘制 ───────────────────────────────────────────── */
 
 export function update(dt: number) {
+  if (formationFlight) {
+    formationFlight.age += dt;
+    if (formationFlight.age >= formationFlight.recall) formationFlight = null;
+  }
+  impulseAge = Math.min(1, impulseAge + dt);
   gainAge = Math.min(9, gainAge + dt);
-  heroAttackT = Math.min(9, heroAttackT + dt / heroAttackTimeScale);
+  heroAttackT = Math.min(9, heroAttackT + dt);
   heroHurtT = Math.min(9, heroHurtT + dt);
   heroBraceT = Math.min(9, heroBraceT + dt);
   heroWardHitT = Math.min(9, heroWardHitT + dt);
@@ -759,15 +833,18 @@ export function update(dt: number) {
     if (s.synced && !s.landed) s.t = Math.min(s.t, s.fly);
     const release = before < s.release && s.t >= s.release;
     if (!s.landed) {
+      if (s.followTarget) s.b = s.followTarget();
       if (s.follow) {
         if (s.wristTrail && before < s.windup && s.t >= s.windup) s.wristTrail.push(s.a);
         s.a = s.follow();
-        if (s.wristTrail && s.t >= s.windup) s.wristTrail.push(s.a);
+        if (s.wristTrail && s.t >= s.windup) {
+          s.wristTrail.push(s.a);
+          if (s.wristTrail.length > 5) s.wristTrail.shift();
+        }
       }
-      if (s.followTarget) s.b = s.followTarget();
     }
     if (release) {
-      s.follow = null;
+      if (s.target !== 'enemy' || !sustained(s.move)) s.follow = null;
       releaseSound(s);
     }
     if (!s.synced && !s.landed && s.t >= s.fly) { s.landed = true; land(s); }
@@ -837,35 +914,8 @@ function paperShape(ink: string, ...points: number[]) {
 function drawFold(move: HeroMove, ink: string, p: number) {
   const paper = PRINT.parchment;
   switch (move) {
-    case 'drive':
-      paperShape(ink, 0, 0, -106, -19, -73, 0, -106, 17);
-      paperShape(paper, 0, 0, -94, -13, -73, 0);
-      paperShape(paper, -32, 1, -166, -2, -82, 4);
-      for (const side of [-1, 1]) paperShape(ink, -65, side * 20, -145, side * 22, -98, side * 17);
-      break;
-    case 'lift':
-      // 从手腕下方兜起，外沿留一道窄的纸白。
-      g.rotate(-.24 - p * .25);
-      g.beginPath();
-      g.moveTo(-14, -70);
-      g.quadraticCurveTo(30, 23, -109, 64);
-      g.quadraticCurveTo(-23, 13, -14, -70);
-      g.fillStyle = ink;
-      g.fill();
-      g.beginPath();
-      g.moveTo(-14, -70);
-      g.quadraticCurveTo(30, 23, -109, 64);
-      g.quadraticCurveTo(12, 14, -14, -70);
-      g.fillStyle = paper;
-      g.fill();
-      paperShape(paper, -41, -8, -64, 25, -108, 46);
-      break;
-    case 'hammer':
-      g.rotate(.12 + p * .34);
-      paperShape(ink, 0, -31, 0, 29, -31, 44, -111, 8, -80, 2, -128, -38, -54, -25, -77, -50);
-      paperShape(paper, 0, -31, 0, 29, -12, 32, -16, -34);
-      paperShape(paper, -16, -34, -12, -24, -77, -50);
-      paperShape(paper, -28, 20, -32, 30, -111, 8);
+    case 'ram': case 'bash': case 'drill': case 'drive': case 'lift': case 'hammer':
+      drawFlyingTool(move, p, reduceMotion());
       break;
     case 'draw':
       g.translate(-24, 0);
@@ -885,7 +935,7 @@ function drawFold(move: HeroMove, ink: string, p: number) {
   }
 }
 
-// 汲取确实打进生命后，沿下弧把纸屑收回出手点；全挡时不会穿盾。
+// 汲取和探针采样沿下弧回流；全挡时不会穿盾。
 function drawReturn(s: Strike) {
   const age = s.t - s.fly;
   for (let i = 0; i < 3; i++) {
@@ -904,9 +954,9 @@ function drawReturn(s: Strike) {
 }
 
 function drawHeroArc(s: Strike) {
-  if (s.landed && s.kind === 'drain' && s.dmg > 0 && !reduceMotion()) drawReturn(s);
+  if (s.landed && (s.kind === 'drain' || s.sample) && s.dmg > 0 && !reduceMotion()) drawReturn(s);
   if (isRanged(s.move)) return drawRanged(s, s.move, reduceMotion());
-  const trailFade = 1 - clamp01((s.t - s.release) / 0.075);
+  const trailFade = 1 - clamp01((s.t - s.release) / .075);
   if (s.wristTrail && s.wristTrail.length > 1 && trailFade > 0) {
     const first = s.wristTrail[0];
     const last = s.wristTrail[s.wristTrail.length - 1];
@@ -929,7 +979,7 @@ function drawHeroArc(s: Strike) {
   if (fade <= 0) return;
   const p = clamp01((s.t - s.release) / (s.fly - s.release));
   const progress = p * (1.25 - 0.25 * p);
-  for (let i = reduceMotion() ? 0 : 2; i >= 0; i--) {
+  for (let i = !reduceMotion() && s.move === 'draw' ? 2 : 0; i >= 0; i--) {
     const u = progress - i * .115;
     if (u < 0) continue;
     const at = bezPath(s, u);
@@ -1124,6 +1174,7 @@ function drawWardBreak({ edge, age }: NonNullable<typeof heroWardBreak>) {
 
 export function draw() {
   g.save();
+  if (formationFlight) drawDrones(formationFlight, reduceMotion());
 
   for (const s of strikes) {
     if (s.target === 'enemy') drawHeroArc(s);
@@ -1231,8 +1282,12 @@ export function clearFx() {
   poseT = 9;
   heroAttackT = 9;
   gainAge = 9;
-  heroMove = 'drive';
-  heroAttackTimeScale = 1;
+  heroAttack = { move: 'drive' };
+  formationFlight = null;
+  impulseAge = 1;
+  impulseForce = 0;
+  finalStrike = true;
+  heroReload = 0;
   heroAttackFrom = { charge: 0, sweep: 0 };
   heroHurtT = 9;
   heroHurtFrom = 0.32;

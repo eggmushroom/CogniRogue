@@ -339,8 +339,8 @@ function frame(now: number) {
     if (layer === 'backdrop') drawSceneScrim();
     if (layer === 'covered') drawSceneScrim(.69);
     // 单件鉴赏保留原场景，连同顶栏一起压到遮罩下，不让切换地图或出牌穿透。
-    if (inspecting && (battle || map)) drawRunHud(false, map, showMap);
-    if (passiveRelics) drawPassiveRelics();
+    if (inspecting && (battle || map)) drawRunHud(false, map, showMap, true, true, dt);
+    if (passiveRelics) drawPassiveRelics(dt);
     drawTransition(() => inputScope(0, 0, navigationReady, () => {
       // 浮层不跟屏幕震动；只跟随导航位移，同时移动对应热区。
       if (!mapOverReward) drawOverlay(t, quizEntry, age, showLibraryTools);
@@ -354,7 +354,7 @@ function frame(now: number) {
   drawRunWipe(RUN_HUD_HEIGHT);
   if (!inspecting && showHud) {
     drawRunHud(navigationReady && !exitLocked && !combatHold, map, showMap,
-      battle || map, layer !== 'covered' && !passiveRelics);
+      battle || map, layer !== 'covered' && !passiveRelics, dt);
   }
   if (!closing && battle && layer === 'full' && !inspecting) drawBattleTooltip();
   // 只留背景时不画残留特效，但按 4 倍速散掉：关掉面板时画面已经是干净的。
