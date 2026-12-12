@@ -284,16 +284,29 @@ function mechLimb({ root, joint: mid, tip }: Limb, m: Material, width: number, f
   joint(root.x, root.y, 5.2 * width, far);
 }
 
-/** 带减速箱的前臂，末端是两片短夹爪和光弧发射口。 */
+/** 钳口收入前臂后露出的腕座，拳头或钻头离手后仍留在腕轴上。 */
+function drawWristSocket(fold: number, ink: string) {
+  const { steel, bronze } = MAT;
+  layer(0, 0, 0, () => {
+    cut('M-6 -5 L-2 -8 H8 L12 -5 V5 L8 8 H-2 L-6 5Z', steel[1], steel[3], 1, .16);
+    cut('M-3 -6 L0 -8 H3 V8 H0 L-3 6Z', bronze[2], bronze[4], .8, .12);
+    line('M-5 -3 H-3 M-5 3 H-3', steel[3], .9);
+    cut('M9 -7 Q16 0 9 7 Q2 0 9 -7Z', steel[0], bronze[4], 1.2, 0);
+    inkAccent('M9 -4 Q12 0 9 4 Q6 0 9 -4Z', ink, .85);
+  }, fold, fold);
+}
+
 function drawClawTool({ reach, deploy, head, ink, scanner, released }: ReturnType<typeof heroTool>) {
   const bronze = MAT.bronze, steel = MAT.steel;
-  // 伸缩杆藏在两片钳口之间，爪尖随锁环合拢。
+  // 装载头与腕座相接，离手后不再绘制伸缩杆。
+  if (head && released) return;
+  const socketEnd = head ? 5 + 10 * deploy : reach;
   layer(4, 0, 0, () => {
     cut('M0 -4 H18 V4 H0Z', steel[1], steel[3], .8, .1);
     line('M0 -2 H18', P.parchment, 1.1);
-  }, head ? .6 : (reach - 4) / 18, deploy);
+  }, (socketEnd - 4) / 18, deploy);
   if (head) {
-    if (!released) layer(reach, 0, 0, () => drawToolHead(head), .36 * deploy, .36 * deploy);
+    layer(reach, 0, 0, () => drawToolHead(head), .36 * deploy, .36 * deploy);
     return;
   }
   layer(reach, 0, 0, () => {
@@ -309,7 +322,7 @@ function drawClawTool({ reach, deploy, head, ink, scanner, released }: ReturnTyp
   }, deploy, deploy);
 }
 
-function heroArm({ root, joint: elbow, tip }: Limb, far: boolean, power: number, tool?: ReturnType<typeof heroTool>) {
+function heroArm({ root, joint: elbow, tip }: Limb, far: boolean, power: number, fold: number, tool?: ReturnType<typeof heroTool>) {
   const steel = MAT.steel;
   const bronze = MAT.bronze;
   const metal = steel[far ? 1 : 2];
@@ -334,11 +347,19 @@ function heroArm({ root, joint: elbow, tip }: Limb, far: boolean, power: number,
   layer(tip.x, tip.y, tool?.axis ?? angle, () => {
     const slit = 'M3 -1.6 L7 -1.6 L7 1.6 L3 1.6Z';
     cut('M-4 -4 L2 -5 L6 -2 L6 2 L2 5 L-4 4Z', steel[0], edge, 0.9, 0.16);
-    if (tool?.deploy) drawClawTool(tool);
-    const jaw = (tool?.deploy ?? 0) * (tool?.head && !tool.released ? .18 : -.24);
-    layer(0, 0, jaw, () => cut('M-2 -4 L1 -8 L8 -9 L14 -6 L12 -2 L9 -5 L3 -4 L1 -1Z',
-      bronze[far ? 1 : 2], bronze[far ? 2 : 4], 0.9, 0.16));
-    layer(0, 0, -jaw, () => cut('M-1 3 L3 3 L8 6 L12 3 L14 6 L10 10 L4 10 L0 7Z', metal, edge, 0.9, 0.16));
+    if (fold < 1) {
+      const open = Math.sin(fold * Math.PI) * .5;
+      layer(-5 * fold, 0, 0, () => {
+        layer(0, 0, -open, () => cut('M-2 -4 L1 -8 L8 -9 L14 -6 L12 -2 L9 -5 L3 -4 L1 -1Z',
+          bronze[far ? 1 : 2], bronze[far ? 2 : 4], 0.9, 0.16));
+        layer(0, 0, open, () => cut('M-1 3 L3 3 L8 6 L12 3 L14 6 L10 10 L4 10 L0 7Z', metal, edge, 0.9, 0.16));
+      }, 1 - fold, 1 - .72 * fold);
+    }
+    if (fold > 0) {
+      drawWristSocket(fold, tool?.ink ?? P.ward);
+      if (tool?.deploy) drawClawTool(tool);
+      return;
+    }
     cut(slit, steel[0], P.ink, 0);
     inkAccent(slit, '#a7cfb7', power);
   }, far ? 0.82 : 1, far ? 0.82 : 1);
@@ -639,6 +660,9 @@ export function drawHero(o: HeroPose) {
   // 答错时发射器和目镜暂时变暗。
   const eye = 1 - o.flash * 0.65;
   const strike = clamp01(0.25 + o.charge * 0.72 + o.sweep * 0.44 + o.gain * 0.75) * eye;
+  // 蓄力和出手交接时不重复伸钳，只有实际装载部件的手臂换装。
+  const fold = clamp01((o.charge + o.sweep) * 1.6);
+  const tool = heroTool(o, j);
   const bronze = MAT.bronze;
   const steel = MAT.steel;
   const ceramic = MAT.paper;
@@ -652,7 +676,7 @@ export function drawHero(o: HeroPose) {
   drawPaperCutout(o, r, () => {
     layer(r.x, r.y, 0, () => drawHeroLeg(farLeg, true), r.scale, r.scale);
     heroBodyLayer(r, j, () => {
-      heroArm(j.guardArm, true, 0.12 + o.guard * 0.55);
+      heroArm(j.guardArm, true, 0.12 + o.guard * 0.55, o.wardSource ? fold : 0);
 
       drawHeroEngine(o.t, j.idleMotion, o.charge, o.sweep);
 
@@ -689,7 +713,7 @@ export function drawHero(o: HeroPose) {
       });
     });
     layer(r.x, r.y, 0, () => drawHeroLeg(nearLeg, false), r.scale, r.scale);
-    heroBodyLayer(r, j, () => heroArm(j.attackArm, false, strike, heroTool(o, j)));
+    heroBodyLayer(r, j, () => heroArm(j.attackArm, false, strike, tool.deploy ? fold : 0, tool));
   }, { pad: 0.95 });
 }
 
