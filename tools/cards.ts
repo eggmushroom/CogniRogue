@@ -27,9 +27,23 @@ ok(attacks.every(c => {
 }), '每段先蓄力再出手，命中后再开始下一段');
 const shot = heroStrikeTiming('volley', 3, 0);
 const heavy = heroStrikeTiming('hammer', 1, 0);
-ok(heavy.windup > shot.impact && heavy.release - heavy.windup < heavy.windup / 2
+ok(heavy.windup > shot.windup && heavy.release - heavy.windup < heavy.windup / 2
   && heroStrikeTiming('volley', 3, 1).impact < shot.impact && heroStrikeTiming('volley', 6, 0).impact === shot.impact,
   '重击慢蓄快放，连续射击只加速追击');
+const laser = heroStrikeTiming('laser', 3, 0);
+const follow = heroStrikeTiming('laser', 3, 1);
+ok(shot.windup >= 220 && shot.release - shot.windup >= 70 && laser.release - laser.windup >= 200
+  && laser.gap + follow.impact - laser.impact === 92 && follow.gap === 92,
+  '点射先架稳，激光先聚能，编队错峰命中');
+ok(!attackForCard('c67', 'pierce', 1).drones && [2, 3, 4, 6].every(hits =>
+  attackForCard('c105+', 'pierce', hits).drones === Math.min(4, hits))
+  && attackForCard('c113', 'pierce', 3).ward === true && !cardAttacks.c105?.drones,
+  '单束从本机发射，多束按实际段数编队，精炼不改原牌配置');
+ok([['c24', 3], ['c24+', 4], ['c24+', 6]].every(([id, hits]) => {
+  const style = attackForCard(String(id), 'drain', Number(hits));
+  return style.siphon && style.move === 'laser' && style.drones === Math.min(Number(hits), 4);
+}) && !cardAttacks.c105?.siphon && ['c60', 'c66', 'c77'].every(id => cardAttacks[id]?.move === 'draw'),
+  '再生连击按段数编队汲取，普通激光与其他回收牌保持原动作');
 const missing = attacks.filter(c => !cardAttacks[c.id] || attackForCard(c.id, c.eff) !== cardAttacks[c.id]
   || attackForCard(c.id + '+', c.eff) !== cardAttacks[c.id]);
 ok(!missing.length && Object.keys(cardAttacks).length === attacks.length,

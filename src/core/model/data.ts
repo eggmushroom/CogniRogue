@@ -293,8 +293,7 @@ export const POWERS: PowerDef[] = [
   {
     id: 'mend', name: '修书胶', color: '#b89978',
     scope: 'always',
-    // 复习点是固定 45 点，这一张加到 55。是加 10 点，不是乘 1.18。
-    card: '复习点多回 10 点生命',
+    card: '在营地休息时额外回复 10 点生命',
   },
 
   /* ── 常驻：每张牌、每一击 ── */
@@ -396,9 +395,8 @@ export const POWERS: PowerDef[] = [
   {
     id: 'atlas', name: '地图册', color: '#8c98a4',
     scope: 'stage',
-    card: '每幕第一次复习，额外回复 15 点生命',
-    // 它和复习本身的回复合成一个总量再一次给出，不是"另给 15 点血"。
-    desc: '和复习的回复算在一起，血满了剩下的就没了。',
+    card: '每幕首次在营地休息时额外回复 15 点生命',
+    desc: '与休息的回复量合并计算，不超过生命上限。',
   },
 
   /* ── 整局一次 ── */
@@ -681,7 +679,7 @@ export function mechNote(e: Foe): string | null {
 export const NODE_META: Record<NodeType, { k: string; color: string }> = {
   fight: { k: '战斗', color: '#b77a5c' },
   elite: { k: '精英', color: '#c66562' },
-  rest: { k: '复习', color: '#62c3be' },
+  rest: { k: '营地', color: '#62c3be' },
   event: { k: '事件', color: '#9378e3' },
   shop: { k: '商店', color: '#97c193' },
   boss: { k: '首领', color: '#d2ae62' },

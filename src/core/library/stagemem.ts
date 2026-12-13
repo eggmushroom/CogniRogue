@@ -13,10 +13,8 @@ const RECOVERY_KEY = 'cognirogue.study-recovery.v3';
 
 export const ANSWER_RUN_LIMIT = 50;
 
-type NewAnswerRecord = Omit<AnswerRecordBase, 'id' | 'archived'> & (
-  | { type: 'answer'; right: boolean; choice: number; refill?: boolean; review?: boolean; answeredAt?: number; cycleAt?: number }
-  | { type: 'reset' }
-);
+type Attempt = Extract<AnswerRecord, { type: 'answer' }>;
+type NewAnswerRecord = Omit<Attempt, 'id' | 'archived'> | (Omit<AnswerRecordBase, 'id' | 'archived'> & { type: 'reset' });
 
 const REVIEW_DAYS = [1, 3, 7] as const;
 const DAY_MS = 86_400_000;
@@ -124,7 +122,7 @@ function persist(change: Parameters<StudyStore['update']>[0]) {
 }
 
 function applyRecord(record: AnswerRecord | ProgressEvent) {
-  if (record.type === 'archive') return;
+  if (record.type === 'archive' || ('historyOnly' in record && record.historyOnly)) return;
   memoryRevision++;
   const e = stageMemOf(record.topic, record.bankId);
   if (record.type === 'reset') {
@@ -237,7 +235,7 @@ function appendRecord(record: NewAnswerRecord) {
   const remove = standaloneHistory && record.runId
     && (record.runId !== previous?.runId || record.bankId !== previous.bankId)
     ? pruneStandaloneHistory() : undefined;
-  persist({ put: [entry], remove, progress: {
+  persist({ put: [entry], remove, progress: entry.type === 'answer' && entry.historyOnly ? undefined : {
     bankId: record.bankId, topic: record.topic, qid: record.qid, entry: stageMemOf(record.topic, record.bankId),
   } });
 }
@@ -264,14 +262,19 @@ export function markAnswersUploaded(events: Array<{ id: string; archived: boolea
   persist({ remove });
 }
 
+/** 无尽测试重答只进回看，不计入掌握度、复习周期或补题。 */
+export function recordRetry(a: Pick<Attempt, 'qid' | 'right' | 'choice' | 'optionOrder'>, topic: string) {
+  appendRecord({ ...a, bankId: runMemoryBank(), runId: G.runId, type: 'answer', topic, historyOnly: true });
+}
+
 /** 每次作答都更新掌握统计，并排队同步。 */
-export function recordAnswer(a: { stageTopic: string; qid: string; right: boolean; choice: number; refill?: boolean }) {
+export function recordAnswer(a: Pick<Attempt, 'qid' | 'right' | 'choice' | 'optionOrder' | 'refill'> & { stageTopic: string }) {
   const bankId = runMemoryBank();
   const answeredAt = Date.now();
   const progress = questionProgress(a.stageTopic, a.qid, bankId, answeredAt);
   const review = hasMastered(progress);
   appendRecord({ bankId, runId: G.runId || undefined,
-    type: 'answer', topic: a.stageTopic, qid: a.qid, right: a.right, choice: a.choice,
+    type: 'answer', topic: a.stageTopic, qid: a.qid, right: a.right, choice: a.choice, optionOrder: a.optionOrder,
     answeredAt, ...(review ? { review } : {}), ...(progress?.cycleAt == null ? {} : { cycleAt: progress.cycleAt }),
     ...(a.refill ? { refill: true } : {}) });
 }

@@ -1,7 +1,7 @@
 import { fillViewport, g } from './canvas';
 import { C, CARD_PAPER, font, FONT_NUM, PRINT, withAlpha } from './theme';
 import { paperFace } from './foreground';
-import { drawRanged, isRanged, rangedInk, sustained } from './hero-ranged';
+import { drawRanged, drawSiphon, isRanged, rangedInk, SIPHON_TAIL, sustained } from './hero-ranged';
 import { drawDrones, droneEmitter, type Formation } from './hero-drones';
 import { drawFlyingTool } from './hero-projectile';
 import { attackForCard, type HeroAttack, type HeroMove } from '../core/combat/hero-moves';
@@ -10,8 +10,8 @@ import { drawArtIcon } from './art/icons';
 import { clamp01, easeOut } from './geom';
 import { reduceMotion } from './motion';
 import { playBattleSound, playRelease } from './battle-audio';
-import { ENEMY_ATTACK, type EnemyAttackStyle } from './foes/motion';
-import { FOE_IMPACT_MS, FOE_JAM_GAP_MS, FOE_RECOVERY_MS, foeActionTime } from '../core/combat/foe-timing';
+import { ENEMY_ATTACK, enemyAttackTiming, type EnemyAttackStyle } from './foes/motion';
+import { FOE_JAM_GAP_MS, foeActionTime } from '../core/combat/foe-timing';
 import { heroStrikeTiming } from '../core/combat/hero-timing';
 import type { CardCommit } from '../core/infra/events';
 
@@ -23,7 +23,7 @@ import type { CardCommit } from '../core/infra/events';
 interface Particle {
   x: number; y: number; vx: number; vy: number;
   life: number; max: number; size: number;
-  color: string; grav: number; drag: number; shape: 'chip' | 'spark' | 'ring' | 'shield';
+  color: string; grav: number; drag: number; shape: 'chip' | 'spark' | 'ring';
   /** 细线环：默认环是 3–8px 的粗圈，护盾类演出用 1px 才不抢画面。 */
   thin?: boolean;
 }
@@ -127,20 +127,13 @@ export function slash(x: number, y: number, angle: number, color = '#fff6e0', le
   slashes.push({ x, y, angle, life: 0.26, max: 0.26, len, color, width: 10 });
 }
 
-function shieldPrint(x: number, y: number, size: number) {
-  if (particles.length >= MAX_P) return;
-  particles.push({ x, y, vx: 0, vy: 0, life: 0.44, max: 0.44, size,
-    color: PRINT.ward, grav: 0, drag: 1, shape: 'shield' });
-}
-
 /* ── 打击 ── */
 /* 蓄力 → 冲出 → 光弧 → 命中 → 击退。战斗内的命中由结算事件同步。 */
 
 export type StrikeKind = 'strike' | 'pierce' | 'guard' | 'drain' | 'chain' | 'focus';
 
 interface Vec { x: number; y: number }
-interface WardEdge extends Vec { rx: number; ry: number; sweep: number }
-interface WardHit { edge: () => WardEdge; breaks: boolean }
+interface WardHit { edge: () => Vec; breaks: boolean }
 
 interface Strike extends Omit<HeroAttack, 'ward'> {
   t: number;
@@ -157,6 +150,7 @@ interface Strike extends Omit<HeroAttack, 'ward'> {
   wristTrail: Vec[] | null;
   b: Vec;
   followTarget: (() => Vec) | null;
+  siphonTo?: () => Vec;
   ward: WardHit | null;
   color: string;
   dmg: number;
@@ -242,7 +236,7 @@ let heroHurtFrom = 0.32;
 let heroBraceT = 9;
 let eLungeT = 9;
 let eLungeFrom = 0;
-let eStrikeStyle: EnemyAttackStyle = 'slash';
+let enemyBeat = enemyAttackTiming('slash', 0);
 let eStrikeIndex = 0;
 let eStrikePreviousIndex = 0;
 const ENEMY_CHAIN_SETTLE = 0.036;
@@ -257,20 +251,17 @@ const ward = { hero: 0, enemy: 0 };
 const lastBlock = { hero: 0, enemy: 0 };
 const formation = { hero: 1, enemy: 1 };
 const WARD_TARGETS = ['hero', 'enemy'] as const;
-const WARD_BREAK_TIME = 0.38;
 const WARD_FORM_TIME = 0.48;
 const WARD_CONTACT_TIME = 0.065;
-let heroWardHitT = 9;
+const wardHitT = { hero: 9, enemy: 9 };
 let heroWardCracked = false;
-let heroWardBreak: { edge: WardEdge; age: number } | null = null;
 
 export function resetWards() {
   ward.hero = ward.enemy = 0;
   lastBlock.hero = lastBlock.enemy = 0;
   formation.hero = formation.enemy = 1;
   heroWardCracked = false;
-  heroWardHitT = 9;
-  heroWardBreak = null;
+  wardHitT.hero = wardHitT.enemy = 9;
 }
 
 export function updateWards(dt: number, hero: number, enemy: number) {
@@ -304,11 +295,11 @@ export function wardPower(target: keyof typeof ward) {
 }
 
 export function wardMotion(target: keyof typeof ward) {
+  const still = reduceMotion();
+  const hit = still ? 0 : 1 - smoothProgress(wardHitT[target] / 0.24);
   return {
     power: target === 'hero' && heroWardCracked ? 0 : wardPower(target),
-    formation: formation[target],
-    hit: target === 'hero' ? 1 - smoothProgress(heroWardHitT / 0.24) : 0,
-    still: reduceMotion(),
+    hit, flash: still ? 0 : Math.max(hit, 1 - formation[target]),
   };
 }
 
@@ -320,6 +311,14 @@ function smoothProgress(progress: number): number {
 function heroAttackPose() {
   const t = heroAttackT * 1000;
   const { windup, release, hold, recovery } = heroBeat;
+  // 架稳后才允许发射。连发时保持姿势，腕、肩的反冲由各段独立驱动。
+  const { move, drones } = heroAttack;
+  if (drones || move === 'volley' || move === 'pulse' || move === 'laser') {
+    const ready = smoothProgress(t / windup);
+    const lower = finalStrike ? smoothProgress((t - hold) / (recovery - hold)) : 0;
+    return { charge: heroAttackFrom.charge * (1 - ready),
+      sweep: (heroAttackFrom.sweep * (1 - ready) + ready) * (1 - lower) };
+  }
   if (t < windup) {
     const k = smoothProgress(t / windup);
     return { charge: heroAttackFrom.charge * (1 - k) + (1 - heroReload) * k,
@@ -346,9 +345,10 @@ export function heroMotion() {
   const charge = pose.charge * (1 - stagger) * motion;
   const sweep = pose.sweep * (1 - stagger) * motion;
   const gain = gainAge >= 0.52 ? 0 : Math.sin(Math.PI * gainAge / 0.52) * motion * (1 - Math.max(stagger, charge, sweep));
-  const { move, ward: wardSource = false } = heroAttack;
+  const { move } = heroAttack;
   const fired = heroAttackT - heroBeat.release / 1000;
   const commanding = !!heroAttack.drones;
+  const wardSource = !commanding && !!heroAttack.ward;
   const strength = commanding ? 0 : motion * (1 - stagger);
   const kick = strength * impulseAt(.028, .114);
   const load = strength * impulseAt(.056, move === 'volley' ? .138 : .18);
@@ -361,15 +361,19 @@ export function heroMotion() {
 
 export function enemyLunge(): number {
   const t = eLungeT;
-  const timing = ENEMY_ATTACK[eStrikeStyle];
-  const { windup, release } = timing;
+  const { windup, swing, release, recovery } = enemyBeat;
   const start = enemyChainSettle();
   if (t < start) return eLungeFrom * (1 - smoothProgress(t / start));
   const from = start > 0 ? 0 : eLungeFrom;
   if (t < windup) return from + (-0.3 - from) * smoothProgress((t - start) / (windup - start));
-  if (t < release) return -0.3 + 1.3 * smoothProgress((t - windup) / (release - windup));
+  if (t < swing) return -0.3;
+  if (t < release) {
+    // 由蓄力经过中位再前送，避免负向幅度较小时在一帧内弹回待机。
+    const p = (t - swing) / (release - swing);
+    return p < .38 ? -.3 * (1 - (p / .38) ** 2) : 1 - ((1 - p) / .62) ** 2;
+  }
   const recoveryStart = release + ENEMY_RELEASE_HOLD;
-  return 1 - smoothProgress((t - recoveryStart) / (timing.recovery - recoveryStart));
+  return 1 - smoothProgress((t - recoveryStart) / (recovery - recoveryStart));
 }
 
 // 交替出手时，上一侧先收回，再驱动下一侧的部件。
@@ -415,6 +419,8 @@ export function heroBlock(at: Vec, n: number, showFx: boolean) {
  */
 export function attack(o: {
   card?: CardId | null;
+  formationCenter?: Vec;
+  core?: () => Vec;
   from: Vec;
   to: Vec;
   color?: string;
@@ -431,7 +437,7 @@ export function attack(o: {
   /** 跟踪格挡盾缘或受击部位。 */
   followTarget?: () => Vec;
   ward?: WardHit;
-  /** 被格挡全挡下：只画盾环和「全挡下」，不画受伤 */
+  /** 全挡时只画盾环与吸收量，不画受伤。 */
   blocked?: boolean;
   enemyStyle?: EnemyAttackStyle;
   synced?: boolean;
@@ -441,8 +447,9 @@ export function attack(o: {
   const player = target === 'enemy';
   const enemyStyle = o.enemyStyle ?? 'slash';
   const enemyAttack = ENEMY_ATTACK[enemyStyle];
-  const style = attackForCard(o.card, kind);
-  const { move, scan, sample, drones } = style;
+  const style = attackForCard(o.card, kind, o.hits);
+  const { move, scan, sample, drones, siphon } = style;
+  const ink = siphon ? '#65efab' : isRanged(move) ? rangedInk[move] : C.gold;
   const seq = o.seq ?? 0;
   const timing = heroStrikeTiming(move, o.hits ?? 1, seq);
   if (player) {
@@ -451,19 +458,28 @@ export function attack(o: {
     heroAttackT = 0;
     heroBeat = timing;
     finalStrike = seq + 1 >= (o.hits ?? 1);
-    heroReload = seq > 0 && isRanged(move) ? (drones ? .96 : move === 'volley' ? .86 : .6) : 0;
+    heroReload = seq > 0 && isRanged(move) ? .6 : 0;
     if (!drones) formationFlight = null;
     else if (seq === 0 || !formationFlight) {
-      formationFlight = { home: { ...o.from }, count: drones, age: 0, deploy: timing.release / 1000,
-        recall: Infinity, ink: move === 'matrix' ? rangedInk.matrix : rangedInk.volley, firedAt: Array(drones).fill(-1) };
+      formationFlight = { home: { ...o.from }, center: o.formationCenter ?? o.from, targets: Array(drones).fill(o.to), count: drones, age: 0,
+        deploy: timing.windup / 1000, release: timing.release / 1000, laser: move === 'laser',
+        recall: Infinity, ink, firedAt: Array(drones).fill(-1) };
     }
-    if (formationFlight && finalStrike) formationFlight.recall = formationFlight.age + timing.impact / 1000 + .22;
+    if (formationFlight && finalStrike) formationFlight.recall = formationFlight.age + timing.impact / 1000 + (move === 'laser' ? .44 : .31);
   }
   const team = player && drones ? formationFlight : null;
+  if (team) team.targets[seq % team.count] = o.to;
   const follow = team ? () => droneEmitter(team, seq, reduceMotion()) : o.follow;
-  const windup = timing.windup / 1000;
-  const release = player ? timing.release / 1000 : enemyAttack.release;
-  const fly = (player ? timing.impact : FOE_IMPACT_MS) / 1000;
+  if (!player) {
+    eLungeFrom = enemyLunge();
+    eStrikePreviousIndex = enemyStrikeIndex();
+    enemyBeat = enemyAttackTiming(enemyStyle, seq);
+    eStrikeIndex = seq;
+    eLungeT = 0;
+  }
+  const windup = player ? timing.windup / 1000 : enemyBeat.windup;
+  const release = player ? timing.release / 1000 : enemyBeat.release;
+  const fly = player ? timing.impact / 1000 : enemyBeat.fly;
   const raw = o.raw ?? (o.dmg ?? 0) + (o.absorbed ?? 0);
   strikes.push({
     t: 0, windup, release, fly,
@@ -475,8 +491,9 @@ export function attack(o: {
     wristTrail: player && !isRanged(move) && o.follow && !reduceMotion() ? [] : null,
     b: { ...o.to },
     followTarget: o.followTarget ?? null,
+    siphonTo: siphon ? o.core : undefined,
     ward: o.ward ?? null,
-    color: player && isRanged(move) ? rangedInk[move] : player && move === 'bash' ? PRINT.ward : o.color ?? C.gold,
+    color: player && isRanged(move) ? ink : player && move === 'bash' ? PRINT.ward : o.color ?? C.gold,
     dmg: o.dmg ?? 0,
     absorbed: o.absorbed ?? 0,
     target,
@@ -486,13 +503,6 @@ export function attack(o: {
     seq: o.seq ?? 0,
     blocked: o.blocked ?? false,
   });
-  if (!player) {
-    eLungeFrom = enemyLunge();
-    eStrikePreviousIndex = enemyStrikeIndex();
-    eStrikeStyle = enemyStyle;
-    eStrikeIndex = o.seq ?? 0;
-    eLungeT = 0;
-  }
 }
 
 function bezPath(s: Strike, u: number): Vec {
@@ -567,15 +577,23 @@ function contactPrint(s: Strike) {
 
 function land(s: Strike, breaksWard = false) {
   const { x, y } = s.b;
+  if (s.absorbed > 0) {
+    wardHitT[s.target] = 0;
+    const enemy = s.target === 'enemy';
+    const dx = enemy ? -62 : s.blocked ? 0 : 66;
+    const dy = enemy ? 24 : s.blocked ? -30 : 18;
+    floatText(x + dx, y + dy, String(s.absorbed), C.ward, BLOCK_TEXT, { vy: -42, weight: 700 });
+  }
   if (s.ward) {
     const edge = s.ward.edge();
     if (s.ward.breaks) {
       heroWardCracked = true;
-      heroWardHitT = 9;
-      heroWardBreak = { edge, age: 0 };
-      if (!reduceMotion()) burst(edge.x, edge.y, '#b5eaff', 10, { speed: 170, size: 2.8, grav: 210, life: 0.28 });
+      wardHitT.hero = 9;
+      if (!reduceMotion()) {
+        burst(edge.x, edge.y, PRINT.ward, 8, { speed: 175, size: 3, life: .32 });
+        burst(edge.x, edge.y, '#dbffff', 5, { speed: 115, size: 3, life: .24 });
+      }
     } else {
-      heroWardHitT = 0;
       ring(edge.x, edge.y, '#a9f7ff', 39, 0.22, true);
       burst(edge.x, edge.y, '#76e7ff', 9, { speed: 170, size: 2.6, life: 0.28 });
     }
@@ -590,7 +608,6 @@ function land(s: Strike, breaksWard = false) {
   if (s.target === 'enemy') {
     if (s.absorbed > 0) {
       enemyGuardT = 0.07;
-      shieldPrint(x, y, 132);
     }
     const weight = clamp01(s.dmg / 22);
     const moving = !reduceMotion();
@@ -610,7 +627,6 @@ function land(s: Strike, breaksWard = false) {
     if (s.dmg > 0) {
       damageText(x + 42, y - 38, s.dmg, '#fff0c2', s.seq, true);
     }
-    if (s.absorbed > 0) floatText(x - 62, y + 24, `吸收 ${s.absorbed}`, C.blue, BLOCK_TEXT, { vy: -42, weight: 700 });
   } else if (s.blocked) {
     // 敌人确实出手了，但被格挡全接住。这里必须演"撞在盾上"而不是"挨了一下"：
     // 否则玩家叠了半天挡，画面上却什么都不发生，会以为这次格挡白叠了。
@@ -618,12 +634,8 @@ function land(s: Strike, breaksWard = false) {
     heroGuardT = 0.09;
     if (!s.ward) ring(x, y, '#a9f7ff', 39, 0.22, true);
     shake(5);
-    floatText(x, y - 30, `全挡下 · ${s.absorbed}`, C.blue, BLOCK_TEXT, { vy: -42, weight: 700 });
   } else if (s.dmg > 0) {
-    if (s.absorbed > 0) {
-      heroGuardT = 0.07;
-      floatText(x + 66, y + 18, `吸收 ${s.absorbed}`, C.blue, BLOCK_TEXT, { vy: -42, weight: 700 });
-    }
+    if (s.absorbed > 0) heroGuardT = 0.07;
     heroHurtFrom = Math.max(0.32, heroStagger());
     heroHurtT = 0;
     hFlash = 1;
@@ -698,13 +710,12 @@ export interface EnemyActSpec {
 export function enemyStrike(o: {
   n: number; absorbed: number; seq: number; synced?: boolean; breaksWard?: boolean; style: EnemyAttackStyle;
   from: Vec; follow: (lunge: number, strikeIndex: number) => Vec;
-  hitTo: () => Vec; guardedTo: () => WardEdge;
+  hitTo: () => Vec; guardedTo: () => Vec;
 }): number {
   poseKind = 'atk';
   poseAt = { ...o.from };
   poseT = 0;
-  poseDuration = (FOE_IMPACT_MS + FOE_RECOVERY_MS) / 1000;
-  // 扣血为 0 但确实有格挡吸收，才是"全挡下"；伤害本来就 0 的情况不算。
+  // 伤害原本为零不算全挡。
   const blocked = o.n === 0 && o.absorbed > 0;
   const followTarget = blocked ? o.guardedTo : o.hitTo;
   const launchPoint = () => o.follow(1, o.seq);
@@ -724,6 +735,7 @@ export function enemyStrike(o: {
     enemyStyle: o.style,
     synced: o.synced,
   });
+  poseDuration = enemyBeat.recovery;
   return poseDuration;
 }
 
@@ -807,11 +819,7 @@ export function update(dt: number) {
   heroAttackT = Math.min(9, heroAttackT + dt);
   heroHurtT = Math.min(9, heroHurtT + dt);
   heroBraceT = Math.min(9, heroBraceT + dt);
-  heroWardHitT = Math.min(9, heroWardHitT + dt);
-  if (heroWardBreak) {
-    heroWardBreak.age += dt;
-    if (heroWardBreak.age >= WARD_BREAK_TIME) heroWardBreak = null;
-  }
+  for (const target of WARD_TARGETS) wardHitT[target] = Math.min(9, wardHitT[target] + dt);
   eLungeT = Math.min(9, eLungeT + dt);
   heroGuardT = Math.min(9, heroGuardT + dt);
   enemyGuardT = Math.min(9, enemyGuardT + dt);
@@ -832,6 +840,7 @@ export function update(dt: number) {
     s.t += dt;
     if (s.synced && !s.landed) s.t = Math.min(s.t, s.fly);
     const release = before < s.release && s.t >= s.release;
+    if (s.landed && s.move === 'laser' && s.follow) s.a = s.follow();
     if (!s.landed) {
       if (s.followTarget) s.b = s.followTarget();
       if (s.follow) {
@@ -848,7 +857,7 @@ export function update(dt: number) {
       releaseSound(s);
     }
     if (!s.synced && !s.landed && s.t >= s.fly) { s.landed = true; land(s); }
-    if (s.t > s.fly + 0.26) strikes.splice(i, 1);
+    if (s.t > s.fly + (s.siphonTo ? SIPHON_TAIL : .26)) strikes.splice(i, 1);
   }
   for (let i = debris.length - 1; i >= 0; i--) {
     const d = debris[i];
@@ -954,7 +963,10 @@ function drawReturn(s: Strike) {
 }
 
 function drawHeroArc(s: Strike) {
-  if (s.landed && (s.kind === 'drain' || s.sample) && s.dmg > 0 && !reduceMotion()) drawReturn(s);
+  if (s.landed && s.dmg > 0 && !reduceMotion()) {
+    if (s.siphonTo) drawSiphon(s, s.siphonTo());
+    else if (s.kind === 'drain' || s.sample) drawReturn(s);
+  }
   if (isRanged(s.move)) return drawRanged(s, s.move, reduceMotion());
   const trailFade = 1 - clamp01((s.t - s.release) / .075);
   if (s.wristTrail && s.wristTrail.length > 1 && trailFade > 0) {
@@ -1141,37 +1153,6 @@ function drawEnemyMotion() {
   }
 }
 
-function drawWardBreak({ edge, age }: NonNullable<typeof heroWardBreak>) {
-  const p = clamp01(age / WARD_BREAK_TIME);
-  const fade = (1 - p) ** 1.35;
-  const still = reduceMotion();
-  const travel = still ? 0 : easeOut(p);
-  const { x, y, rx, ry, sweep } = edge;
-  const scatter = [0.4, 1, 0.6, 1.05, 0.55, 0.82, 1.14, 0.47];
-  const pieces = scatter.length;
-  g.save();
-  g.lineCap = 'round';
-  g.shadowColor = '#8bddff';
-  g.shadowBlur = 5;
-  for (let i = 0; i < pieces; i++) {
-    const offset = (i + 0.5) * (2 / pieces) - 1;
-    const a = offset * sweep;
-    const half = sweep / pieces * (0.75 + scatter[i] * 0.17) * (still ? 1 : 1 - 0.61 * p);
-    const spread = scatter[i];
-    g.strokeStyle = withAlpha(i % 2 ? '#def7ff' : '#88cfff', fade * (1 - Math.abs(offset) * 0.37));
-    g.lineWidth = (i % 2 ? 1.65 : 2.35) * (1 - 0.48 * p);
-    g.save();
-    g.translate(x - rx + rx * Math.cos(a) + (4 + rx * spread) * travel,
-      y + ry * Math.sin(a) + ry * offset * spread * travel + 13 * p * travel);
-    g.rotate((i % 2 ? -1 : 1) * (0.33 + spread * 0.76) * travel);
-    g.beginPath();
-    g.ellipse(-rx * Math.cos(a), -ry * Math.sin(a), rx, ry, 0, a - half, a + half);
-    g.stroke();
-    g.restore();
-  }
-  g.restore();
-}
-
 export function draw() {
   g.save();
   if (formationFlight) drawDrones(formationFlight, reduceMotion());
@@ -1180,7 +1161,6 @@ export function draw() {
     if (s.target === 'enemy') drawHeroArc(s);
     else drawEnemyStrike(s);
   }
-  if (heroWardBreak) drawWardBreak(heroWardBreak);
   drawEnemyMotion();
   drawGain();
 
@@ -1210,11 +1190,7 @@ export function draw() {
   for (const p of particles) {
     const k = p.life / p.max;
     g.globalAlpha = Math.max(0, Math.min(1, k));
-    if (p.shape === 'shield') {
-      const scale = reduceMotion() ? 1 : 1.18 - k * 0.35;
-      drawArtIcon('guard', p.x, p.y, p.size * scale, p.color, { alpha: 0.68 });
-      drawArtIcon('guard', p.x, p.y, p.size * (scale + 0.22), p.color, { alpha: 0.24 });
-    } else if (p.shape === 'ring') {
+    if (p.shape === 'ring') {
       g.strokeStyle = p.color;
       g.lineWidth = p.thin ? 1.2 : 3 + 5 * k;
       g.beginPath();
@@ -1294,7 +1270,7 @@ export function clearFx() {
   heroBraceT = 9;
   eLungeT = 9;
   eLungeFrom = eStrikeIndex = eStrikePreviousIndex = 0;
-  eStrikeStyle = 'slash';
+  enemyBeat = enemyAttackTiming('slash', 0);
   heroGuardT = 9;
   enemyGuardT = 9;
   resetWards();

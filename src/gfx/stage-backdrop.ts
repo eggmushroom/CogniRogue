@@ -678,8 +678,12 @@ export function battleBackdrop(stage: number) {
   canvas.height = VH;
   const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) return;
-  // 各层带着 PAD 的余量画，叠进画幅时按余量往回挪，边缘的影子才不会被切掉。
-  for (const layer of paintLayers(scenes[key] ?? scenes.catalogue)) ctx.drawImage(layer, -PAD, -PAD);
+  // 战场上移，墙面和陈设只平移，在脚下的空地延展地砖，保持建筑比例。
+  const lift = 48, split = 600;
+  for (const layer of paintLayers(scenes[key] ?? scenes.catalogue)) {
+    ctx.drawImage(layer, PAD, PAD + lift, VW, split - lift, 0, 0, VW, split - lift);
+    ctx.drawImage(layer, PAD, PAD + split, VW, VH - split, 0, split - lift, VW, VH - split + lift);
+  }
   battleCache.set(key, canvas);
   while (battleCache.size > 2) battleCache.delete(battleCache.keys().next().value as string);
   return canvas;

@@ -169,6 +169,7 @@ export interface RemoteAnswerRecord {
   type: 'answer' | 'reset';
   right?: boolean;
   choice?: number;
+  optionOrder?: number[];
   archived: boolean;
   at: string;
 }

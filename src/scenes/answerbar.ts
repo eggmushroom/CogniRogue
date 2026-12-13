@@ -1,5 +1,5 @@
 import {
-  ANSWER_RUN_LIMIT, answerHistory, flattenBank, pendingAnswerEvents, listBanks, listDocuments, readBank, remoteAnswerRuns, remoteAnswerRun,
+  ANSWER_RUN_LIMIT, answerHistory, flattenBank, groupRunAnswers, pendingAnswerEvents, listBanks, listDocuments, readBank, remoteAnswerRuns, remoteAnswerRun,
   type RemoteAnswerRecord, type RemoteAnswerRun,
 } from '../core/library';
 import type { Question } from '../core/model';
@@ -13,7 +13,7 @@ import type { ExitAction } from './exit-control';
 import {
   menuFace, menuFrame, overflowAffordance, resetScroll, scrollArea,
 } from './overlay/common';
-import { drawAnswerReview, resetAnswerReviewScroll, selectReviewEntry, type AnswerReview } from './overlay/answer-review';
+import { drawAnswerReview, resetAnswerReviewScroll, type AnswerReview } from './overlay/answer-review';
 
 let opened = false;
 let review: RunReview | undefined;
@@ -61,18 +61,15 @@ interface RunReview extends AnswerReview<RecordRow> {
   date: string;
 }
 
-function reviewRows(records: readonly RecordRow[]) {
-  const rank = (row: RecordRow) => isAnswerRow(row) ? (row.right ? 1 : 0) : 2;
-  return [...records].sort((a, b) => rank(a) - rank(b));
-}
-
 function closeReview() {
   review = undefined;
   resetAnswerReviewScroll();
 }
 
 function openReview(group: AnswerGroup, bankId: string, label: string, date: string) {
-  const run: RunReview = { label, date, entries: reviewRows(group.records), index: 0 };
+  // 抽屉和接口都是最新在前，合并时将待同步的新记录放在已同步记录之后。
+  const pending = group.records.slice().reverse();
+  const run: RunReview = { label, date, groups: groupRunAnswers(pending), index: 0, attempt: 0 };
   review = run;
   resetAnswerReviewScroll();
   loadQuestionBank(bankId);
@@ -88,9 +85,11 @@ function openReview(group: AnswerGroup, bankId: string, label: string, date: str
       if (!rows) { run.retry = load; return; }
       // 同步可能仍在进行：补上服务端未返回的本机记录，避免同一次作答出现两遍。
       const synced = new Set(rows.map(row => row.clientId));
-      const local = group.records.filter(row => !synced.has(row.id)).reverse();
-      run.entries = reviewRows([...rows.reverse(), ...local]);
-      selectReviewEntry(run, 0);
+      const local = pending.filter(row => !synced.has(row.id));
+      run.groups = groupRunAnswers([...rows.reverse(), ...local]);
+      run.index = run.attempt = 0;
+      run.filter = undefined;
+      resetAnswerReviewScroll();
     });
   };
   load();

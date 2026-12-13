@@ -111,12 +111,16 @@ onFx((e) => {
     case 'heroWindup': {
       if (!enemy) break;
       const kind = e.eff;
-      const target = enemyTarget(e.absorbed > 0 && e.n === 0);
+      const blocked = e.absorbed > 0 && e.n === 0;
+      const target = enemyTarget(blocked);
       FX.attack({
         from: heroHand(),
+        formationCenter: heroTarget(),
+        core: heroHitTarget,
         card: e.card,
         follow: heroHand,
-        to: { x: target.x, y: target.y + [0, -21, 16, -10, 24][e.seq % 5] },
+        to: blocked ? target : { x: target.x, y: target.y + [0, -21, 16, -10, 24][e.seq % 5] },
+        followTarget: blocked ? () => enemyTarget(true) : undefined,
         color: EFFS[kind].color,
         kind,
         seq: e.seq,

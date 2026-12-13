@@ -9,7 +9,7 @@ import { correctExtras, onceThisFight, rulesOf } from '../cards/powers';
 import { loseStamina } from '../infra/write';
 import { nextComboQuestion } from './play';
 import { refreshStudyTurnAvailability } from './questions';
-import { recordAnswer } from '../library/stagemem';
+import { recordAnswer, recordRetry } from '../library/stagemem';
 import { isRetired, neverAnswered, studyRefillTrigger, studyTopicLabel } from '../library/stage';
 import {
   addNote, appliedCardFace, buildSettlement, emptySettlement, planThorns, settle, viewOf,
@@ -136,8 +136,8 @@ export function answer(choice: number) {
   if (!card || line.slots[line.at] !== idx || G.hand[idx] !== card.id) return;
   if (!Number.isInteger(choice) || choice < 0 || choice >= view.options.length) return;
   const right = choice === view.answer;
-  const originalChoice = view.originalIndices[choice] + 1;
-  G.runAnswers.push({ type: 'answer', qid, right, choice: originalChoice });
+  const attempt = { qid, right, choice: view.originalIndices[choice] + 1, optionOrder: view.originalIndices.slice() };
+  G.runAnswers.push({ type: 'answer', ...attempt });
   card.result = right ? 'right' : 'wrong';
   card.response = { choice, q, view };
   const firstAttempt = !G.qAnswered[qid];
@@ -151,10 +151,12 @@ export function answer(choice: number) {
     line.misses += 1;
   }
   // 题库可能回退到其他主题；按原题主题和洗牌前的选项序号记账。
-  if (!G.endless || firstAttempt) {
+  if (G.endless && !firstAttempt) {
+    recordRetry(attempt, q.topic);
+  } else {
     const firstStudyAnswer = G.practice?.study && neverAnswered(q);
     const refill = firstStudyAnswer && studyRefillTrigger(q);
-    recordAnswer({ stageTopic: q.topic, qid, right, choice: originalChoice, refill });
+    recordAnswer({ stageTopic: q.topic, ...attempt, refill });
     if (G.practice?.study) {
       if (firstStudyAnswer || isRetired(q)) G.stageTopic = studyTopicLabel();
       refreshStudyTurnAvailability();

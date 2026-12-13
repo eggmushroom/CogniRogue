@@ -26,6 +26,7 @@ export interface CreaturePose {
 }
 
 interface HeroPose extends CreaturePose {
+  ward: WardMotion;
   move: HeroMove;
   wardSource: boolean;
   kick: number;
@@ -41,7 +42,7 @@ interface HeroPose extends CreaturePose {
   idleStrength: number;
 }
 
-interface WardMotion { power: number; formation: number; hit: number; still: boolean }
+interface WardMotion { power: number; hit: number; flash: number }
 
 /**
  * 立绘材质：影 / 固有 / 受光 / 高光 / 点睛，五档。
@@ -63,7 +64,7 @@ const MAT = {
 type Material = typeof MAT.jade | typeof MAT.paper | typeof MAT.bronze | typeof MAT.sage | typeof MAT.plum | typeof MAT.steel | typeof MAT.navy | typeof MAT.sky;
 type Point = { x: number; y: number };
 type EnemyPose = CreaturePose & Pick<FoeTpl, 'art' | 'type'> & {
-  still?: boolean; strikeIndex?: number; action?: ReturnType<typeof enemyPose>;
+  still?: boolean; wardFlash?: number; strikeIndex?: number; action?: ReturnType<typeof enemyPose>;
 };
 type Rig = ReturnType<typeof rig>;
 
@@ -151,14 +152,14 @@ function heroJoints(o: HeroPose) {
   // 近臂以肩为轴指向目标，远臂负责架盾、托举或展开阵列。
   let armX = 0, armY = 0, braceX = 0, braceY = 0, tilt = 0;
   if (commanding) {
-    armX = 0; armY = -39; braceX = -3; braceY = -14; tilt = -.08;
+    armX = 13; armY = -54; braceX = 6; braceY = -14; tilt = -.15;
   } else if (o.wardSource) {
     armX = -19; armY = -22; braceX = 27; braceY = -14; tilt = move === 'bash' ? .15 : -.06;
   } else switch (move) {
     case 'ram': armX = 1; armY = -32; braceX = 18; braceY = -14; tilt = .16; break;
     case 'drill': braceX = 16; braceY = -12; tilt = .03; break;
-    case 'volley': armY = -36; braceX = 20; braceY = -18; tilt = -.09; break;
-    case 'pulse': armX = 2; armY = -40; braceY = -12; tilt = -.06; break;
+    case 'volley': armY = -36; braceX = 23; braceY = -28; tilt = -.09; break;
+    case 'pulse': armX = 2; armY = -40; braceX = 23; braceY = -29; tilt = -.06; break;
     case 'probe': armX = 5; armY = -36; braceX = -9; tilt = .1; break;
     case 'laser': armX = 2; armY = -37; braceX = 22; braceY = -19; tilt = -.12; break;
     case 'heat': armX = -1; armY = -29; braceX = 24; braceY = -21; tilt = -.17; break;
@@ -194,27 +195,22 @@ function heroJoints(o: HeroPose) {
 /** 机身绕髋轴摆动，脚保持接地。 */
 const WAIST = -8;
 const HERO_SOLE_DEPTH = 8;
-const HERO_WARD = { rx: 34, ry: 59, sweep: 1.16 };
 // 髋轴与肩轴同向投影。近腿在画面左下方支撑，远腿在右前方领步。
 const HERO_STANCE = {
   far: { hip: { x: -5, y: 7 }, x: 7, soleY: 54, scale: 0.86, thigh: 20, shin: 27 },
   near: { hip: { x: -17, y: 11 }, x: -23, soleY: 61, scale: 1, thigh: 21, shin: 28 },
 };
 
-function heroWardShape(o: CreaturePose, motion: WardMotion) {
+// 待机光盾环绕机身，只有从盾面出招时才由远侧手腕引导。
+function heroWardOrigin(o: HeroPose, joints = heroJoints(o)) {
   const r = heroRig(o);
-  const { power, still, hit } = motion;
-  const drift = still ? 0 : Math.sin(o.t * 2.9);
-  const size = 0.28 + power * 0.72;
-  const bend = still ? 0 : hit;
-  return {
-    x: r.x + (62 + clamp01(o.lunge) * 5 + drift * 2.2 - bend * 4.5 - (1 - size) * 7) * r.scale,
-    y: r.y + (-9 + drift * 2.5) * r.scale,
-    scale: r.scale,
-    rx: HERO_WARD.rx * (0.89 + size * 0.11 - bend * 0.10),
-    ry: HERO_WARD.ry * (0.47 + size * 0.53 + drift * 0.022),
-    sweep: HERO_WARD.sweep * size,
-  };
+  const { scale } = r;
+  const x = r.x + (70 - o.guard * 5 - o.ward.hit * 4) * scale;
+  const y = r.y - 8 * scale;
+  const aim = o.wardSource ? clamp01(o.charge + o.sweep) : 0;
+  if (!aim) return { x, y, scale };
+  const wrist = heroPoint(o, joints, joints.guardArm.tip);
+  return { x: x + (wrist.x + 26 * scale - x) * aim, y: y + (wrist.y - y) * aim, scale };
 }
 
 function heroBodyPoint({ rise, shift, lean }: ReturnType<typeof heroJoints>, p: Point): Point {
@@ -256,9 +252,9 @@ export function heroChest(o: HeroPose): Point {
   return heroPoint(o, heroJoints(o), { x: 4, y: -22 });
 }
 
-export function heroWardImpact(o: CreaturePose, motion: WardMotion) {
-  const { x, y, scale, rx, ry, sweep } = heroWardShape(o, motion);
-  return { x: x + rx * scale, y, rx: rx * scale, ry: ry * scale, sweep };
+export function heroWardImpact(o: HeroPose): Point {
+  const { x, y, scale } = heroWardOrigin(o);
+  return { x: x + WARD_EDGE * scale, y };
 }
 
 /**
@@ -430,121 +426,45 @@ function drawHeroLeg({ leg: { root, joint: knee, tip: ankle }, scale }: ReturnTy
   joint(ankle.x, ankle.y, 3.4 * scale, far);
 }
 
-export function drawHeroWard(o: HeroPose, motion: WardMotion) {
-  const shape = heroWardShape(o, motion);
-  drawWard(o, motion, shape, 1);
-  // 护板用伸缩臂连接远侧钳口和盾缘，不改变实际格挡值。
-  const glow = o.wardSource ? o.charge + o.sweep : 0;
-  if (glow <= 0) return;
-  const j = heroJoints(o);
-  const wrist = heroPoint(o, j, j.guardArm.tip);
-  const edge = shape.x + shape.rx * shape.scale;
-  const dx = edge - wrist.x, dy = shape.y - wrist.y;
-  layer(wrist.x, wrist.y, Math.atan2(dy, dx), () => {
-    g.globalAlpha *= glow;
-    cut('M0 -3 H24 V3 H0Z', MAT.steel[1], MAT.steel[3], 1, .12);
-    line('M1 -1 H23', MAT.bronze[3], 1.4);
-  }, Math.hypot(dx, dy) / 24, shape.scale);
-  layer(edge, shape.y, 0, () => {
-    g.globalAlpha *= glow;
-    for (const side of [-1, 1]) layer(-6, 0, 0, () => {
-      cut('M-7 1 L-13 -27 L-9 -34 L3 -20 L6 0Z', MAT.steel[1], MAT.bronze[3], 1.3, .18);
-      cut('M-7 -25 L1 -18 L4 -6 L-3 -7Z', MAT.steel[2], MAT.steel[3], .8, .12);
-      line('M-7 -28 L1 -19 L4 -9', '#a1f2ff', 1.8);
-    }, 1, side * (.25 + .75 * glow));
-    joint(-6, 0, 7);
-    inkAccent(dot(-4, 0, 3.5), '#a1f2ff');
-    if (o.move === 'bash' && !o.released) layer(0, 0, 0, () => drawToolHead('bash'), .36 * glow, .36 * glow);
-  }, shape.scale, shape.scale);
+// 三段光弧沿用敌人原来的开合节奏，不参与剪纸描边或鼠标命中。
+const WARD_EDGE = 8;
+function lightWard(guard: number, flash: number, opening = 0) {
+  g.lineJoin = g.lineCap = 'round';
+  for (const i of [-1, 0, 1]) {
+    const gap = 28 + (1 - guard) * 13 + opening * 6;
+    layer(-Math.abs(i) * 8, i * gap, i * (.51 - guard * .29), () => {
+      if (!i) g.globalAlpha *= 1 - opening;
+      const edge = 'M3 -16 L7 -8 L8 0 L7 8 L3 16';
+      const field = 'M3 -16 L7 -8 L8 0 L7 8 L3 16 L-7 11 L-4 0 L-7 -11Z';
+      line(edge, withAlpha('#54e4ff', .13 + flash * .15), 8);
+      line(edge, withAlpha('#71eeff', .32 + flash * .15), 4);
+      inkAccent(field, '#52d1ee', .24 + flash * .3);
+      inkAccent('M3 -16 L7 -8 L8 0 L7 8 L3 16 L1 10 L3 0 L1 -10Z', '#9bf6ff', .35 + flash * .26);
+      line('M3 -16 L-7 -11 M3 16 L-7 11', P.ward, .85);
+      line('M-3 -7 L1 -10 M-3 -3 L1 -6', withAlpha(P.ward, .75), .75);
+      line(edge, '#e1ffff', 1.35 + flash * 1.2);
+    });
+  }
 }
 
-export function drawEnemyWard(o: EnemyPose, motion: WardMotion) {
-  if (!motion.power) return;
-  const body = enemyBody(o);
-  const scale = o.size / 136;
-  const rx = 29;
-  drawWard(o, motion, {
-    x: body.x - o.size * 0.26 + rx * scale, y: body.y, scale, rx,
-    ry: 56, sweep: HERO_WARD.sweep * (0.28 + 0.72 * motion.power),
-  }, -1);
-}
-
-// 沿同一条受击弧面从中心向两端合拢，短暂亮起的棱面随后退回常驻的细边。
-function drawWard(o: CreaturePose, motion: WardMotion, shape: ReturnType<typeof heroWardShape>, facing: number) {
-  const { power, hit, formation, still } = motion;
-  const energy = clamp01(power * (0.70 + o.guard * 0.19) + hit * 0.30);
-  if (energy <= 0.02) return;
-  const { x, y, scale, rx, ry, sweep } = shape;
+function drawHeroWard(o: HeroPose, joints: ReturnType<typeof heroJoints>) {
+  const active = clamp01(o.charge + o.sweep);
+  const power = Math.max(o.ward.power, o.wardSource ? active : 0);
+  if (power < .02) return;
+  const { x, y, scale } = heroWardOrigin(o, joints);
+  const opening = o.wardSource || o.commanding ? 0 : active;
   layer(x, y, 0, () => {
-    const surface = g.createLinearGradient(rx * 0.48, 0, rx, 0);
-    surface.addColorStop(0, withAlpha('#9bd6fa', 0));
-    surface.addColorStop(1, withAlpha('#9bd6fa', (0.12 + hit * 0.12) * energy));
-    g.beginPath();
-    g.ellipse(0, 0, rx, ry, 0, -sweep, sweep);
-    g.fillStyle = surface;
-    g.fill();
-
-    const edgeY = ry * Math.sin(sweep);
-    const edge = g.createLinearGradient(0, -edgeY, 0, edgeY);
-    edge.addColorStop(0, withAlpha('#b8e4ff', 0));
-    edge.addColorStop(0.26, withAlpha('#cdeeff', 0.8 * energy));
-    edge.addColorStop(0.56, withAlpha('#9bd6fa', 0.64 * energy));
-    edge.addColorStop(1, withAlpha('#9bd6fa', 0));
-    g.strokeStyle = edge;
-    g.lineWidth = 1.45 + hit * 1.35;
-    g.shadowColor = withAlpha('#82d2ff', 0.46 * energy);
-    g.shadowBlur = 6 * scale;
-    g.stroke();
-    g.shadowBlur = 0;
-
-    const sheenAt = -0.61 + (still ? 0 : Math.sin(o.t * 2.2) * 0.19);
-    const sheenStart = Math.max(-sweep, sheenAt - 0.32);
-    const sheenEnd = Math.min(sweep, sheenAt + 0.36);
-    g.lineCap = 'round';
-    if (sheenEnd > sheenStart) {
-      const sheen = g.createLinearGradient(0, ry * Math.sin(sheenStart), 0, ry * Math.sin(sheenEnd));
-      sheen.addColorStop(0, withAlpha('#edfaff', 0));
-      sheen.addColorStop(0.45, withAlpha('#edfaff', 0.48 * energy));
-      sheen.addColorStop(1, withAlpha('#edfaff', 0));
-      g.strokeStyle = sheen;
-      g.lineWidth = 0.9;
-      g.beginPath();
-      g.ellipse(0, 0, rx - 4, ry, 0, sheenStart, sheenEnd);
-      g.stroke();
+    g.globalAlpha *= power;
+    lightWard(o.guard, o.ward.flash, opening);
+    if (o.move === 'bash' && !o.released && active) {
+      layer(WARD_EDGE, 0, 0, () => drawToolHead('bash'), .36 * active, .36 * active);
     }
+  }, scale, scale);
+}
 
-    if (!still && formation < 1) {
-      const reach = Math.min(sweep, HERO_WARD.sweep * clamp01(formation / 0.65));
-      const light = clamp01(formation * 10) * clamp01((1 - formation) * 2.4);
-      g.shadowColor = '#53c7ff';
-      g.shadowBlur = 5 * scale;
-      for (const sign of [-1, 1]) {
-        g.save();
-        g.scale(1, sign);
-        for (let i = 0; i < 5; i++) {
-          const a = i * HERO_WARD.sweep / 5;
-          const b = Math.min(reach, a + HERO_WARD.sweep / 5 - 0.018);
-          if (b <= a) break;
-          const bright = light * (1 - 0.66 * (reach - b));
-          g.beginPath();
-          g.ellipse(0, 0, rx, ry, 0, a, b);
-          g.ellipse(-5, 0, rx - 3, ry - 6, 0, b, a, true);
-          g.closePath();
-          g.fillStyle = withAlpha('#55caff', bright * 0.54);
-          g.fill();
-          g.lineWidth = 0.8;
-          g.strokeStyle = withAlpha('#cefbff', bright * 0.82);
-          g.stroke();
-        }
-        g.translate(rx * Math.cos(reach), ry * Math.sin(reach));
-        g.fillStyle = withAlpha('#f6ffff', light);
-        g.beginPath();
-        g.moveTo(0, -6); g.lineTo(2, 0); g.lineTo(0, 6); g.lineTo(-2, 0);
-        g.fill();
-        g.restore();
-      }
-    }
-  }, facing * scale, scale);
+const enemyWardCenter = (guard: number) => 76 - guard * 10;
+export function enemyWardImpact(o: EnemyPose): Point {
+  return world(enemyRig(o), { x: enemyWardCenter(o.guard) + WARD_EDGE, y: 0 });
 }
 
 /** 缸体埋入背部机壳，只有活塞杆和端盖往复。 */
@@ -672,6 +592,8 @@ export function drawHero(o: HeroPose) {
     drawHeroFootShadow(nearLeg);
   }, r.scale, r.scale);
   drawHeroSteam(o.t, world(r, heroBodyPoint(j, HERO_EXHAUST)), r.scale, j.idleMotion, o.vent);
+  // 光盾置于立绘后方，避免光线盖住出招的手臂。
+  drawHeroWard(o, j);
 
   drawPaperCutout(o, r, () => {
     layer(r.x, r.y, 0, () => drawHeroLeg(farLeg, true), r.scale, r.scale);
@@ -1051,18 +973,12 @@ function press(m: Material, motion: EnemyMotion) {
   });
 }
 
-function ward(o: CreaturePose, r: Rig) {
-  // Leave room for the forward silhouettes of jaws and blades, which vary by rig.
-  const p = o.guard;
-  if (p <= 0) return;
-  layer(r.x, r.y, r.angle, () => {
-    g.globalAlpha *= Math.min(1, p * 2);
-    for (const i of [-1, 0, 1]) {
-      layer(76 - p * 10 - Math.abs(i) * 8, i * (28 + (1 - p) * 13), i * (0.51 - p * 0.29), () => {
-        cut('M-5 -14 1 -18 8 -10 8 10 1 18 -5 14 -8 0Z', P.wardDark, P.ward);
-        line('M3 -13 5 -8V9 L2 14 M-5 -2H1', P.ward, 0.9);
-      });
-    }
+function ward(o: EnemyPose, r: Rig) {
+  if (o.guard <= 0) return;
+  const center = world(r, { x: enemyWardCenter(o.guard), y: 0 });
+  layer(center.x, center.y, r.angle, () => {
+    g.globalAlpha *= Math.min(1, o.guard * 2.8);
+    lightWard(o.guard, o.wardFlash ?? 0);
   }, r.scale * r.facing, r.scale);
 }
 
@@ -1759,12 +1675,13 @@ function enemyRig(o: EnemyPose): Rig {
   const scan = act?.k === 'calm' ? beat : 0;
   const toss = act?.k === 'jam' ? beat * Math.cos(Math.PI * act.p) * 2 : 0;
   const reverse = (o.strikeIndex ?? 0) % 2 === 1;
-  const twist = reverse ? attack * 0.135 - wind * 0.09 : 0;
+  const twist = reverse && (lean || bob) ? attack * 0.135 - wind * 0.09 : 0;
   const angle = (wind * lean * 0.5 - attack * lean + twist + o.recoil * 0.075 + breathe * bob * 0.007
     + buff * 0.16 + toss * 0.21 - scan * 0.14 + o.guard * 0.09) * motionScale;
   // 足钉在地上的怪物从脚下转动，浮空纸片从自身中心转动。
   const pivot = bob === 0 ? 42 : 0;
-  const load = style === 'slam' ? -7 * wind : lift > 0 ? 4 * wind : -lift * wind;
+  // 固定底座靠冲头、压板等局部机构起手，不把整台机器抬离地面。
+  const load = style === 'slam' && lift > 0 ? -7 * wind : lift > 0 ? 4 * wind : -lift * wind;
   const float = bob ? -buff * 10 + scan * 4 + toss * 6 + (reverse ? attack * 9 : 0) : 0;
   return {
     x: o.x + scale * (Math.sin(angle) * pivot + (advance * (0.26 * wind - attack) + 8 * o.recoil) * motionScale),
@@ -1805,7 +1722,7 @@ export function drawEnemy(o: EnemyPose, hitAt?: Point) {
   const a = ENEMY_ART[o.art];
   const r = enemyRig(o);
   const drawing = enemyDrawing(o, a);
-  // The ward plates sit behind the jaws or blades.
+  // 光盾与敌人共用姿态，但不扩大立绘的命中范围。
   ward(o, r);
   const paint = () => layer(r.x, r.y, r.angle, drawing.paint, r.scale * r.facing, r.scale);
   return drawPaperCutout(o, r, paint, { hatching: ENEMY_HATCHING[o.type], hitAt });

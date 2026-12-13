@@ -12,7 +12,7 @@ import { commitLink } from './link';
 import { cardDrawBlock, planCardStrike } from './strike';
 import type { StrikeOpts } from './strike';
 import { drawCards } from './deck';
-import { FOE_IMPACT_MS, FOE_RECOVERY_MS, FOE_STRIKE_GAP_MS } from './foe-timing';
+import { FOE_RECOVERY_MS, foeStrikeTiming } from './foe-timing';
 import { heroStrikeTiming } from './hero-timing';
 import { attackForCard } from './hero-moves';
 
@@ -311,7 +311,7 @@ export function settle(s: Settlement, opts: SettleOpts = {}) {
         if (i === last) checkPending();
       };
       const delay = nextStart;
-      const beat = foeAttack ? { gap: FOE_STRIKE_GAP_MS, impact: FOE_IMPACT_MS } : heroStrikeTiming(move, s.hits.length, i);
+      const beat = foeAttack ? foeStrikeTiming(i) : heroStrikeTiming(move, s.hits.length, i);
       nextStart += beat.gap;
       lastImpact = delay + beat.impact;
       const windup = () => {

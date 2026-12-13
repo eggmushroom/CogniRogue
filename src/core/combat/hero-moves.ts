@@ -6,10 +6,11 @@ export type HeroMove = RangedMove | 'drive' | 'lift' | 'hammer' | 'draw' | 'ram'
 
 export interface HeroAttack {
   move: HeroMove;
-  drones?: 2 | 3;
+  drones?: 2 | 3 | 4;
   ward?: boolean;
   scan?: boolean;
   sample?: boolean;
+  siphon?: boolean;
 }
 
 // 只用基础 ID 选择表现。段数、精炼和实际伤害均由结算事件决定。
@@ -31,12 +32,16 @@ export const cardAttacks: Partial<Record<CardId, HeroAttack>> = {
   c13: { move: 'laser' }, c67: { move: 'laser' }, c75: { move: 'laser' }, c105: { move: 'laser' },
   c34: { move: 'heat' }, c42: { move: 'heat' }, c53: { move: 'heat' }, c80: { move: 'heat' },
   c88: { move: 'heat', ward: true }, c99: { move: 'heat' }, c103: { move: 'heat' }, c115: { move: 'heat' },
-  c24: { move: 'draw' }, c60: { move: 'draw' }, c66: { move: 'draw', ward: true }, c77: { move: 'draw' },
+  c24: { move: 'laser', siphon: true },
+  c60: { move: 'draw' }, c66: { move: 'draw', ward: true }, c77: { move: 'draw' },
   c18: { move: 'data' }, c46: { move: 'data' }, c50: { move: 'data' }, c109: { move: 'data' },
   c56: { move: 'matrix' }, c102: { move: 'matrix', drones: 2 }, c111: { move: 'matrix' },
 };
 
-export function attackForCard(card: CardId | null | undefined, kind: Eff): HeroAttack {
-  const style = card && cardAttacks[baseIdOf(card)];
-  return style || { move: kind === 'pierce' ? 'laser' : kind === 'drain' ? 'draw' : 'drive' };
+export function attackForCard(card: CardId | null | undefined, kind: Eff, hits = 1): HeroAttack {
+  const style: HeroAttack = (card && cardAttacks[baseIdOf(card)])
+    || { move: kind === 'pierce' ? 'laser' : kind === 'drain' ? 'draw' : 'drive' };
+  // 按结算后的束数布阵。超过四束时轮流接力，不占据出牌队列。
+  if (style.move === 'laser' && hits > 1) return { ...style, drones: hits === 2 ? 2 : hits === 3 ? 3 : 4 };
+  return style;
 }

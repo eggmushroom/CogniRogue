@@ -140,11 +140,23 @@ class AnswerEventInput(BaseModel):
     runId: str | None = None
     right: StrictBool | None = None
     choice: StrictInt | None = Field(default=None, ge=1, le=4)
+    historyOnly: StrictBool = False
+    optionOrder: list[StrictInt] | None = Field(default=None, min_length=2, max_length=4)
     refill: StrictBool = False
     review: StrictBool = False
     answeredAt: StrictInt | None = Field(default=None, ge=0, le=253402300799999)
     cycleAt: StrictInt | None = Field(default=None, ge=0, le=253402300799999)
     archived: StrictBool = False
+
+    @model_validator(mode='after')
+    def check_option_order(self):
+        if self.historyOnly and (self.type != 'answer' or not self.runId or self.refill or self.review):
+            raise ValueError('仅对局重答可以只保存历史。')
+        order = self.optionOrder
+        if order is not None and (self.type != 'answer' or self.choice is None or self.choice > len(order)
+                                  or sorted(order) != list(range(len(order)))):
+            raise ValueError('选项顺序必须完整且不重复。')
+        return self
 
     @model_validator(mode="before")
     @classmethod
@@ -159,7 +171,7 @@ class AnswerEventInput(BaseModel):
 
 
 class AnswersInput(BaseModel):
-    v: Literal[2, 3]
+    v: Literal[2, 3, 4, 5]
     bankId: str = Field(min_length=1)
     events: list[AnswerEventInput] = Field(max_length=600)
 

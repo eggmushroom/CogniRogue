@@ -75,6 +75,33 @@ class AnswerPersistenceTests(unittest.TestCase):
         self.assertEqual(len(rows), 2)
 
 
+    def test_review_preserves_each_attempts_order_and_original_choice(self) -> None:
+        event = dict(type='answer', topic='基础', qid='q1', right=False, choice=2, runId='run-order')
+        events = [dict(event, id='old'), dict(event, id='a', optionOrder=[1, 2, 0]),
+                  dict(event, id='b', optionOrder=[2, 0, 1])]
+        service.save_answers(service.AnswersInput(v=4, bankId='demo', events=events))
+        rows = service.answer_store.details(service.ANSWERS, 'demo', 'run-order', service.MAX_SEQ, 100)
+        self.assertEqual([(r['choice'], r['optionOrder']) for r in rows], [(2, [2, 0, 1]), (2, [1, 2, 0]), (2, None)])
+        for invalid in ([1, 1], [1, 2], [0, True], [0, 1, 2, 3, 4]):
+            with self.assertRaises(ValueError):
+                service.AnswerEventInput(**event, id='bad', optionOrder=invalid)
+
+    def test_endless_retry_is_only_visible_in_run_history(self) -> None:
+        base = dict(type='answer', topic='基础', qid='q1', runId='run-retry')
+        events = [dict(base, id='first', right=False, choice=2, optionOrder=[1, 0]),
+                  dict(base, id='again', right=True, choice=1, optionOrder=[0, 1], historyOnly=True)]
+        payload = service.AnswersInput(v=5, bankId='demo', events=events)
+        self.assertEqual(service.save_answers(payload)['written'], 2)
+        self.assertEqual(service.save_answers(payload)['written'], 0)
+        store, root = service.answer_store, service.ANSWERS
+        rows = store.details(root, 'demo', 'run-retry', service.MAX_SEQ, 100)
+        self.assertEqual([(r['type'], r['right'], r['optionOrder']) for r in rows],
+                         [('answer', True, [0, 1]), ('answer', False, [1, 0])])
+        self.assertEqual([r['id'] for r in store.progress_events(root)], ['first'])
+        self.assertEqual([r['choice'] for r in store.feedback(root, 'demo', '基础', 0)['records']], [2])
+        with self.assertRaises(ValueError):
+            service.AnswerEventInput(**events[1], refill=True)
+
     def test_answer_choice_is_required_and_bounded(self) -> None:
         base = {"v": 2, "bankId": "rust-book", "events": [
             {"id": "event", "type": "answer", "topic": "基础", "qid": "q1", "right": False, "choice": 5},
@@ -207,6 +234,7 @@ class AnswerPersistenceTests(unittest.TestCase):
             db.execute('ALTER TABLE answers DROP COLUMN review')
             db.execute('ALTER TABLE answers DROP COLUMN answeredAt')
             db.execute('ALTER TABLE answers DROP COLUMN cycleAt')
+            db.execute('ALTER TABLE answers DROP COLUMN optionOrder')
             db.execute('PRAGMA user_version = 4')
         self.assertEqual([row['runId'] for row in service.list_answer_runs()],
                          [f'run-{i}' for i in range(52, 2, -1)])
@@ -787,6 +815,7 @@ class DocumentPersistenceTests(unittest.TestCase):
             db.execute('CREATE TABLE study_refill_pending (bankId, topicId, qid, total)')
             db.execute("INSERT INTO study_refill_pending VALUES ('legacy', ?, 'q1', 2)", (topic,))
             db.execute('CREATE TABLE topic_refreshes (revision)')
+            db.execute('ALTER TABLE answers DROP COLUMN optionOrder')
             db.execute('PRAGMA user_version = 8')
         self.assertEqual(service.answer_store.pending_study_refills(service.ANSWERS), [('legacy', topic, 1)])
         self.assertEqual(service.answer_store.pending_study_refills(service.ANSWERS), [('legacy', topic, 1)])

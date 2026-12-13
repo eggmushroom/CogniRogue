@@ -1,14 +1,26 @@
+import { FOE_RECOVERY_MS, foeStrikeTiming } from '../../core/combat/foe-timing';
 import type { ArtKey } from '../../core/model/types';
 
 export type EnemyAttackStyle = 'slash' | 'thrust' | 'slam' | 'pulse' | 'spray';
 
+// 不同攻击各自分配预备定势、挥出和飞行的时间（毫秒）。
 export const ENEMY_ATTACK = {
-  slash:  { windup: 0.14, release: 0.22, recovery: 0.445, arc: 40, color: '#d38762' },
-  thrust: { windup: 0.12, release: 0.18, recovery: 0.415, arc: 16, color: '#dbac6d' },
-  slam:   { windup: 0.21, release: 0.29, recovery: 0.50, arc: 24, color: '#c96b52' },
-  pulse:  { windup: 0.16, release: 0.24, recovery: 0.47, arc: 18, color: '#b7a1ca' },
-  spray:  { windup: 0.15, release: 0.24, recovery: 0.455, arc: 42, color: '#9ab3ab' },
-} satisfies Record<EnemyAttackStyle, { windup: number; release: number; recovery: number; arc: number; color: string }>;
+  slash:  { hold: 65, stroke: 112, flight: 122, arc: 40, color: '#d38762' },
+  thrust: { hold: 55, stroke:  85, flight: 138, arc: 16, color: '#dbac6d' },
+  slam:   { hold: 88, stroke: 126, flight:  86, arc: 24, color: '#c96b52' },
+  pulse:  { hold: 82, stroke:  92, flight: 118, arc: 18, color: '#b7a1ca' },
+  spray:  { hold: 64, stroke: 100, flight: 128, arc: 42, color: '#9ab3ab' },
+} satisfies Record<EnemyAttackStyle, { hold: number; stroke: number; flight: number; arc: number; color: string }>;
+
+export function enemyAttackTiming(style: EnemyAttackStyle, seq: number) {
+  const { impact } = foeStrikeTiming(seq);
+  const { hold, stroke, flight } = ENEMY_ATTACK[style];
+  const release = impact - flight;
+  const swing = release - stroke;
+  const windup = swing - (seq ? Math.round(hold * .55) : hold);
+  return { windup: windup / 1000, swing: swing / 1000, release: release / 1000,
+    fly: impact / 1000, recovery: (impact + FOE_RECOVERY_MS) / 1000 };
+}
 
 type Movement = readonly [
   style: EnemyAttackStyle, advance: number, lift: number, lean: number, bob: number, cadence: number,

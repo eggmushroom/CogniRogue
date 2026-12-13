@@ -10,7 +10,7 @@ import {
   runSaveFailed, runSaveInfo, saveRun, skipReward, takeCard, startBattle, startTurn, upgradeCard, openReward, openPowerDrop,
   loadQuestionBank, PACK, startRun, ackPower, mergePacks, genStage, floorOf,
   allQuestions, stageMemOf, resetStageMemory, recordAnswer, studySnapshot, STUDY_SNAPSHOT_V,
-  rightCount, runPool, runQuestionProgress, isRetired, buildRunPool, nextQuestions, sourceBank,
+  groupRunAnswers, rightCount, runPool, runQuestionProgress, isRetired, buildRunPool, nextQuestions, sourceBank,
   cardKind, BASICS, drawBattleQuestions, battleQuestionCount, takeQuestion, MAX_PICK_PER_RUN,
   openCardPick, statOf, isUpgraded, makeFoe, resumeRun, onceThisFight, restHeal,
   rulesOf, onceThisStage, onceThisRun, applyInstant, clearStageOnce, clearRunOnce,
@@ -42,6 +42,17 @@ const ok = (cond: boolean, msg: string) => {
   console.log(`${cond ? '✓' : '✗'} ${msg}`);
   if (!cond) fails += 1;
 };
+
+{
+  const rows = ['错错', '错对', '对错', '对对'].flatMap(qid => [...qid].map((result, i) => ({
+    qid, type: 'answer' as const, right: result === '对', optionOrder: i ? [1, 0] : [0, 1],
+  })));
+  const { wrong, right, reset } = groupRunAnswers([...rows, { qid: '错对', type: 'reset' as const }]);
+  ok(wrong.length === 2 && right.length === 2 && reset.length === 1
+    && [...wrong, ...right].map(row => row.attempts[0].qid + row.misses).join() === '对错1,错错2,对对0,错对1'
+    && right[1].attempts[0] === rows[3] && right[1].attempts[1] === rows[2],
+    '重答按末次结果归类，累计错次、逐次选项顺序和重置事件独立保留');
+}
 const panelKind = () => G.panel.k;
 function playCorrectAt(idx: number) {
   askCard(idx);
@@ -3726,7 +3737,7 @@ C) 3
     '手动结束回合后，未掌握的错题可以再练');
   answer(panelOf('question')!.view.answer);
   const upload = takeAnswerUpload();
-  ok(upload?.v === 3, '带补题信号的作答使用新协议');
+  ok(upload?.v === 4 && upload.events.every(e => e.optionOrder?.length), '带选项顺序的作答使用新协议');
   ok(upload?.bankId === 'doc-auto-refresh' && upload.events.length === 4
     && upload.events.filter(e => e.refill).map(e => e.topic).join()
        === `${topicA},${topicB},${topicB}`, '首答信号随作答同步，错题重答不重复通知');
@@ -3860,8 +3871,12 @@ C) 3
   }
   const progress = runQuestionProgress();
   ok(progress.answered === 23 && progress.unanswered === 0 && G.endless?.firstCorrect === 22
-    && G.qSolved[missed] && answerHistory().length === history + 23,
+    && G.qSolved[missed] && answerHistory().slice(history).filter(r => r.type === 'answer' && !r.historyOnly).length === 23,
     '错题重答可以生效，但不会抬高首答成绩或重复写入学习记忆');
+  const saved = groupRunAnswers(answerHistory().slice(history));
+  ok(saved.right.length === 23 && !saved.wrong.length && saved.right[0].attempts.length === 2
+    && saved.right[0].attempts[0].qid === missed && saved.right[0].misses === 1,
+    '无尽重答保留逐次历史，末次答对后移到答对列表并保留错次');
   const attempts = G.runAnswers.filter(row => row.qid === missed);
   ok(G.runAnswers.length === 25 && attempts.length === 2 && !attempts[0].right && attempts[1].right
     && attempts[1].choice === G.runQuestions.find(q => q.qid === missed)!.answer + 1,

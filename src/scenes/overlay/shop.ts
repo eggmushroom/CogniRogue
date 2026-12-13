@@ -8,16 +8,18 @@ import { drawArtIcon } from '../../gfx/art/icons';
 import { playBattleSound } from '../../gfx/battle-audio';
 import { g, VH, VW } from '../../gfx/canvas';
 import { clamp01, easeOut } from '../../gfx/geom';
-import { drawStopArrival, reduceMotion } from '../../gfx/motion';
-import { C, FONT_NUM, FONT_TITLE } from '../../gfx/theme';
-import { action, BTN_H, cutRule, drawCard, drawHoverDetail, hoverLabel, text } from '../../gfx/ui';
+import { advanceHover, drawStopArrival, reduceMotion } from '../../gfx/motion';
+import { C, font, FONT_NUM, FONT_TITLE } from '../../gfx/theme';
+import { action, BTN_H, cutRule, drawCard, drawHoverDetail, text } from '../../gfx/ui';
 import { hover, inputScope, onClick } from '../../input';
 import { drawPowerIcon } from '../../gfx/art/powers';
 import { drawShopkeeper } from '../interlude-illustration';
-import { box, heading, hint, menuFace, PANEL_W } from './common';
+import { box, heading, hint, PANEL_W } from './common';
 import { RELIC_SCOPE } from './relics';
 
 let activeShop: Extract<Panel, { k: 'shop' }> | undefined;
+const previews = new WeakMap<ShopOffer, number>();
+const unavailable = { sold: '已售出', copies: '已达副本上限', owned: '已拥有' };
 let shelfProgress = 0;
 let enteredAt = 0;
 
@@ -42,12 +44,12 @@ export function drawShopScene(shop: Extract<Panel, { k: 'shop' }>, t: number, dt
     g.save();
     g.globalAlpha *= clamp01(shelfProgress * 2.5);
     g.translate(0, y);
-    inputScope(0, y, shop.browsing && shelfProgress === 1, () => drawShop(shop));
+    inputScope(0, y, shop.browsing && shelfProgress === 1, () => drawShop(shop, dt));
     g.restore();
   });
 }
 
-function drawShop(p: Extract<Panel, { k: 'shop' }>) {
+function drawShop(p: Extract<Panel, { k: 'shop' }>, dt: number) {
   const w = PANEL_W.stage, h = 644, pad = 36;
   const x = (VW - w) / 2, y = (VH - h) / 2;
   const left = x + pad;
@@ -58,9 +60,8 @@ function drawShop(p: Extract<Panel, { k: 'shop' }>) {
   text(String(G.gold), right, y + 52, { size: 24, family: FONT_NUM, color: C.gold, weight: 600, align: 'right' });
   cutRule(left, y + 88, w - pad * 2, C.lineHi, 0.6);
 
-  // 宝物一列要放下「金币 + 三位数价格 + 购物车」：三件宝物时每格 114px，价格按钮才不会压到图标。
   const cardW = 744, relicW = 366, relicX = right - relicW;
-  const gap = 18, cy = y + 136;
+  const gap = 18, cy = y + 160;
   const stock = p.offers.map((offer, i) => ({ offer, i }));
   const cards = stock.filter(entry => entry.offer.k === 'card');
   const relics = stock.filter(entry => entry.offer.k === 'relic');
@@ -76,74 +77,84 @@ function drawShop(p: Extract<Panel, { k: 'shop' }>) {
   }
   cards.forEach(({ offer, i }, j) => {
     const cx = start + j * (cw + gap);
+    const { preview, lit } = product(offer, i, cx, cw, ch);
+    const scale = 1 + preview * 0.1;
     g.save();
     if (offer.sold) g.globalAlpha *= 0.42;
-    drawCard(cx, cy, cw, ch, defOf(offer.id), planStrike(offer.id, { noBoost: true }), {
-      highlighted: !offer.sold && hover(cx, cy, cw, ch),
-    });
+    g.translate(cx + cw / 2, cy + ch);
+    g.scale(scale, scale);
+    drawCard(-cw / 2, -ch, cw, ch, defOf(offer.id), planStrike(offer.id, { noBoost: true }), { highlighted: lit });
     g.restore();
-
-    purchase(cx, cy + ch + 8, cw, offer, i);
   });
-  let relicHover: { cx: number; cy: number; id: string } | undefined;
+  let relicHover: PowerId | undefined;
   if (!relics.length) text('没有新的宝物。', relicX + relicW / 2, cy + 28, {
     size: 17, color: C.dim, align: 'center',
   });
   const relicCols = Math.max(1, relics.length);
   const tileW = (relicW - 12 * (relicCols - 1)) / relicCols;
   relics.forEach(({ offer, i }, j) => {
-    const rx = relicX + j * (tileW + 12), ry = cy;
+    const rx = relicX + j * (tileW + 12);
+    const { hoverItem, preview, lit } = product(offer, i, rx, tileW, 80);
     const relic = POWER_BY_ID[offer.id];
+    const size = 54 + preview * 12;
     g.save();
     if (offer.sold) g.globalAlpha *= 0.42;
-    drawPowerIcon(rx + (tileW - 54) / 2, ry, 54, offer.id as PowerId);
-    text(relic.name, rx + tileW / 2, ry + 69, {
+    drawPowerIcon(rx + (tileW - size) / 2, cy + 54 - size, size, offer.id as PowerId);
+    text(relic.name, rx + tileW / 2, cy + 69, {
       size: 15, family: FONT_TITLE, weight: 600, align: 'center', maxW: tileW - 2,
-      color: offer.sold ? C.dim : relic.color,
+      color: offer.sold ? C.dim : lit ? C.gold : relic.color,
     });
     g.restore();
-    if (!offer.sold && hover(rx + (tileW - 60) / 2, ry - 2, 60, 60)) {
-      relicHover = { cx: rx + tileW / 2, cy: ry + 86 + BTN_H + 8, id: offer.id };
-    }
-    purchase(rx, ry + 86, tileW, offer, i);
+    if (hoverItem && !offer.sold) relicHover = offer.id as PowerId;
   });
   cutRule(left, y + 564, w - pad * 2, C.lineHi, 0.4);
   if (p.notice) hint(p.notice, left, y + 600, true, right - left - 224);
   action(right - 172, y + 578, 172, BTN_H, '返回商人', () => browseShop(false), 'ghost', { size: 18 });
 
   if (relicHover) {
-    const relic = POWER_BY_ID[relicHover.id];
-    const detail = RELIC_SCOPE[relic.scope] + '\n' + relic.card;
-    drawHoverDetail({ cx: relicHover.cx, y: relicHover.cy,
-      title: relic.name, detail, color: relic.color, above: false });
+    const relic = POWER_BY_ID[relicHover];
+    drawHoverDetail({ cx: relicX + relicW / 2, y: cy + 86 + BTN_H + 8,
+      title: relic.name, detail: RELIC_SCOPE[relic.scope] + '\n' + relic.card, color: relic.color });
   }
 
-  function purchase(bx: number, by: number, bw: number, offer: ShopOffer, i: number) {
+  // 商品和标价共享悬停状态，缩放时只让商品从底边向上展开。
+  function product(offer: ShopOffer, i: number, x: number, width: number, height: number) {
+    const card = offer.k === 'card';
+    const bottom = cy + height;
+    const priceTop = bottom + (card ? 8 : 6);
+    const growW = card ? width * 0.1 : 0;
+    const growH = card ? height * 0.1 : 12;
+    const last = previews.get(offer) ?? 0;
+    const hoverItem = hover(x - growW * last / 2, cy - growH * last, width + growW * last,
+      priceTop + BTN_H - cy + growH * last);
+    const preview = offer.sold ? 0 : advanceHover(last, hoverItem, dt);
+    previews.set(offer, preview);
     const block = shopOfferBlocker(offer);
-    const disabled = { sold: '已售出', copies: '已达副本上限', owned: '已拥有', gold: '金币不足' };
-    const label = block ? disabled[block] : offer.k === 'relic' ? '购买宝物' : '购买';
-    const mid = by + BTN_H / 2;
-    const lit = !block && hover(bx, by, bw, BTN_H);
-    menuFace(bx, by, bw, BTN_H, lit);
-    if (!offer.sold && (offer.k === 'card' || !block || block === 'gold')) {
-      const ink = G.gold >= offer.price ? C.gold : C.red;
-      drawArtIcon('coin', bx + 20, mid, 16, ink);
-      text(String(offer.price), bx + 36, mid, { size: 19, color: ink, weight: 600, family: FONT_NUM });
-    }
+    const lit = hoverItem && !block;
+    const cx = x + width / 2, mid = priceTop + BTN_H / 2;
     if (block && block !== 'gold') {
-      text(label, offer.k === 'relic' ? bx + bw / 2 : bx + bw - 8, mid, {
-        size: offer.k === 'relic' ? 13 : 12,
-        color: C.dim,
-        align: offer.k === 'relic' ? 'center' : 'right',
-        weight: 600,
-        maxW: offer.k === 'relic' ? bw - 8 : bw - 82,
-      });
-    } else if (!block) {
-      drawArtIcon('cart', bx + bw - 23, mid, 24, lit ? C.gold : C.ink);
-      if (lit) hoverLabel(label, bx + bw - 24, by - 42);
-      onClick(bx, by, bw, BTN_H, () => {
-        if (G.panel === p && buyShopOffer(i)) playBattleSound('purchase');
-      }, label);
+      text(unavailable[block], cx, mid, { size: 16, color: C.dim, weight: 600, align: 'center', maxW: width });
+    } else {
+      const amount = String(offer.price);
+      const ink = block === 'gold' ? C.red : C.gold;
+      g.save();
+      g.translate(cx, mid);
+      const scale = block ? 1 : 1 + preview * 0.1;
+      g.scale(scale, scale);
+      g.font = font(20, 600, FONT_NUM);
+      const left = -(g.measureText(amount).width + 26) / 2;
+      drawArtIcon('coin', left + 10, 0, 20, ink);
+      text(amount, left + 26, 0, { size: 20, weight: 600, color: ink, family: FONT_NUM });
+      g.restore();
     }
+    if (!block) {
+      const buy = () => {
+        if (G.panel === p && p.browsing && p.offers[i] === offer && buyShopOffer(i)) playBattleSound('purchase');
+      };
+      onClick(x, priceTop, width, BTN_H, buy, card ? '购买' : '购买宝物', i);
+      onClick(x - growW * preview / 2, cy - growH * preview, width + growW * preview,
+        priceTop - cy + growH * preview, buy, card ? '商店卡牌' : '商店宝物', i, 'pointer', undefined, offer);
+    }
+    return { hoverItem, preview, lit };
   }
 }

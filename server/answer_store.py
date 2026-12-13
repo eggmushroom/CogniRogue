@@ -48,19 +48,21 @@ def append(db, bank_id, event, at, *, allow_refill=True):
         archive(db, bank_id, run_id)
     if event['type'] == 'archive':
         return 0
+    # 单独标记无尽重答，让学习进度和补题查询仍然只读首答。
+    kind = 'retry' if event.get('historyOnly') else event['type']
     cursor = db.execute("""
-        INSERT INTO answers (bankId, clientId, runId, topic, qid, type, choice, right, at, review, answeredAt, cycleAt)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (bankId, clientId) DO NOTHING
+        INSERT INTO answers (bankId, clientId, runId, topic, qid, type, choice, right, at, review, answeredAt, cycleAt, optionOrder)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (bankId, clientId) DO NOTHING
     """, (bank_id, event.get('clientId', event['id']), run_id, event['topic'], event['qid'],
-          event['type'], event.get('choice'), event.get('right'), at, int(bool(event.get('review'))), event.get('answeredAt'),
-          event.get('cycleAt')))
+          kind, event.get('choice'), event.get('right'), at, int(bool(event.get('review'))), event.get('answeredAt'),
+          event.get('cycleAt'), json.dumps(event['optionOrder']) if event.get('optionOrder') else None))
     if cursor.rowcount and run_id:
         db.execute("""
             INSERT INTO runs (bankId, runId, latest, at, total, correct) VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT (bankId, runId) DO UPDATE SET latest = excluded.latest, at = excluded.at,
                 total = total + excluded.total, correct = correct + excluded.correct
         """, (bank_id, run_id, cursor.lastrowid, at, int(event['type'] == 'answer'), int(bool(event.get('right')))))
-    if (allow_refill and cursor.rowcount and event['type'] == 'answer' and event.get('refill')
+    if (allow_refill and cursor.rowcount and kind == 'answer' and event.get('refill')
             and re.fullmatch(r't_[a-f0-9]{24}', event['topic'])):
         db.execute("""
             INSERT INTO study_refill_intents VALUES (?, ?, ?)
@@ -99,7 +101,7 @@ def connect(root: Path):
     root.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(root / 'ledger.sqlite3', timeout=10)) as db:
         db.row_factory = sqlite3.Row
-        if db.execute('PRAGMA user_version').fetchone()[0] < 10:
+        if db.execute('PRAGMA user_version').fetchone()[0] < 11:
             db.executescript(SCHEMA)
             with db:
                 db.execute('BEGIN IMMEDIATE')
@@ -109,6 +111,8 @@ def connect(root: Path):
                     db.execute('ALTER TABLE answers ADD COLUMN answeredAt INTEGER')
                 if version < 8:
                     db.execute('ALTER TABLE answers ADD COLUMN cycleAt INTEGER')
+                if version < 11:
+                    db.execute('ALTER TABLE answers ADD COLUMN optionOrder TEXT')
                 if version == 0:
                     migrate(db, root)
                 if version < 5:
@@ -125,7 +129,7 @@ def connect(root: Path):
                         """)
                         db.execute('DROP TABLE study_refill_pending')
                     db.execute('DROP TABLE IF EXISTS topic_refreshes')
-                db.execute('PRAGMA user_version = 10')
+                db.execute('PRAGMA user_version = 11')
         yield db
 
 
@@ -148,10 +152,13 @@ def runs(root, archived, before, limit):
 
 def details(root, bank_id, run_id, before, limit):
     with connect(root) as db:
-        return [{**dict(row), 'id': str(row['seq']), 'right': bool(row['right'])} for row in db.execute("""
-            SELECT seq, clientId, bankId, runId, topic, qid, type, choice, right, at
+        rows = db.execute("""
+            SELECT seq, clientId, bankId, runId, topic, qid,
+                   CASE type WHEN 'retry' THEN 'answer' ELSE type END AS type, choice, right, at, optionOrder
             FROM answers WHERE bankId = ? AND runId = ? AND seq < ? ORDER BY seq DESC LIMIT ?
-        """, (bank_id, run_id, before, limit))]
+        """, (bank_id, run_id, before, limit))
+        return [{**dict(row), 'id': str(row['seq']), 'right': bool(row['right']),
+                 'optionOrder': json.loads(row['optionOrder']) if row['optionOrder'] else None} for row in rows]
 
 
 def feedback(root, bank_id, topic_id, after, *, include_retired=False, uses=None, now=None):
@@ -159,7 +166,7 @@ def feedback(root, bank_id, topic_id, after, *, include_retired=False, uses=None
         db.execute('BEGIN')
         rows = [dict(row) for row in db.execute("""
             SELECT seq, qid, type, choice, right FROM answers
-            WHERE bankId = ? AND topic = ? AND seq > ? ORDER BY seq
+            WHERE bankId = ? AND topic = ? AND seq > ? AND type IN ('answer', 'reset') ORDER BY seq
         """, (bank_id, topic_id, after))]
         snapshot = {'v': 3, 'topicId': topic_id, 'after': after, 'through': rows[-1]['seq'] if rows else after, 'records': rows}
         if include_retired:

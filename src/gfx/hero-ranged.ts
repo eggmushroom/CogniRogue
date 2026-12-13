@@ -12,7 +12,9 @@ export const sustained = (move: HeroMove) => isRanged(move) && move !== 'volley'
 
 type Point = { x: number; y: number };
 interface Flight {
-  a: Point; b: Point; t: number; release: number; fly: number;
+  a: Point; b: Point; t: number; windup: number; release: number; fly: number;
+  drones?: number;
+  color: string;
   landed: boolean; seq: number; waveScale: number; absorbed: number; dmg: number;
   scan?: boolean;
 }
@@ -204,17 +206,43 @@ function heat(len: number, p: number, ink: string) {
   }
 }
 
+// 先沿光束回到发射机，再由发射机送往随姿态移动的胸口核心。
+export const SIPHON_TAIL = .36;
+export function drawSiphon(s: Flight, core: Point) {
+  const age = s.t - s.fly;
+  if (age < 0 || age >= SIPHON_TAIL) return;
+  const relay = .15;
+  const arrival = .29;
+  const collecting = age < relay;
+  const from = collecting ? s.b : s.a;
+  const to = collecting ? s.a : core;
+  const p = collecting ? age / relay : clamp01((age - relay) / (arrival - relay));
+  const dx = to.x - from.x, dy = to.y - from.y;
+  const x = from.x + dx * p, y = from.y + dy * p;
+  const tail = Math.min(Math.hypot(dx, dy) * p, collecting ? 130 : 65) * (1 - p ** 4);
+  g.save();
+  g.translate(x, y);
+  g.rotate(Math.atan2(dy, dx));
+  g.globalAlpha *= 1 - clamp01((age - arrival) / (SIPHON_TAIL - arrival));
+  shard(withAlpha(s.color, .62), -tail, 0, -6, -9, 10, 0, -6, 9);
+  shard('#edfff3', -tail * .55, 0, -3, -4, 7, 0, -3, 4);
+  if (age >= arrival) flare(0, 0, 22, s.color, 0);
+  g.restore();
+}
+
 export function drawRanged(s: Flight, move: RangedMove, still: boolean) {
   const age = s.t - s.fly;
   const stopped = s.absorbed > 0 && !s.dmg;
-  const fade = 1 - clamp01(age / (stopped ? .042 : move === 'volley' ? .05 : .095));
+  const fade = move === 'laser' && !stopped
+    ? 1 - clamp01((age - (s.drones ? .155 : .05)) / .1)
+    : 1 - clamp01(age / (stopped ? .042 : move === 'volley' ? .05 : .095));
   if (!fade) return;
   const origin = s.a;
   const dx = s.b.x - origin.x, dy = s.b.y - origin.y;
   const len = Math.hypot(dx, dy);
   const p = clamp01((s.t - s.release) / (s.fly - s.release));
-  const ink = rangedInk[move];
-  const weight = Math.min(1.32, s.waveScale);
+  const ink = s.color;
+  const weight = Math.min(1.32, s.waveScale) * (s.drones && move === 'laser' ? .62 : 1);
   g.save();
   g.globalAlpha *= fade * (still ? .65 : 1);
   if (stopped) {
@@ -242,12 +270,22 @@ export function drawRanged(s: Flight, move: RangedMove, still: boolean) {
   g.translate(origin.x, origin.y);
   g.rotate(Math.atan2(dy, dx));
   if (s.t < s.release) {
-    const charge = s.t / s.release;
-    if (move === 'laser' || move === 'probe') {
+    const charge = move === 'laser' || move === 'pulse' || move === 'volley'
+      ? clamp01((s.t - s.windup) / (s.release - s.windup)) : s.t / s.release;
+    if (move === 'laser' && !s.drones && charge > 0 && !still) {
+      g.lineWidth = 2.5;
+      g.strokeStyle = withAlpha(ink, charge);
+      g.beginPath();
+      g.arc(0, 0, 36 - 24 * charge, 0, Math.PI * 2);
+      g.stroke();
+    }
+    if ((move === 'laser' && !s.drones) || move === 'probe') {
       g.fillStyle = withAlpha(ink, .62 * charge);
       g.fillRect(0, -1, len, 2);
     }
-    if (!still && move !== 'volley') flare(0, 0, (move === 'heat' ? 40 : 26) * charge, ink, charge * .8);
+    if (!still && move !== 'volley' && !(s.drones && move === 'laser') && charge > 0) {
+      flare(0, 0, (move === 'heat' ? 40 : 26) * charge, ink, charge * .8);
+    }
   } else {
     const phase = still ? 1 : p;
     switch (move) {

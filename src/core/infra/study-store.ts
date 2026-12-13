@@ -35,7 +35,7 @@ export interface AnswerRecordBase {
 }
 
 export type AnswerRecord = AnswerRecordBase & (
-  | { type: 'answer'; right: boolean; choice: number; refill?: boolean; review?: boolean; answeredAt?: number; cycleAt?: number }
+  | { type: 'answer'; right: boolean; choice: number; optionOrder?: number[]; historyOnly?: boolean; refill?: boolean; review?: boolean; answeredAt?: number; cycleAt?: number }
   | { type: 'reset' }
   | { type: 'archive' }
 );

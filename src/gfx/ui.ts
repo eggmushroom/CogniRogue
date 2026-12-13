@@ -164,13 +164,14 @@ export function hoverLabel(label: string, cx: number, y: number) {
 export interface HoverDetail {
   cx: number;
   y: number;
-  title: string;
+  title?: string;
   detail: string;
   color?: string;
   above?: boolean;
 }
 
 export function drawHoverDetail({ cx, y: anchor, title, detail, color = C.ink, above }: HoverDetail) {
+  if (!title) return hoverLabel(detail, cx, above ? anchor - 34 : anchor);
   const w = 316;
   const x = Math.max(viewport.x + 12, Math.min(viewport.x + viewport.w - w - 12, cx - w / 2));
   g.save();
@@ -507,25 +508,6 @@ export function drawCard(
     g.fillStyle = CARD_PAPER.body;
     notes.forEach((line, i) => g.fillText(squeeze(line, bodyW), left, footerY + (13 + 16 * i) * s));
   }
-  g.restore();
-}
-
-/** 闭合的裁纸封面与正面的旧铜边相接。 */
-export function drawCardBack(x: number, y: number, w: number, h: number) {
-  const pad = w * 0.075;
-  g.save();
-  paperFace(x, y, w, h, CARD_PAPER.back, CARD_PAPER.backInk, 3, true, CARD_PAPER.under);
-  g.beginPath();
-  cutOutline(g, x + pad, y + pad, w - 2 * pad, h - 2 * pad);
-  g.strokeStyle = withAlpha(CARD_PAPER.backInk, 0.45);
-  g.lineWidth = 1;
-  g.stroke();
-  const cx = x + w / 2;
-  const cy = y + h / 2;
-  const mark = w * 0.48;
-  cutRule(cx - mark / 2, cy - mark / 2, mark, CARD_PAPER.backInk, 0.65);
-  cutRule(cx - mark / 2, cy + mark / 2, mark, CARD_PAPER.backInk, 0.65);
-  drawArtIcon('cards', cx, cy, mark * 0.76, CARD_PAPER.backInk);
   g.restore();
 }
 

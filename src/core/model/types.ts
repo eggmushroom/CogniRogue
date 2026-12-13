@@ -473,7 +473,16 @@ export interface RunAnswer {
   right: boolean;
   /** 洗牌前的 1-based 选项下标。 */
   choice: number;
+  /** 本次显示顺序对应的原始下标（从 0 开始），旧记录没有此字段。 */
+  optionOrder?: number[];
 }
+
+export interface ReviewQuestion<T> {
+  /** 最近一次在前，切换历史作答不改变题目所属分类。 */
+  attempts: T[];
+  misses: number;
+}
+export type ReviewGroups<T> = Record<'wrong' | 'right' | 'reset', ReviewQuestion<T>[]>;
 
 export type Panel =
   | { k: 'none' }
@@ -488,7 +497,7 @@ export type Panel =
   | { k: 'run-home'; from: HomeReturnPanel }
   /** `q` 是点开那一刻抽到的题目快照，答题期间不随题库变。 */
   | QuestionPanel
-  | { k: 'answer-review'; entries: RunAnswer[]; index: number }
+  | { k: 'answer-review'; groups: ReviewGroups<RunAnswer>; index: number; attempt: number; filter: 'right' | 'wrong' }
   | { k: 'reward'; cards: CardDef[]; ledger?: boolean; gold?: number }
   | ShopPanel
   | { k: 'relics'; from?: ReportData; focus?: { id: PowerId; viaList?: boolean } }

@@ -1,19 +1,7 @@
 import { g } from './canvas';
-import { C, withAlpha } from './theme';
-import { clamp01 } from './geom';
+import { withAlpha } from './theme';
 
-/**
- * 脚下光与护盾光，双方共用一套。
- *
- * 立绘是「纯黑底 + 发光主体」，screen 混合上去之后人物没有接地：脚下一片虚空，
- * 敌人叠了格挡也只剩状态牌里一个数字。这一层补两件事：
- *
- *   1. `groundGlow` —— 脚下一滩有层次的光：外散光 / 光池 / 接地点 + 地面细环 + 浮尘。
- *      旧版是一层扁掉的径向渐变，边缘糊成一团，读不出"光照在砖面上"。
- *   2. `shieldDome` —— 敌人的护盾光，垫在立绘后面，不盖住轮廓。
- *
- * 语言仍然跟全局一致：最亮的地方只有 1–2px，靠层次而不是靠荧光堆亮度。
- */
+/** 双方共用的接地光、地面细环与浮尘。 */
 
 const TAU = Math.PI * 2;
 
@@ -105,29 +93,5 @@ export function groundGlow(o: GroundOpts) {
     g.arc(px, py, 1 + (i % 3) * 0.5, 0, TAU);
     g.fill();
   }
-  g.restore();
-}
-
-/** 护盾的「罩」：必须画在立绘之前，光是从脚下升上去的。 */
-export function shieldDome(o: { x: number; y: number; rx: number; ry: number; t: number; power: number }) {
-  const a = clamp01(o.power) * (0.8 + 0.2 * Math.sin(o.t * 1.3));
-  if (a <= 0.01) return;
-  // 竖长的径向渐变：横向和纵向同时在衰减，才不会留下一道裁剪出来的硬边
-  // （旧写法是"椭圆裁剪 + 竖向线性渐变"，两侧边缘是一条笔直的亮边，像个锥形罩子）。
-  const ry = o.ry + 168;
-
-  g.save();
-  g.globalCompositeOperation = 'screen';
-  g.translate(o.x, o.y);
-  g.scale(1, ry / o.rx);
-  const gr = g.createRadialGradient(0, -o.rx * 0.34, o.rx * 0.05, 0, 0, o.rx * 1.02);
-  gr.addColorStop(0, withAlpha(C.blue, 0.26 * a));
-  gr.addColorStop(0.34, withAlpha(C.blue, 0.13 * a));
-  gr.addColorStop(0.7, withAlpha(C.blue, 0.045 * a));
-  gr.addColorStop(1, withAlpha(C.blue, 0));
-  g.fillStyle = gr;
-  g.beginPath();
-  g.arc(0, 0, o.rx * 1.02, 0, TAU);
-  g.fill();
   g.restore();
 }

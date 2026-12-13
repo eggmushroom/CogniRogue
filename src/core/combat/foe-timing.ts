@@ -1,7 +1,11 @@
 /** 敌方回合的毫秒节拍，供结算和演出共用。 */
-export const FOE_IMPACT_MS = 335;
-export const FOE_STRIKE_GAP_MS = 365;
 export const FOE_RECOVERY_MS = 165;
+
+// 首击完整起势，追击缩短蓄力；动画和扣血共用同一时钟。
+export function foeStrikeTiming(seq: number) {
+  const impact = seq === 0 ? 540 : 425;
+  return { impact, gap: impact + 45 };
+}
 export const FOE_JAM_GAP_MS = 90;
 
 export function foeActionTime(kind: 'def' | 'jam' | 'buff' | 'calm', amount: number) {

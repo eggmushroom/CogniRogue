@@ -50,8 +50,8 @@ export function drawOverlay(t: number, entry: QuestionMotion | null, age: number
   switch (p.k) {
     case 'question': return drawQuestion(p.idx, p.q, p.view, entry);
     case 'answer-review': {
-      const partial = p.entries.length < G.runOk + G.runBad;
-      return drawAnswerReview(p, partial ? '最近错题优先 · 旧存档明细不完整' : '本局作答 · 最近错题优先',
+      const partial = G.runAnswers.length < G.runOk + G.runBad;
+      return drawAnswerReview(p, partial ? '本局作答 · 旧存档明细不完整' : '本局作答',
         () => panelExit()?.run(), ({ qid }) => ({ question: G.runQuestions.find(q => q.qid === qid) }),
         '旧存档未保留作答明细，继续答题后可在此查看。');
     }
@@ -258,22 +258,18 @@ function drawReward(age: number) {
   const h = 640;
   const x = (VW - w) / 2;
   const y = 130;
-  const exit = { kind: 'close' as const, run: skipReward };
-  box(x, y, w, h, null, exit);
+  box(x, y, w, h, null, null);
   revealRule(x + 44, y + 122, w - 88, C.lineHi, age);
 
-  // 普通战斗的副标题只复述"挑一张"（卡和「跳过，不要卡」按钮已经说清），所以不画；
-  // 精英和账本那两条带的是额外信息，留下。
   heading('战斗结束', x, y + 66,
-    isElite ? '精英倒下了。选牌之后领取宝物。'
+    isElite ? '跳过选牌不影响宝物掉落。'
       : p.ledger ? '账本翻开了：这一屏多一个选项，选中的牌直接精炼。'
-        : undefined, undefined, { exit });
+        : undefined, undefined, { exit: null });
   const earnings = [
     p.gold ? `金币 +${p.gold}` : '',
     G.lastBattleXp > 0 ? `经验 +${G.lastBattleXp} XP` : '',
   ].filter(Boolean).join(' · ');
-  // 与副标题同一基线，给右上角 40×40 的退出控件让出位置。
-  if (earnings) text(earnings, x + w - 44, y + 98,
+  if (earnings) text(earnings, x + w - 44, y + 66,
     { size: 17, color: C.gold, weight: 700, align: 'right' });
 
   // 张数是活的；四张时按可用宽度等比缩放，保留面板左右两侧的留白。
@@ -311,7 +307,7 @@ function drawReward(age: number) {
     }, 'rewardcard');
   });
 
-  action(x + w / 2 - 150, y + h - 64, 300, BTN_H, '跳过，不要卡', () => skipReward());
+  action(x + w / 2 - 150, y + h - 64, 300, BTN_H, '跳过选牌', skipReward);
 }
 
 /* ── 宝物掉落 ─────────────────────────────────────────────── */
@@ -820,7 +816,7 @@ function drawHelp() {
     ['先排牌，再答题', [
       `默认牌组有 ${BASICS.length} 张卡牌（${basicsSummary()}）。每打出一张牌，就答一道题。`,
       '按想要的顺序点选手牌；再点一次取消，重新选会排到末尾。提交后锁定顺序。',
-      '整组答完才逐张盖章。悬停队列金色标记，可看这一组全答对时的牌效。',
+      '整组答完后逐张盖章，答对的牌按选牌顺序生效。',
       '攻击、格挡的蓄势各自叠加，留给下一张有对应效果的牌；答错不消耗，换场清空。',
       '新抽到的牌从下一批开始选。',
     ]],
@@ -844,8 +840,8 @@ function drawHelp() {
       '学习和复习走地图；测试可用已解锁的牌自组牌组，直接开战。',
       '测试打赢后直接换敌并重抽手牌，生命不自动恢复，也没有战后掉落。',
       '测试中可主动结束，阵亡自动结算；只有每道题的首次作答计入成绩。',
-      '节点类型全部可见：战斗、精英、复习、事件、商店、Boss。',
-      '复习点三选一：休息（楼层越高，回复越多）、精炼一张卡，或永久移除一张。',
+      '节点类型全部可见：战斗、精英、营地、事件、商店、Boss。',
+      '营地三选一：休息（楼层越高，回复越多）、精炼一张卡，或遗忘一张卡。',
       '精炼按张算：牌组里每份副本各占一格，只强化挑中的那一张，同名的另一张不动；精炼过的那张带一个 + 号。',
       '牌组会变厚。',
     ]],
