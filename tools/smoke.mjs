@@ -2774,7 +2774,7 @@ await step('战斗说明只在悬停时显示，待出牌不挡点击，排队�
 }, async () => true);
 
 await boot(URL_ + '?dev=battle');
-await step('八张手牌：底部扇形、悬停抬起，倾斜外侧牌仍能点击', async () => {
+await step('八张手牌：底部扇形、逐张上浮到同一高度，外侧牌仍能点击', async () => {
   await evalJs(`cog.state.hand = Array(8).fill('base:guard'); cog.state.block = cog.state.enemy.block = 6`);
   const move = async (x, y) => {
     const p = await S(`cog.toScreen(${x}, ${y})`);
@@ -2783,7 +2783,7 @@ await step('八张手牌：底部扇形、悬停抬起，倾斜外侧牌仍能�
   };
   await move(800, 400);
   if (!await waitReady() || !await waitHand()) throw new Error('八张手牌尚未就绪');
-  const { cards, heroX, enemyX, hud: { hpTop, hpY } } = await S('cog.battleLayout()');
+  const { cards, heroX, hud: { hpTop, hpY, status } } = await S('cog.battleLayout()');
   const left = cards[0], middle = cards[3], right = cards.at(-1);
   if (cards.length !== 8 || !(left.rotation < -0.1 && right.rotation > 0.1)
       || Math.abs(left.y - right.y) > 1 || left.y - middle.y < 25) {
@@ -2792,29 +2792,41 @@ await step('八张手牌：底部扇形、悬停抬起，倾斜外侧牌仍能�
   if (!await S('cog.hots().filter(h => h.label === "card").every(h => h.y + h.h <= 900.01)')) {
     throw new Error('手牌热区溢出了底部画幅');
   }
-  // 中间的牌有抬升空间，外侧还要给角色状态留位置。
-  await move(middle.x, middle.y - 32);
-  if (!await waitAnimation(`cog.battleLayout().cards[3].w > ${middle.w * 1.15}`)) throw new Error('悬停没有放大手牌');
-  const hovered = await S('cog.battleLayout().cards');
-  if (hovered[3].y > middle.y - 40 || hovered[3].x !== middle.x || hovered.some((c, i) => i !== 3 &&
-      (c.x !== cards[i].x || c.y !== cards[i].y || c.w !== cards[i].w || c.rotation !== cards[i].rotation))) {
-    throw new Error('应当只在原位抬起当前手牌');
-  }
   const topOf = ({ y, w, h, rotation }) => y - (w * Math.abs(Math.sin(rotation)) + h * Math.cos(rotation)) / 2;
-  if (cards.some(card => topOf(card) < 2 * hpY - hpTop + 8)) throw new Error('手牌遮住血条');
-  const blankY = middle.y + middle.h / 2 - 12;
-  await move(middle.x, blankY);
-  if (await S(`cog.probe(${middle.x}, ${blankY})?.label === 'card'`)) throw new Error('手牌下方空白处仍然可以选牌');
-  for (const i of [0, 1, 2, 4, 5, 6, 7]) {
-    const home = cards[i];
+  if (cards.some(card => topOf(card) < 2 * hpY - hpTop + 8)) throw new Error('静止手牌遮住血条');
+  // 横扫所有槽位。两侧起点低，需要比中间牌多抬一些才能到同一高度。
+  let focusY;
+  for (const [i, home] of cards.entries()) {
     await move(home.x, home.y);
-    if (!await waitAnimation(`cog.battleLayout().cards[${i}].rotation === 0`)) throw new Error(`第 ${i+1} 张牌没有转正`);
-    const outer = await S(`cog.battleLayout().cards[${i}]`);
-    const aboveBar = [heroX, enemyX].some(x => Math.abs(outer.x - x) < outer.w / 2 + 108);
-    if (outer.y >= home.y || outer.w <= home.w || outer.x !== home.x || (aboveBar && topOf(outer) < 2 * hpY - hpTop)) {
-      throw new Error(`第 ${i + 1} 张牌未上浮放大或挡住血条`);
+    if (!await waitAnimation(`cog.battleLayout().cards[${i}].rotation === 0`)) throw new Error(`第 ${i + 1} 张牌没有转正`);
+    const shown = await S('cog.battleLayout().cards');
+    const pose = shown[i];
+    focusY ??= pose.y;
+    if (pose.x !== home.x || home.y - pose.y < 60 || Math.abs(pose.y - focusY) > 0.5 || Math.abs(pose.w / home.w - 1.3) > 0.005) {
+      throw new Error(`第 ${i + 1} 张悬停牌的高度或缩放不一致：${JSON.stringify(pose)}`);
+    }
+    if ((i === 0 && shown[1].x <= cards[1].x) || (i === 7 && shown[6].x >= cards[6].x)) {
+      throw new Error('相邻手牌没有给放大的牌让位');
+    }
+    if (i === 0) {
+      // 牌面盖住护盾时，指针移到牌的上半部仍应命中这张牌，而不是下层的状态提示。
+      const x = heroX + status.dx;
+      await move(x, status.y);
+      if (await S(`cog.battleLayout().hud.tooltip || cog.probe(${x}, ${status.y})?.idx !== 0`)) {
+        throw new Error('抬起的左侧牌被底下的状态图标抢走悬停');
+      }
+    }
+    if (home === middle) {
+      const blankY = middle.y + middle.h / 2 - 12;
+      await move(middle.x, blankY);
+      if (await S(`cog.probe(${middle.x}, ${blankY})?.label === 'card'`)) throw new Error('手牌下方空白处仍然可以选牌');
     }
   }
+  await move(800, 400);
+  if (!await waitAnimation(`cog.battleLayout().cards.every((c, i) => {
+    const home = ${JSON.stringify(cards)}[i];
+    return c.x === home.x && c.y === home.y && c.w === home.w && c.rotation === home.rotation;
+  })`)) throw new Error('移开鼠标后，手牌没有恢复原来的扇形');
   await selectCard(0);
   await selectCard(7);
   if (!await S('cog.state.selected.join() === "0,7"')) throw new Error('两侧手牌的实际选中顺序错误');
@@ -3003,6 +3015,8 @@ await step('连招叠牌：卡牌飞到上方时缩小，双方立绘尺寸固�
       requestAnimationFrame(tick);
     })()`);
     await selectCard(idx);
+    // 牌组收拢时下一张牌可能移到指针下。移出手牌再检查静止时的居中位置。
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...await S('cog.toScreen(800, 440)') });
     if (!await waitHand()) throw new Error('叠牌动画没有结束');
     return S('window.__queueFrames');
   };
@@ -3735,7 +3749,7 @@ await step('三张同名卡：点第 3 张，被拿走的就是第 3 张', async
 
 // ── 回合结束：没打出的牌飞进弃牌堆，新牌从抽牌堆翻出 ─────────
 await boot(URL_ + '?dev=battle');
-await step('结束回合 → 旧牌缩进弃牌堆，新牌翻面并错峰落位', async () => {
+await step('结束回合 → 旧牌缩进弃牌堆，新牌翻面、错峰落位且不交叉', async () => {
   await evalJs(`(() => {
     const G = cog.state;
     G.hand = ['base:strike'];
@@ -3761,7 +3775,7 @@ await step('结束回合 → 旧牌缩进弃牌堆，新牌翻面并错峰落位
     const deadline = performance.now() + 5000;
     let first = null, last = null;
     const drawn = new Map();
-    let peakDraw = 0, settledWithHots = false, tooEarly = false;
+    let peakDraw = 0, settledWithHots = false, tooEarly = false, crossed = false;
     const tick = (now) => {
       const { discardCards, drawCards } = cog.fx();
       const [p] = discardCards;
@@ -3772,12 +3786,14 @@ await step('结束回合 → 旧牌缩进弃牌堆，新牌翻面并错峰落位
         drawn.get(card.idx)[card.back ? 'back' : 'front'] = true;
         tooEarly ||= hots.some(h => h.idx === card.idx);
       }
+      // drawCards 按最终手牌下标排列；飞行时右侧牌不能落到左侧牌后面。
+      crossed ||= drawCards.some((card, i) => i > 0 && card.x < drawCards[i - 1].x);
       peakDraw = Math.max(peakDraw, drawCards.length);
       settledWithHots = cog.handReady() && hots.length === cog.state.hand.length;
       if ((drawn.size && settledWithHots) || performance.now() >= deadline) {
         resolve(last && { start: distance(first, discard), end: distance(last, discard), draw: distance(last, draw),
           startScale: first.scale, endScale: last.scale, drawn: [...drawn.values()],
-          peakDraw, hand: cog.state.hand.length, settledWithHots, tooEarly });
+          peakDraw, hand: cog.state.hand.length, settledWithHots, tooEarly, crossed });
       } else requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
@@ -3786,6 +3802,7 @@ await step('结束回合 → 旧牌缩进弃牌堆，新牌翻面并错峰落位
   if (!flight || flight.end >= flight.start * 0.25 || flight.end >= flight.draw || flight.endScale >= flight.startScale * 0.55) {
     throw new Error('结束回合后，牌没有向弃牌堆落下：' + JSON.stringify(flight));
   }
+  if (flight.crossed) throw new Error('同批手牌在飞入扇面时交叉');
   if (flight.drawn.length !== flight.hand || flight.drawn.some(f => f.origin > 175 || !f.front)
       || !flight.drawn.some(f => f.back) || new Set(flight.drawn.map(f => f.start)).size < 2
       || flight.peakDraw < 2 || !flight.settledWithHots || flight.tooEarly) {

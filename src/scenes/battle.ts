@@ -36,7 +36,7 @@ const ENEMY_VERTICAL: Partial<Record<Foe['art'], { foot: number; crown: number }
   devourer: { foot: 0.31, crown: 0.29 },
   imprinter: { foot: 0.43, crown: 0.43 },
 };
-const HAND = { cx: BATTLE_AXIS, w: 178, h: 210, spread: 146, depth: 30, lift: 66, maxTilt: 0.17 };
+const HAND = { cx: BATTLE_AXIS, w: 178, h: 210, spread: 146, depth: 30, maxTilt: 0.17, focusLift: 110, zoom: 1.30 };
 const HAND_BOTTOM = 12;
 /** 旋转后的牌在竖直方向的半高：整张牌要留在画幅里，底部的「攻击 / 防御」标签才不会被裁掉。 */
 const handReach = (rot: number) => (HAND.h / 2) * Math.cos(rot) + (HAND.w / 2) * Math.abs(Math.sin(rot));
@@ -47,7 +47,6 @@ const QUEUE_FOCUS = { grow: 0.34, lift: 16, time: 0.17 };
 const CREATURE_SCALE = 0.55;
 /** 双方血量读数同高对齐，不占用完整面板。 */
 const STATUS = { w: 216, trackH: 24 };
-const STATUS_HAND_GAP = 8;
 
 function layoutBattle({ x, y, w, h }: typeof viewport) {
   const right = x + w, bottom = y + h;
@@ -715,6 +714,7 @@ interface DrawFx {
   py: number;
   rotation: number;
   hoverProgress?: number;
+  hoverShift?: number;
   /** 常规绘制姿态：下一段队列飞行和翻题从这里接续。 */
   shown: CardPose;
   /** 出招时的叠层姿态，不改变这张牌在队列里的落点。 */
@@ -735,8 +735,8 @@ function cardArc(from: Point, to: Point, p: number, lift: number) {
   return { x: lerp(from.x, to.x, p), y: lerp(from.y, to.y, p) - lift * 4 * p * (1 - p) };
 }
 
-/** 从牌背滑出，在弧线中段翻成正面，进入扇面前已经摊平。 */
-const drawFace = (p: number) => -Math.cos(Math.PI * clamp01((p - 0.14) / 0.51));
+/** 先以小牌背掠过已有手牌，飞到后半程再亮出正面，落位前摊平。 */
+const drawFace = (p: number) => -Math.cos(Math.PI * clamp01((p - 0.36) / 0.44));
 
 /** 出牌在逻辑层是瞬时的；不补这段飞行，牌就是凭空消失。 */
 interface DiscardFx extends CardPose {
@@ -1035,7 +1035,8 @@ function syncHandFx(hand: string[], turn: number, line: Combo | null) {
 
   let lane = 0;
   const drawGap = cardDrawGap(hand.length - kept.size) / 1000;
-  for (let j = 0; j < hand.length; j++) {
+  // 抽牌堆在左边，先飞向最远的空位，后发的牌就不必越过先发的牌。只反转起飞次序。
+  for (let j = hand.length - 1; j >= 0; j--) {
     if (nextFx[j]) continue;
     nextFx[j] = {
       age: -lane * drawGap,
@@ -1100,7 +1101,7 @@ function advanceHandCards(dt: number, orders: ReadonlyMap<number, number>, hidde
     if (s.i === hidden) continue;
     if (offHand) staged.push({ idx: s.i, order, comboOrder, id, fx, moving: isQueueMoving(fx), out, applied: !!applied });
     else fan.push({ idx: s.i, id, fx, last, flying, out, face });
-    if (offHand) fx.hoverProgress = 0;
+    if (offHand) fx.hoverProgress = fx.hoverShift = 0;
   }
   return { fan, staged };
 }
@@ -1116,9 +1117,10 @@ function advanceDrawPose(fx: DrawFx, s: Slot, dt: number, entering: boolean, sti
   if (entering) {
     const p = clamp01(fx.age / DRAW_DUR);
     const e = smooth(p);
-    ({ x: px, y: py } = cardArc(arena.drawStart, s, e, 52 + (s.i % 3) * 9));
+    const lift = Math.min(66, (s.x - arena.drawStart.x) * 0.1);
+    ({ x: px, y: py } = cardArc(arena.drawStart, s, e, lift));
     rot = lerp(arena.drawStart.rot, s.rot, e) - 0.16 * 4 * e * (1 - e);
-    scale = lerp(arena.drawStart.scale, 1, smooth(clamp01(p / 0.9)));
+    scale = lerp(arena.drawStart.scale, 1, smooth(e));
     face = drawFace(p);
   } else {
     const k = still ? 1 : 1 - Math.exp(-dt * 18);
@@ -1137,46 +1139,43 @@ function advanceDrawPose(fx: DrawFx, s: Slot, dt: number, entering: boolean, sti
 }
 
 function drawFanCards(fan: FanCard[], canPick: boolean, dt: number) {
-  // 先按扇面覆盖顺序找露出的那张；移到抬起的牌上方仍可读整张牌。
+  // 先用不随动画变化的槽位切牌，再用上一帧露出的牌面维持悬停，避免横扫时反复跳牌。
   const topFirst = canPick ? fan.slice().reverse() : [];
   const lifted = topFirst.find(({ fx, flying }) => !flying && hoverCard(fx.shown))
-    ?? topFirst.find(({ fx, last, flying }) => !flying && !!fx.hoverProgress
-      && last.y < fx.shown.y && hoverCard(last));
-  // 原槽位只维持悬停。点击按实际绘制顺序注册，每张牌只有一个热区。
-  for (const s of fan) {
-    const home = s.fx.shown;
+    ?? topFirst.find(({ fx, last, flying }) => !flying && (fx.hoverProgress || fx.hoverShift) && hoverCard(last));
+  const focusIndex = lifted ? fan.indexOf(lifted) : -1;
+  const extraWidth = HAND.w * (HAND.zoom - 1) / 2;
+  const follow = reduceMotion() ? 1 : 1 - Math.exp(-24 * dt);
+  for (const [i, s] of fan.entries()) {
+    const { fx } = s;
+    const home = fx.shown;
     const focused = s === lifted;
-    const p = advanceHover(s.fx.hoverProgress ?? 0, focused, dt);
-    s.fx.hoverProgress = p;
-    if (p > 0 && !s.flying) {
-      const aim = liftedHandPose(home);
-      s.fx.shown = {
-        ...home, y: lerp(home.y, aim.y, p), scale: lerp(home.scale, aim.scale, p), rot: lerp(home.rot, aim.rot, p),
+    // 新牌迅速提到统一的阅读高度，上一张稍慢落回各自的扇形槽位。
+    const p = advanceHover(fx.hoverProgress ?? 0, focused, dt * (focused ? 2.5 : 0.4));
+    fx.hoverProgress = p;
+    // 只让邻牌横向让出放大部分，越远让得越少。右端不侵入结束回合按钮。
+    const spread = lifted && !focused ? extraWidth / (i - focusIndex) : 0;
+    const target = Math.min(spread, Math.max(0, arena.endTurn.x - home.x - HAND.w * HAND.zoom / 2));
+    const shift = lerp(fx.hoverShift ?? 0, target, follow);
+    fx.hoverShift = Math.abs(shift - target) < 0.1 ? target : shift;
+    if (!s.flying && (p || fx.hoverShift)) {
+      fx.shown = {
+        x: home.x + fx.hoverShift * (1 - p), y: lerp(home.y, arena.handY - HAND.focusLift, p),
+        scale: lerp(home.scale, HAND.zoom, p), rot: home.rot * (1 - p),
       };
     }
     if (!focused) {
-      drawBattleCard(s.fx.shown, s.id, s.out, false, false, s.face);
-      if (canPick && !s.flying) bindHandCard(s.fx.shown, s.id, s.idx, s.fx, false);
+      drawBattleCard(fx.shown, s.id, s.out, false, false, s.face);
+      if (canPick && !s.flying) bindHandCard(fx.shown, s.id, s.idx, fx, false);
     }
   }
   if (lifted) {
+    // 悬停牌始终在最上层，遮住的状态图标不再弹出提示。
+    battleTooltip = null;
     const pose = lifted.fx.shown;
     drawBattleCard(pose, lifted.id, lifted.out, true);
     bindHandCard(pose, lifted.id, lifted.idx, lifted.fx, false);
   }
-}
-
-function liftedHandPose(home: CardPose) {
-  const zoom = 1.18;
-  const reach = (STATUS.w + HAND.w * zoom) / 2 + STATUS_HAND_GAP;
-  const nearBar = Math.min(Math.abs(home.x - arena.hero.x), Math.abs(home.x - arena.enemy.x)) < reach;
-  // 空间富余时给状态图标留一行；窄处以血条为界，至少保留可用的抬升空间。
-  const top = home.y - HAND.h / 2;
-  const aboveHand = Math.max(0, top - arena.statusTop - STATUS.trackH - STATUS_HAND_GAP);
-  const room = nearBar ? Math.max(Math.min(aboveHand, 32), top - effectTop() - EFFECT_SIZE - 2) : Infinity;
-  const scale = Math.min(zoom, 1 + room / HAND.h);
-  const lift = Math.min(HAND.lift, room - (scale - 1) * HAND.h / 2);
-  return { x: home.x, y: home.y - lift, rot: 0, scale };
 }
 
 function queueStamp(line: Combo | null, order: number) {
