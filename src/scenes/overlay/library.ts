@@ -1,12 +1,15 @@
 import { g, RENDER_RESOLUTIONS, renderResolution, resolutionSize, roundRect, setRenderResolution, VH, VW, wrapText } from '../../gfx/canvas';
-import { ARCHIVE, C, FONT_NUM, font, FONT_UI, UI_EDGE, withAlpha } from '../../gfx/theme';
+import { ARCHIVE, C, CONTROL, CONTROL_FOCUS, FONT_NUM, font, FONT_UI, PRINT, UI_EDGE } from '../../gfx/theme';
 import { cutRule, action, BTN_H, BTN_H_SM, text } from '../../gfx/ui';
 import { paperFace } from '../../gfx/foreground';
+import { controlFace, fader, switchPlate } from '../../gfx/controls';
 import { drawArtIcon } from '../../gfx/art/icons';
+import { hudMark } from '../../gfx/art/run-hud';
+import { legend, workbench } from './workbench';
 import { AccordionMotion } from '../../gfx/motion';
-import { battleSoundEnabled, musicEnabled, toggleBattleSound, toggleMusic } from '../../gfx/battle-audio';
+import { battleSoundEnabled, musicEnabled, toggleBattleSound, toggleMusic, volume, setVolume } from '../../gfx/battle-audio';
 import { drawMarkdown, drawMarkdownTitle, layoutMarkdown } from '../../gfx/markdown';
-import { hover, onClick } from '../../input';
+import { hover, onClick, onDrag, pointer } from '../../input';
 import { MAX_AGENTIC_WINDOW, MIN_AGENTIC_WINDOW } from '../../core/model/plan';
 import { G, panelOf } from '../../core/infra';
 import { bankTopicTitle, clearQuestionMemory, countQuestions, isRetired, listBanks, listDocuments, rightCount, serviceModelName, serviceReady, sourceBank, wrongCount, type BankRow } from '../../core/library';
@@ -21,6 +24,7 @@ import { generationLabel, jobFailureReason, jobsSnapshot } from '../jobstate';
 import { openTaskDetail } from '../taskbar';
 import { startDocFlow, openSavedDocument, replan, adjustAgenticWindow, approvePlan, generateSelectedTopics, requestDocumentAction, cancelDocumentAction, confirmDocumentAction } from '../plangen';
 import { openDisplaySettings, openModelForm, toggleFullscreen, toggleReveal, saveModelForm, modelFields, MODEL_FIELD_LIMITS } from '../settings';
+import { drawShortcutSettings } from './shortcuts';
 import { panelExit } from '../navigation';
 import { drawField } from '../textfield';
 import { openQuestionEditor } from '../questioneditor';
@@ -29,20 +33,20 @@ import { openQuestionEditor } from '../questioneditor';
 
 // Menu polish informed by Unslop by Damir Sokolovsky (CC BY 4.0).
 const questionMotion = new WeakMap<BankPage, AccordionMotion>();
-const questionAnchor = new WeakMap<BankPage, { id: string; offset: number }>();
+const questionAnchor = new WeakMap<BankPage, { id: string; offset: number; top: number }>();
 const readerLayouts = new WeakMap<QuestionSourceSection, ReturnType<typeof layoutMarkdown>>();
 const READER_SCROLL = 'pack:source-reader';
 let lastPreview: string | undefined;
-const QUESTION_HEADER_H = 48;
-const QUESTION_TITLE_SIZE = 16;
-const QUESTION_TITLE_WIDTH = 176;
+const QUESTION_HEADER_H = 56;
+const QUESTION_TITLE_SIZE = 18;
+const QUESTION_TITLE_WIDTH = 208;
 const packW = MENU_W;
 const packH = MENU_H;
 const packX = MENU_X;
 const packY = MENU_Y;
 const listX = packX + MENU_PAD;
 const listW = packW - MENU_PAD * 2;
-const listTop = packY + 152;
+const listTop = packY + 128;
 const footerY = packY + 640;
 
 export function drawPackPanel(t: number) {
@@ -54,6 +58,7 @@ export function drawPackPanel(t: number) {
   const page = p.page;
   const row = page && rows.find((bank) => bank.id === page.bankId);
   if (page?.sourceReader) return drawSourceReader(page, page.sourceReader);
+  let noticeY = packY + 704;
   if (row && page) {
     lastPreview = row.id;
     const bank = row.on ? sourceBank() : page.bank;
@@ -62,11 +67,11 @@ export function drawPackPanel(t: number) {
     if (page.topic) drawBankQuestions(page, name, !!doc, bank, page.topic, t);
     else drawBankTopics(row, name, !!doc, bank, !!p.loading, page.lastTopic);
   } else {
-    drawBankList(rows, !!p.loading);
+    noticeY = drawBankList(rows, !!p.loading);
   }
   if (p.msg) {
     g.font = font(15, 400, FONT_UI);
-    wrapText(p.msg, listW).slice(0, 2).forEach((line, i) => hint(line, listX, packY + 704 + i * 20, p.ok));
+    wrapText(p.msg, listW).slice(0, 2).forEach((line, i) => hint(line, listX, noticeY + i * 20, p.ok));
   }
 }
 
@@ -74,8 +79,14 @@ function packHeading(name: string, summary = '') {
   menuFrame(packX, packY, packW, packH, name, { sub: summary || undefined });
 }
 
+const testLists = new WeakSet<Extract<Panel, { k: 'pack' }>>();
+
 function drawBankList(rows: BankRow[], loading: boolean) {
   const documents = listDocuments();
+  const panel = panelOf('pack')!;
+  const tests = rows.filter(bank => !bank.on && bank.remote && bank.total === 1 && bank.topics === 1 &&
+    /^A 库\s*\d{13}$/.test(bank.name) && !documents.some(doc => doc.docId === bank.id));
+  const expanded = testLists.has(panel);
   const bankItem = (bank: BankRow, documentName?: string) => ({
     id: bank.id, name: documentName ?? bank.name,
     detail: `${bank.topics} 个主题 · ${bank.total} 道题`, selected: bank.on,
@@ -84,7 +95,7 @@ function drawBankList(rows: BankRow[], loading: boolean) {
   const groups = [
     { label: '内置题库', list: rows.filter((bank) => bank.builtin).map((bank) => bankItem(bank)) },
     { label: '我的题库', list: [
-      ...rows.filter((bank) => bank.remote && !documents.some((doc) => doc.docId === bank.id)).map((bank) => bankItem(bank)),
+      ...rows.filter((bank) => bank.remote && !tests.includes(bank) && !documents.some((doc) => doc.docId === bank.id)).map((bank) => bankItem(bank)),
       ...documents.map((doc) => {
         const bank = rows.find((entry) => entry.id === doc.docId);
         if (bank) return bankItem(bank, doc.name);
@@ -93,40 +104,58 @@ function drawBankList(rows: BankRow[], loading: boolean) {
         return { id: doc.docId, name: doc.name, detail, selected: false, run: () => void openSavedDocument(doc.docId) };
       }),
     ] },
+    { label: '测试题库', list: expanded ? tests.map(bank => bankItem(bank)) : [] },
   ].filter((group) => group.list.length);
   const count = groups.reduce((n, group) => n + group.list.length, 0);
-  packHeading('题库');
-  const rowH = 64;
-  const groupH = 32;
+  const rowH = 76;
+  const groupH = 38;
   const gap = MENU_GAP;
-  const h = footerY - listTop - 24;
-  const view = scrollArea(listX, listTop, listW, h, count * (rowH + gap) + groups.length * groupH, 'pack:list');
+  const contentH = count * (rowH + gap) + groups.length * groupH;
+  const h = Math.min(footerY - listTop - 24, Math.max(140, contentH));
+  const height = h + 252;
+  const top = (VH - height) / 2;
+  const actionsY = top + height - 96;
+  menuFrame(packX, top, packW, height, '题库', { sub: `题库与文档 · ${count}` });
+  if (tests.length) {
+    const tx = listX + listW - 216;
+    const lit = hover(tx, top + 28, 166, 42);
+    text('测试题库 · ' + tests.length, tx + 130, top + 49,
+      { size: 17, color: expanded || lit ? C.gold : C.ink2, align: 'right' });
+    drawArtIcon(expanded ? 'collapse' : 'expand', tx + 148, top + 49, 20, C.ink2);
+    if (!loading) onClick(tx, top + 28, 166, 42, () => {
+      if (expanded) testLists.delete(panel); else testLists.add(panel);
+      resetScroll('pack:list');
+    }, '测试题库');
+  }
+  const view = scrollArea(listX, top + 132, listW, h, contentH, 'pack:list');
   let y = view.y;
   for (const group of groups) {
-    text(group.label, listX + 16, y + 12, { size: 14, weight: 500, color: C.dim });
+    text(group.label, listX + 8, y + 14, { size: 17, weight: 600, color: C.ink2 });
     y += groupH;
     for (const bank of group.list) {
       menuRow(view, y, rowH, { name: bank.name, detail: bank.detail, label: `bank:${bank.id}`,
-        run: loading ? undefined : bank.run, current: bank.selected, visited: bank.id === lastPreview, icon: 'book' });
+        run: loading ? undefined : bank.run, current: bank.selected, visited: bank.id === lastPreview });
       y += rowH + gap;
     }
   }
   view.restore();
   overflowAffordance(view, listX, listW, { fill: ARCHIVE.panel });
-  cutRule(listX, footerY - 14, listW, C.lineHi, 0.4);
+  cutRule(listX, actionsY - 14, listW, C.lineHi, 0.4);
 
   if (loading) {
-    text('正在读取题库…', listX, footerY + 22, { size: 14, color: C.dim });
+    text('正在读取题库…', listX, actionsY + 22, { size: 14, color: C.dim });
   } else {
-    action(listX, footerY, 184, MENU_BUTTON_H, '从文档建题库', () => void startDocFlow(), 'primary');
-    action(listX + 196, footerY, 168, MENU_BUTTON_H, '导入题库文件', () => void requestPackFile(), 'ghost', { size: 14 });
+    action(listX, actionsY, 184, MENU_BUTTON_H, '从文档建题库', () => void startDocFlow(), 'primary', { size: 18, mark: 'book' });
+    action(listX + 196, actionsY, 168, MENU_BUTTON_H, '导入题库文件', () => void requestPackFile(), 'ghost', { size: 16, mark: 'draw' });
   }
+  return actionsY + 64;
 }
 
 function drawBankTopics(row: BankRow, title: string, fromDocument: boolean, bank: QuestionBank, loading: boolean, lastTopic?: string) {
   const topics = Object.entries(bank.byTopic);
   packHeading(title, `${topics.length} 个主题 · ${countQuestions(bank)} 道题`);
-  const rowH = 52;
+  text('已掌握', listX + listW - 142, packY + 78, { size: 16, color: C.ink2, align: 'right' });
+  const rowH = topics.length <= 5 ? 80 : 62;
   const gap = MENU_GAP;
   const h = footerY - 24 - listTop;
   const view = scrollArea(listX, listTop, listW, h, topics.length * (rowH + gap), `pack:topics:${row.id}`);
@@ -134,7 +163,8 @@ function drawBankTopics(row: BankRow, title: string, fromDocument: boolean, bank
   for (const [name, questions] of topics) {
     if (y + rowH > view.y0 && y < view.y0 + view.h) {
       const mastered = questions.filter((q) => isRetired(q, row.id)).length;
-      menuRow(view, y, rowH, { name: bankTopicTitle(bank, name), status: `${mastered}/${questions.length}`, label: `topic:${name}`,
+      menuRow(view, y, rowH, { name: bankTopicTitle(bank, name),
+        status: `${mastered}/${questions.length}`, label: `topic:${name}`,
         run: loading ? undefined : () => openBankTopic(name), visited: name === lastTopic,
         progress: questions.length ? mastered / questions.length : 0 });
     }
@@ -147,11 +177,11 @@ function drawBankTopics(row: BankRow, title: string, fromDocument: boolean, bank
   const selectW = 160;
   action(listX + listW - selectW, footerY, selectW, MENU_BUTTON_H,
     loading ? '正在切换…' : row.on ? '已选择此题库' : '选择此题库',
-    () => void selectBank(), 'primary', { size: 15, mark: row.on ? 'check' : undefined, disabled: loading || row.on });
+    () => void selectBank(), 'primary', { size: 17, mark: row.on ? 'check' : undefined, disabled: loading || row.on });
   if (loading || !row.remote || row.builtin) return;
   if (fromDocument) action(listX, footerY, 160, MENU_BUTTON_H, '文档主题', () => void openSavedDocument(row.id), 'ghost');
-  action(listX + (fromDocument ? 172 : 0), footerY, 108, MENU_BUTTON_H, fromDocument ? '删除生成题目' : '删除题库',
-    () => askToDeleteBank(row, fromDocument), 'ghost', { size: 13 });
+  action(listX + (fromDocument ? 172 : 0), footerY, 140, MENU_BUTTON_H, fromDocument ? '删除生成题目' : '删除题库',
+    () => askToDeleteBank(row, fromDocument), 'ghost', { size: 16 });
 }
 
 function drawBankQuestions(page: BankPage, name: string, fromDocument: boolean, bank: QuestionBank, topic: string, t: number) {
@@ -160,7 +190,7 @@ function drawBankQuestions(page: BankPage, name: string, fromDocument: boolean, 
   let motion = questionMotion.get(page);
   if (!motion) questionMotion.set(page, motion = new AccordionMotion());
   const progress = motion.update(page.question, t);
-  const gap = 6;
+  const gap = 9;
   const layouts = list.map((q) => {
     const ok = rightCount(q.topic, q.qid, page.bankId);
     const bad = wrongCount(q.topic, q.qid, page.bankId);
@@ -171,14 +201,21 @@ function drawBankQuestions(page: BankPage, name: string, fromDocument: boolean, 
     return { q, ok, bad, layout, h, amount };
   });
   const anchor = questionAnchor.get(page);
+  const viewH = packY + 688 - listTop;
   let anchorDelta = 0;
   let need = 0;
   for (const item of layouts) {
-    // Switching rows collapses the old card above the new one; keep the clicked title under the pointer.
-    if (anchor?.id === item.q.qid) { anchorDelta = need - anchor.offset; anchor.offset = need; }
+    // 只在展开时随行高调整：短题露出完整内容，长题从题干开始读。
+    if (anchor?.id === item.q.qid && page.question === anchor.id) {
+      const top = Math.max(0, Math.min(anchor.top, viewH - item.h - 24));
+      anchorDelta = need - anchor.offset + anchor.top - top;
+      anchor.offset = need;
+      anchor.top = top;
+      if (item.amount >= 1 && progress.size === 1) questionAnchor.delete(page);
+    }
     need += item.h + gap;
   }
-  const view = scrollArea(listX, listTop, listW, packY + 688 - listTop, need, `pack:questions:${page.bankId}:${topic}`, undefined, anchorDelta);
+  const view = scrollArea(listX, listTop, listW, viewH, need, `pack:questions:${page.bankId}:${topic}`, undefined, anchorDelta);
   let y = view.y;
   for (const item of layouts) {
     drawPackQuestion(view, listX, y, listW, page, fromDocument, item);
@@ -194,16 +231,16 @@ function questionTitle(q: Question, w: number) {
 
 function questionLayout(q: Question, w: number, answered: boolean, evidence?: QuestionSourceView) {
   const title = questionTitle(q, w);
-  const options = q.options.map((opt) => layoutMarkdown(opt, w - 88, 14));
-  const explain = layoutMarkdown(q.explain, w - 64, 13);
+  const options = q.options.map((opt) => layoutMarkdown(opt, w - 136, 18));
+  const explain = layoutMarkdown(q.explain, w - 100, 17);
   const extracts = evidence?.state === 'ready' ? evidence.source.sections.map((section) => ({
-    ...section, md: layoutMarkdown(section.excerpt, w - 64, 13),
+    ...section, md: layoutMarkdown(section.excerpt, w - 80, 16),
   })) : [];
   const sourceH = evidence?.state === 'ready' ? 44 + extracts.reduce((n, row) => n + row.md.h + 52, 0)
     : evidence ? 32 : 0;
-  const h = 12 + title.h + 16
-    + options.reduce((n, option) => n + option.h + 8, 0)
-    + (explain.h ? explain.h + 12 : 0) + 40 + sourceH + (answered ? 40 : 0);
+  const h = 16 + title.h + 22
+    + options.reduce((n, option) => n + option.h + 16, 0)
+    + (explain.h ? explain.h + 30 : 0) + 60 + sourceH + (answered ? 40 : 0);
   return { title, options, explain, evidence, extracts, h };
 }
 
@@ -234,11 +271,12 @@ function drawSourceReader(page: BankPage, reader: NonNullable<BankPage['sourceRe
   const w = listW - 128;
   let layout = readerLayouts.get(reader.section);
   if (!layout) {
-    layout = layoutMarkdown(reader.section.text, w, 17);
+    layout = layoutMarkdown(reader.section.text, w, 19);
     readerLayouts.set(reader.section, layout);
     resetScroll(READER_SCROLL);
   }
-  const view = scrollArea(x, listTop, w, packY + 694 - listTop, layout.h + 16, READER_SCROLL);
+  paperFace(listX, listTop - 4, listW, packY + 710 - listTop, ARCHIVE.inset, ARCHIVE.edge);
+  const view = scrollArea(x, listTop + 14, w, packY + 668 - listTop, layout.h + 16, READER_SCROLL);
   const origin = view.y + 8;
   // Find the visible line range without repainting every line of a long chapter.
   const lineAt = (offset: number) => {
@@ -304,80 +342,104 @@ function drawPackQuestion(
     if (panelOf('pack')?.page !== page) return;
     page.question = page.question === q.qid ? undefined : q.qid;
     closeQuestionSource(page);
-    if (page.question) questionAnchor.set(page, { id: q.qid, offset: cy - view.y });
+    if (page.question) questionAnchor.set(page, { id: q.qid, offset: cy - view.y, top: cy - view.y0 });
     else questionAnchor.delete(page);
   }, `q:${q.qid}`);
 
-  menuFace(x, cy, w, rowH, hv, amount > 0);
+  const open = amount > 0;
+  const { ink, mutedInk: faded, correctInk: green } = ARCHIVE;
+  if (open) paperFace(x, cy, w, rowH, ARCHIVE.paper, ARCHIVE.rim, 2, true);
+  else menuFace(x, cy, w, rowH, hv);
   g.save();
   roundRect(x, cy, w, rowH, MENU_ROW_RADIUS);
   g.clip();
 
   const title = layout?.title ?? questionTitle(q, w);
-  const titleY = cy + 12 - (title.rows[0]?.y ?? 0);
-  drawMarkdownTitle(title, x + 32, titleY, C.ink, rowH > QUESTION_HEADER_H ? amount : 0);
-  if (st) text(st.label, x + w - 44, cy + 24, { size: 12, color: st.color, align: 'right' });
+  const titleY = cy + 16 - (title.rows[0]?.y ?? 0);
+  drawMarkdownTitle(title, x + 32, titleY, open ? ink : C.ink, rowH > QUESTION_HEADER_H ? amount : 0);
+  if (!open && title.rows[0] && !title.rows[0].codeLine) {
+    const first = title.rows[0].runs;
+    const end = first[first.length - 1];
+    const start = (end ? end.x + end.w : 0) + 50;
+    const room = w - start - QUESTION_TITLE_WIDTH + 32;
+    if (room > 124) {
+      const code = title.rows.filter(row => row.codeLine)
+        .map(row => row.runs.map(run => run.value).join('').trim())
+        .filter(line => line && !/^(?:fn main\(\)|int main\(\))?\s*[{}]$/.test(line));
+      if (code.length) text(code.join('  '), x + start, cy + 28,
+        { family: FONT_NUM, color: C.cyan, size: 16, maxW: room });
+    }
+  }
+  if (st) text(st.label, x + w - 44, cy + 28, { size: 16, color: open ? faded : st.color, align: 'right' });
   g.save();
-  g.translate(x + w - 20, cy + 24);
+  g.translate(x + w - 20, cy + 28);
   g.rotate(Math.PI * amount);
-  drawArtIcon('expand', 0, 0, 20, hv ? C.ink : C.dim);
+  drawArtIcon('expand', 0, 0, 20, open ? ink : hv ? C.ink : C.dim);
   g.restore();
 
   if (layout && rowH > QUESTION_HEADER_H) {
     g.save();
     g.globalAlpha *= amount;
-    let oy = titleY + title.h + 16;
+    let oy = titleY + title.h + 22;
     layout.options.forEach((option, i) => {
       const right = i === q.answer;
-      text(`${'ABCDEF'[i] ?? '?'}`, x + 32, oy + 11, { size: 13, color: right ? C.green : C.dim, family: FONT_NUM });
-      drawMarkdown(option, x + 56, oy, right ? C.green : C.ink2);
-      if (right) drawArtIcon('check', x + w - 20, oy + 11, 16, C.green);
-      oy += option.h + 8;
+      if (right) {
+        paperFace(x + 24, oy - 4, w - 48, option.h + 8, ARCHIVE.correct, '#7c9a83');
+        drawArtIcon('check', x + 46, oy + 13, 22, green);
+      }
+      text(String.fromCharCode(65 + i), x + 66, oy + 13, { size: 18, weight: 700, color: right ? green : faded, family: FONT_NUM });
+      drawMarkdown(option, x + 96, oy, right ? green : ink);
+      oy += option.h + 16;
     });
-    drawMarkdown(layout.explain, x + 32, oy, C.dim);
-    oy += layout.explain.h ? layout.explain.h + 12 : 0;
+    if (layout.explain.h) {
+      cutRule(x + 32, oy, w - 64, '#956b47', .58);
+      text('解析', x + 32, oy + 26, { size: 16, weight: 700, color: ARCHIVE.wrongInk });
+      drawMarkdown(layout.explain, x + 80, oy + 13, faded);
+      oy += layout.explain.h + 30;
+    }
+    oy += 4;
     const left = x + 32;
     const { evidence, extracts } = layout;
     const canClickAt = (y: number) => page.question === q.qid && y >= hitTop && y + BTN_H_SM <= hitBottom;
     if (canClickAt(oy)) {
       action(left, oy, 92, BTN_H_SM, evidence ? '收起原文' : '查看原文',
         () => evidence ? closeQuestionSource(page) : void openQuestionSource(page, q, fromDocument),
-        'ghost', { size: 12 });
+        'ghost', { size: 15 });
       if (fromDocument && /^t_[a-f0-9]{24}$/.test(q.topic)) {
-        action(left + 102, oy, 96, BTN_H_SM, '管理题目', () => openQuestionEditor(page, q), 'ghost', { size: 12 });
+        action(left + 102, oy, 96, BTN_H_SM, '管理题目', () => openQuestionEditor(page, q), 'ghost', { size: 15 });
       }
     }
-    oy += 40;
+    oy += 50;
     if (evidence?.state === 'ready') {
-      text(evidence.source.documentName, left, oy + 9, { size: 14, weight: 600, maxW: w - 64 });
-      text('章节原文节选', left, oy + 29, { size: 12, color: C.dim });
+      text(evidence.source.documentName, left, oy + 9, { size: 16, color: ink, weight: 600, maxW: w - 64 });
+      text('章节原文节选', left, oy + 29, { size: 15, color: faded });
       oy += 44;
       for (const row of extracts) {
         const pages = evidencePages(row.pages);
-        text(row.title, left, oy + 12, { size: 13, weight: 600, maxW: w - 192 });
+        text(row.title, left, oy + 12, { size: 16, color: ink, weight: 600, maxW: w - 192 });
         if (row.id && canClickAt(oy)) {
           action(x + w - 144, oy, 112, BTN_H_SM, '阅读本节全文',
-            () => void openSourceSection(page, row.id), 'ghost', { size: 12 });
+            () => void openSourceSection(page, row.id), 'ghost', { size: 15 });
         }
         if (pages) {
-          text(pages, left, oy + 30, { size: 12, color: C.dim, maxW: w - 64 });
+          text(pages, left, oy + 30, { size: 15, color: faded, maxW: w - 64 });
         }
-        drawMarkdown(row.md, left, oy + (pages ? 42 : 32), C.ink2);
+        drawMarkdown(row.md, left, oy + (pages ? 42 : 32), ink);
         oy += row.md.h + 52;
       }
     } else if (evidence) {
       const status = evidence.state === 'loading' ? '正在查询原文…'
         : evidence.state === 'error' ? '原文查询失败' : '暂无原文出处';
-      text(status, left, oy + 12, { size: 13, color: C.dim });
+      text(status, left, oy + 12, { size: 15, color: faded });
       if (evidence.state === 'error' && canClickAt(oy)) {
-        action(left + 108, oy, 64, BTN_H_SM, '重试', () => void openQuestionSource(page, q, fromDocument), 'ghost', { size: 12 });
+        action(left + 108, oy, 64, BTN_H_SM, '重试', () => void openQuestionSource(page, q, fromDocument), 'ghost', { size: 15 });
       }
     }
     infoY = cy + layout.h - 20;
     if (ok + bad > 0) {
-      g.fillStyle = C.line;
+      g.fillStyle = '#b49971';
       g.fillRect(x + 32, infoY - 20, w - 64, 1);
-      text(`答对 ${ok} 次 · 答错 ${bad} 次`, x + 32, infoY, { size: 12, color: C.dim });
+      text(`跨局累计   答对 ${ok} 次 · 答错 ${bad} 次`, x + 32, infoY, { size: 15, color: faded });
     }
     g.restore();
   }
@@ -386,7 +448,7 @@ function drawPackQuestion(
   if (page.question === q.qid && ok + bad > 0 && infoY - 16 >= hitTop && infoY + 8 <= hitBottom) {
     const rx = x + w - 16;
     const rh = hover(rx - 60, infoY - 16, 64, 24);
-    text('重置', rx, infoY, { size: 11, color: rh ? C.red : C.dim, align: 'right' });
+    text('重置', rx, infoY, { size: 16, color: rh ? '#943724' : faded, align: 'right' });
     onClick(rx - 60, infoY - 16, 64, 24,
       () => clearQuestionMemory(page.bankId, q.topic, q.qid), 'reset:' + q.qid);
   }
@@ -400,7 +462,7 @@ function drawBankDeletion(target: NonNullable<Extract<Panel, { k: 'pack' }>['del
   const y = (VH - h) / 2;
   const left = x + 32;
   const right = x + w - 32;
-  menuFrame(x, y, w, h, target.fromDocument ? '删除题目？' : '删除题库？', { pad: 32 });
+  menuFrame(x, y, w, h, target.fromDocument ? '删除题目？' : '删除题库？', { icon: 'discard', pad: 32 });
   text(`「${target.name}」`, left, y + 103, { size: 18, weight: 600, maxW: right - left });
   text(target.fromDocument ? '将删除这份题库的全部生成题目。' : '将删除整份题库及其中的所有题目。',
     left, y + 131, { size: 15, color: C.ink2 });
@@ -479,7 +541,7 @@ export function drawPlanPanel(v: PlanView) {
     const dh = btnY + MENU_BUTTON_H + 51;
     const dx = (VW - dw) / 2, dy = (VH - dh) / 2;
     const dl = dx + dpad, dr = dx + dw - dpad;
-    menuFrame(dx, dy, dw, dh, deleting ? '删除上传文档？' : '重置文档题库？', { pad: dpad });
+    menuFrame(dx, dy, dw, dh, deleting ? '删除上传文档？' : '重置文档题库？', { icon: 'discard', pad: dpad });
     text(v.name, dl, dy + 103, { size: 18, weight: 600, maxW: dleft });
     body.forEach((ln, i) => text(ln, dl, dy + 131 + i * 22, { size: 15, color: C.ink2 }));
     text('已有答题记录会保留。', dl, dy + noteY, { size: 15, color: C.dim });
@@ -502,7 +564,7 @@ export function drawPlanPanel(v: PlanView) {
   }
   const { rows, available, blocked, height, titleW } = previousPlanRows;
   const selected = [...available].filter((i) => v.selected.has(i));
-  menuFrame(x, y, w, h, v.imported ? '选择出题主题' : '文档主题');
+  menuFrame(x, y, w, h, v.imported ? '选择出题主题' : '文档主题', { icon: 'tasks' });
   menuFace(x + pad, y + 96, cw, 64);
 
   text(v.name, x + pad + 20, y + 120, { size: 16, weight: 600, color: C.ink, maxW: cw - 240 });
@@ -562,12 +624,12 @@ export function drawPlanPanel(v: PlanView) {
       const by = cy + 18;
       if (available.has(i)) {
         // 复选框用全站的切角纸面，不用圆角方块。
-        paperFace(bx, by, 24, 24, checked ? withAlpha(C.gold, 0.22) : C.bg, checked ? C.gold : C.lineHi, 1);
+        paperFace(bx, by, 24, 24, checked ? CONTROL.selected.fill : ARCHIVE.inset, checked ? CONTROL_FOCUS : UI_EDGE.control);
         if (selectable && hitBottom > hitTop) onClick(view.x, hitTop, cw, hitBottom - hitTop, () => {
           if (checked) v.selected.delete(i);
           else v.selected.add(i);
         }, `select-topic:${i}`);
-        if (checked) drawArtIcon('check', bx + 12, by + 12, 20, C.gold);
+        if (checked) drawArtIcon('check', bx + 12, by + 12, 20, CONTROL_FOCUS);
       }
       if (job && by - 4 >= hitTop && by + 28 <= hitBottom) {
         action(bx - 144, by - 4, 132, BTN_H_SM, generationLabel(job) + ' ›',
@@ -647,13 +709,14 @@ export function drawPlanPanel(v: PlanView) {
 export function drawSettingsPanel(showLibraryTools: boolean) {
   const p = G.panel;
   if (p.k !== 'settings') return;
+  if (p.shortcuts) return drawShortcutSettings(p.shortcuts);
   if (p.display) return drawDisplaySettings(p.msg);
   if (showLibraryTools && p.form) {
     drawModelForm(p.form, p.msg, p.ok);
     return;
   }
   const w = 720;
-  const rowH = 60;
+  const rowH = 66;
   const rows = [
     {
       name: '玩法说明',
@@ -667,21 +730,55 @@ export function drawSettingsPanel(showLibraryTools: boolean) {
       run: openModelForm,
     }] : []),
     { name: '显示', icon: 'monitor', run: openDisplaySettings },
+    { name: '快捷键', icon: 'keyboard', run: () => { p.shortcuts = {}; } },
     {
       name: '游戏音效',
       icon: 'sound',
       toggle: battleSoundEnabled(),
       run: toggleBattleSound,
     },
-    { name: '背景音乐', icon: 'sound', toggle: musicEnabled(), run: toggleMusic },
+    { name: '背景音乐', icon: 'music', toggle: musicEnabled(), run: toggleMusic },
   ] as const;
   const rowSpace = rows.length * (rowH + MENU_GAP) - MENU_GAP;
-  const h = 102 + rowSpace + 72;
+  const h = 102 + rowSpace + 20 + (p.msg ? 78 : 40);
   const x = (VW - w) / 2;
   const y = (VH - h) / 2;
-  menuFrame(x, y, w, h, '设置');
-  const view = { x: x + MENU_PAD, w: w - MENU_PAD * 2, y0: y + 102, h: rowSpace };
-  rows.forEach((r, i) => menuRow(view, view.y0 + i * (rowH + MENU_GAP), rowH, { ...r, label: r.name }));
+  workbench(x, y, w, h, '设置', 'settings');
+  text('v0.4.0 · MIT License', x + w - 90, y + 44, { size: 14, color: C.dim, align: 'right' });
+  const start = x + MENU_PAD, width = w - 2 * MENU_PAD;
+  rows.forEach((r, i) => {
+    const sound = 'toggle' in r;
+    const top = y + 102 + i * (rowH + MENU_GAP) + (sound ? 20 : 0);
+    const cy = top + rowH / 2, right = start + width;
+    const lit = hover(start, top, width, rowH);
+    if (r.icon === 'sound') cutRule(start, top - 15, width);
+    menuFace(start, top, width, rowH, lit);
+    drawArtIcon(r.icon, start + 32, cy, 26, lit ? C.numRule : PRINT.parchment);
+    text(r.name, start + 60, cy, { size: 19, weight: 600 });
+    if (!sound) {
+      if ('status' in r) text(r.status, right - 58, cy, {
+        size: 16, align: 'right', color: C.ink2, maxW: width - 270,
+      });
+      drawArtIcon('forward', right - 30, cy, 24, lit ? C.numRule : C.ink2);
+      onClick(start, top, width, rowH, r.run, r.name);
+      return;
+    }
+    const channel = r.run === toggleMusic ? 'music' : 'effects';
+    const value = volume(channel);
+    const left = start + 195, track = width - 390;
+    const sliding = hover(left - 14, top, track + 28, rowH);
+    const ink = r.toggle ? C.numRule : C.dim;
+    fader(left, cy, track, value, r.toggle, sliding);
+    text(`${value}%`, right - 115, cy, { size: 18, weight: 600, family: FONT_NUM, align: 'right', color: ink });
+    const tx = right - 90;
+    const switching = hover(tx - 10, top, 100, rowH) || hover(start, top, left - 14 - start, rowH);
+    switchPlate(tx, cy, r.toggle, switching);
+    text(r.toggle ? '开' : '关', tx + (r.toggle ? 22 : 50), cy, { size: 16, weight: 600, align: 'center' });
+    onClick(start, top, left - 14 - start, rowH, r.run, r.name);
+    onClick(tx - 10, top, 100, rowH, r.run, r.name + '开关');
+    onDrag(left - 14, top, track + 28, rowH,
+      () => setVolume(channel, (pointer.x - left) / track * 100), `${r.name}音量`);
+  });
 
   const fy = y + h - 36;
   if (p.msg) {
@@ -692,15 +789,15 @@ export function drawSettingsPanel(showLibraryTools: boolean) {
 }
 
 function drawDisplaySettings(msg: string) {
-  const w = 720, h = 456;
+  const w = 720, h = msg ? 432 : 390;
   const x = (VW - w) / 2, y = (VH - h) / 2;
   const left = x + MENU_PAD, width = w - MENU_PAD * 2;
-  menuFrame(x, y, w, h, '显示');
+  workbench(x, y, w, h, '显示', 'monitor');
   const fullscreen = !!document.fullscreenElement;
   action(left, y + 106, width, BTN_H, fullscreen ? '退出全屏' : '进入全屏',
     () => { void toggleFullscreen(); }, 'primary');
 
-  text('渲染分辨率', left, y + 199, { size: 18, weight: 600 });
+  legend('渲染分辨率', left, y + 193, width);
   const current = renderResolution();
   const optionWidth = (width - MENU_GAP) / 2;
   RENDER_RESOLUTIONS.forEach((option, i) => {
@@ -708,13 +805,10 @@ function drawDisplaySettings(msg: string) {
     const oy = y + 225 + Math.floor(i / 2) * 64;
     const { width: renderWidth, height } = resolutionSize(option);
     const label = `${renderWidth} × ${height}`;
-    menuFace(ox, oy, optionWidth, 54, hover(ox, oy, optionWidth, 54), option === current);
-    text(label, ox + 20, oy + 27, { size: 20, family: FONT_NUM });
-    // 选中态和计划面板的复选框同构：切角方块 + 金色对勾，不再是孤零零一个无框 ✓。
-    const on = option === current;
-    const bx = ox + optionWidth - 44, by = oy + 15;
-    paperFace(bx, by, 24, 24, on ? withAlpha(C.gold, 0.22) : C.bg, on ? C.gold : C.lineHi, 1);
-    if (on) drawArtIcon('check', bx + 12, by + 12, 20, C.gold);
+    const on = option === current, lit = hover(ox, oy, optionWidth, 54);
+    const top = controlFace(ox, oy, optionWidth, 54, on ? 'selected' : 'ghost', lit);
+    text(label, ox + 31, top + 27, { size: 20, family: FONT_NUM, weight: on ? 700 : 500 });
+    if (on) hudMark('right', ox + optionWidth - 39, top + 27, .86);
     onClick(ox, oy, optionWidth, 54, () => setRenderResolution(option), label);
   });
   if (msg) hint(msg, left, y + h - 44, false, width);
@@ -730,8 +824,8 @@ function drawModelForm(f: ModelForm, msg: string, ok: boolean) {
   const w = 720;
   const h = f.connection ? 548 : 460;
   const x = (VW - w) / 2;
-  const y = (VH - 504) / 2;
-  menuFrame(x, y, w, h, '出题模型');
+  const y = (VH - h) / 2;
+  workbench(x, y, w, h, '出题模型', 'settings');
 
   const fx = x + 40;
   const fw = w - 80;

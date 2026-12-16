@@ -1,6 +1,6 @@
 import { g, toScreen } from '../gfx/canvas';
 import { cutPolygon, paperFace } from '../gfx/foreground';
-import { ARCHIVE, C, FONT_NUM, font, UI_EDGE } from '../gfx/theme';
+import { ARCHIVE, C, CONTROL_FOCUS, FONT_NUM, font, UI_EDGE } from '../gfx/theme';
 
 interface FieldOptions {
   label: string;
@@ -44,7 +44,7 @@ function placeInput(x: number, y: number, w: number, h: number, value: string, o
     input.style.color = C.ink;
     input.style.fontFamily = FONT_NUM;
     input.style.setProperty('--game-field-placeholder', C.faint);
-    input.style.setProperty('--game-field-focus', C.gold);
+    input.style.setProperty('--game-field-focus', CONTROL_FOCUS);
     fields.set(label, input);
     document.body.append(input);
   }

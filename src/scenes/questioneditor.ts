@@ -3,7 +3,7 @@ import { queueBankRefresh, registerJobs, watchJob } from './jobstate';
 import { readBank } from '../core/library/bank';
 import { remoteCandidateSource, remoteReviewCandidates, submitCandidateReview, updateBankQuestion, type QuestionDraft, type ReviewCandidate } from '../core/library/remote';
 import type { BankPage, Question } from '../core/model';
-import { ARCHIVE, C, CARD_PAPER, FONT_TITLE, FONT_UI, UI_EDGE, withAlpha } from '../gfx/theme';
+import { ARCHIVE, C, CONTROL, CONTROL_FOCUS, FONT_TITLE, FONT_UI, UI_EDGE } from '../gfx/theme';
 
 let current: HTMLDialogElement | undefined;
 
@@ -21,14 +21,16 @@ function dialog(title: string) {
   root.setAttribute('aria-label', title);
   // 控件的取色和画布的 button() / paperFace() 一一对应，DOM 这层不再另起一套。
   const theme = {
-    panel: ARCHIVE.panel, field: ARCHIVE.inset, raised: ARCHIVE.hover, edge: ARCHIVE.edge,
+    panel: ARCHIVE.panel, field: ARCHIVE.inset, raised: CONTROL.ghost.hover, edge: ARCHIVE.edge,
     label: ARCHIVE.label, 'label-edge': ARCHIVE.labelEdge, backing: ARCHIVE.backing,
-    ink: C.ink, ink2: C.ink2, muted: C.dim, gold: C.gold, 'gold-soft': withAlpha(C.gold, 0.16), red: C.red,
-    primary: CARD_PAPER.face, 'primary-hover': CARD_PAPER.hi, 'primary-ink': CARD_PAPER.ink,
-    'primary-edge': CARD_PAPER.edge, 'primary-under': CARD_PAPER.under,
-    danger: '#281f1e', 'danger-hover': '#3a2a26',
-    'danger-edge': withAlpha(C.red, 0.48), 'danger-hover-edge': withAlpha(C.red, 0.85),
-    frame: UI_EDGE.divider, 'button-edge': UI_EDGE.control, 'button-hover-edge': UI_EDGE.hover,
+    ink: C.ink, ink2: C.ink2, muted: C.dim, gold: CONTROL_FOCUS, red: CONTROL.danger.ink,
+    primary: CONTROL.primary.fill, 'primary-hover': CONTROL.primary.hover, 'primary-ink': CONTROL.primary.ink,
+    'primary-edge': CONTROL.primary.edge, 'primary-down': CONTROL.primary.down,
+    danger: CONTROL.danger.fill, 'danger-hover': CONTROL.danger.hover, 'danger-down': CONTROL.danger.down,
+    'danger-edge': CONTROL.danger.edge, 'button-hover-edge': CONTROL_FOCUS,
+    button: CONTROL.ghost.fill, 'button-down': CONTROL.ghost.down, 'button-edge': CONTROL.ghost.edge,
+    'field-edge': UI_EDGE.control, frame: ARCHIVE.rim, selected: CONTROL.selected.fill,
+    disabled: CONTROL.disabled.fill, 'disabled-edge': CONTROL.disabled.edge, 'disabled-ink': CONTROL.disabled.ink,
     'font-ui': FONT_UI, 'font-title': FONT_TITLE,
   };
   for (const [name, value] of Object.entries(theme)) root.style.setProperty(`--editor-${name}`, value);
@@ -157,15 +159,17 @@ export function openQuestionEditor(page: BankPage, q: Question) {
 const verdictText = (candidate: ReviewCandidate) => candidate.verdict === 'pass' ? '已入库'
   : candidate.verdict === 'reject' ? '审核未通过' : candidate.issue === 'request-failed' ? '接口失败，待审' : '待审';
 
-export async function openCandidateReview(jobId: string) {
+export async function openCandidateReview(jobId: string, initial: ReviewCandidate[],
+  onRefresh: (rows: ReviewCandidate[] | null) => void) {
   const { root, body } = dialog('候选题复核');
   const status = element('p', '正在读取审核记录…');
   status.setAttribute('role', 'status');
   const list = element('div');
   body.append(status, list);
   let reviewing = false;
-  const load = async (message?: string) => {
-    const candidates = await remoteReviewCandidates(jobId);
+  const load = async (message?: string, current?: ReviewCandidate[]) => {
+    const candidates = current ?? await remoteReviewCandidates(jobId);
+    if (!current) onRefresh(candidates);
     if (!root.open) return;
     status.textContent = candidates?.length ? message ?? '' : candidates ? '本任务没有需要复核的候选题。' : '无法读取候选题。';
     list.replaceChildren();
@@ -218,5 +222,5 @@ export async function openCandidateReview(jobId: string) {
       list.append(detail);
     }
   };
-  await load();
+  await load(undefined, initial);
 }

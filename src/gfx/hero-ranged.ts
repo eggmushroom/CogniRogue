@@ -168,7 +168,7 @@ function network(p: number, ink: string) {
   }
 }
 
-function pulse(x: number, p: number, ink: string, scan: boolean) {
+export function drawPulseWave(x: number, p: number, ink: string, scan: boolean) {
   // 同一段只画一道波前，扫频沿纵轴打开。
   const h = (scan ? 92 : 47) * (.55 + .45 * p);
   g.translate(x, 0);
@@ -295,7 +295,7 @@ export function drawRanged(s: Flight, move: RangedMove, still: boolean) {
       case 'heat': heat(len, phase, ink); break;
       case 'pulse': case 'probe':
         g.beginPath(); g.rect(0, -130, len, 260); g.clip();
-        if (move === 'pulse') pulse(len * phase, phase, ink, !!s.scan);
+        if (move === 'pulse') drawPulseWave(len * phase, phase, ink, !!s.scan);
         else probe(len * phase, ink);
         break;
     }

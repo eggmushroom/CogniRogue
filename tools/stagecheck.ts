@@ -24,7 +24,7 @@ import {
   syncStudyQuestions,
   currentStudyChapter, studyIsComplete, studyTopicLabel, curFloor, FLOOR_MAX,
   basicDeck, beginBattle, testCardPool, validTestDeck, checkPending,
-  COMBO_STAMP_MS, COMBO_SWEEP_MS, comboSweepGap,
+  judgeAnswer, advanceAnswer, COMBO_STAMP_MS, COMBO_SWEEP_MS, comboSweepGap,
 } from '../src/core';
 import { cardRuleOf } from '../src/core/cards/synergy';
 import { growthXp } from '../src/core/infra/progress';
@@ -2769,8 +2769,8 @@ C) 3
     '连招提交后锁定，不能换牌、取消题目或提前结束回合');
 
   response(false);
-  ok(slot() === 4 && G.stamina === 5 && G.hand.length === 8,
-    '答错仍直接转到第二题，作答期间不扣体力、不移除卡牌');
+  ok(slot() === 4 && G.stamina === 4 && G.hand.length === 8,
+    '答错立即扣体力，暂不移除卡牌');
   response(true);
   ok(slot() === 1 && G.block === 0 && e.hp === 999, '答对时不结算格挡，仍能定位正确副本');
   response(false);
@@ -2796,7 +2796,7 @@ C) 3
   select([0, 1, 2, 3, 4]);
   const last = G.combo!;
   response(false);
-  ok(G.stamina === 2 && G.turn === turn0 && G.hand.length === 6, '答题阶段不公开显示体力消耗');
+  ok(G.stamina === 1 && G.turn === turn0 && G.hand.length === 6, '答题阶段立即显示体力消耗');
   response(false);
   ok(!G.combo && !G.busy && last.cards.map((c) => c.result).join(',') === 'wrong,wrong,skipped,skipped,skipped'
     && pickedCount() === q8 + 2 && records() === 10 && G.turn === turn0 && G.stamina === 0
@@ -2840,19 +2840,27 @@ C) 3
     [2, 0, 1].forEach(toggleCard);
     submitCombo();
     playCorrectAt(2);
-    const wrong = panelOf('question')!.view;
-    answer((wrong.answer + 1) % wrong.options.length);
+    const panel = panelOf('question')!;
+    const wrong = (panel.view.answer + 1) % panel.view.options.length;
+    const records = G.runAnswers.length;
+    judgeAnswer(wrong);
+    judgeAnswer(panel.view.answer);
+    ok(panelOf('question') === panel && G.stamina === 4 && G.runAnswers.length === records + 1
+      && G.combo?.cards[1].result === 'wrong' && !scheduled.length && !acted.length,
+      '错题停留，不能重复作答、重复扣体力或自动推进');
+    advanceAnswer();
+    advanceAnswer();
     playCorrectAt(1);
     const line = G.combo!;
     const verdicts = [];
     let untouched = true;
     while (line.phase === 'stamp' && scheduled.length) {
       verdicts.push(line.cards[line.at].result);
-      untouched &&= e.hp === 999 && e.block === 0 && G.block === 0 && G.stamina === 5 && !acted.length;
+      untouched &&= e.hp === 999 && !e.block && !G.block && G.stamina === 4 && !acted.length;
       tick();
     }
     ok(verdicts.join() === 'right,wrong,right' && untouched && line.phase === 'filter' && !acted.length,
-      '整组先亮完对错，再筛掉错牌；期间不结算牌效、体力或失误反应');
+      '整组依次盖章再筛掉错牌，期间不重复扣体力、不提前发动牌效');
     while (scheduled.length) tick();
     ok(acted.join() === '0,2' && !line.cards[1].applied && G.stamina === 4
       && G.block === 6 + BAL.eraserBlock && e.hp === 999 - G.block + 2
@@ -2891,8 +2899,8 @@ C) 3
     }
     const line = G.combo!;
     while (line.phase === 'stamp' && scheduled.length) tick();
-    ok(line.phase === 'filter' && clock === count * COMBO_STAMP_MS && G.busy && G.stamina === 5,
-      '全错连招仍完整盖章，先播放错牌离场再扣体力');
+    ok(line.phase === 'filter' && clock === count * COMBO_STAMP_MS && G.busy && G.stamina === 0,
+      '全错连招按顺序盖章后错牌离场，体力在答题时已扣完');
     endTurn();
     ok(G.turn === turn && e.mv === move && G.busy, '错牌离场时的结束回合点击不生效');
 

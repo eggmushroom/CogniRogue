@@ -1,14 +1,15 @@
-import { g, onViewportResize, roundRect, toCanvasPixel, VH, viewport, VW } from '../gfx/canvas';
-import { ARCHIVE, C, CARD_PAPER, HP_BAR, UI_EDGE, font, FONT_NUM, FONT_TITLE, tone, withAlpha } from '../gfx/theme';
+import { g, onViewportResize, toCanvasPixel, VH, viewport, VW } from '../gfx/canvas';
+import { ARCHIVE, C, HP_BAR, font, FONT_NUM, FONT_TITLE, withAlpha } from '../gfx/theme';
 import { cutOutline, paperFace, paperSurface } from '../gfx/foreground';
-import { paperGrain } from '../gfx/paper-grain';
-import { button, drawCard, drawHoverDetail, icon, text, type HoverDetail } from '../gfx/ui';
-import type { IconName } from '../gfx/ui';
-import { BATTLE_UI, battleFigure, battlePile } from '../gfx/battle-ui';
+import { hudMark } from '../gfx/art/run-hud';
+import { drawCard, drawHoverDetail, text, type HoverDetail } from '../gfx/ui';
+import { BATTLE_UI, statusBadge, type StatusIcon } from '../gfx/battle-ui';
+import { battlePile, DOCK, staminaDial, turnKey } from '../gfx/battle-dock';
 import { playBattleSound } from '../gfx/battle-audio';
 import { drawArtIcon } from '../gfx/art/icons';
 import { onClick, hover, pointer, setInputLock } from '../input';
 import { groundGlow } from '../gfx/aura';
+import { BATTLE_FLOOR_Y } from '../gfx/stage-backdrop';
 import { clamp01, easeOut } from '../gfx/geom';
 import { advanceHover, battleArrival, CARD_TRANSFER_MS, questionEntry, reduceMotion } from '../gfx/motion';
 import * as FX from '../gfx/fx';
@@ -22,7 +23,7 @@ import { rulesOf } from '../core/cards/powers';
 import { cardKind, defOf, isUpgraded } from '../core/cards';
 import { studyCanPlayDirectly } from '../core/library';
 import {
-  canSubmitCombo, CARD_DRAW_MS, cardDrawGap, COMBO_STAMP_MS, COMBO_SWEEP_MS, comboSweepGap,
+  canSubmitCombo, CARD_DRAW_MS, cardDrawGap, advanceAnswer, judgeAnswer, COMBO_STAMP_MS, COMBO_SWEEP_MS, comboSweepGap,
   endTurn, intentText, keepsComboCard, submitCombo, toggleCard,
 } from '../core/combat';
 import type { CardDef, Combo, Foe, Mech } from '../core/model';
@@ -31,10 +32,18 @@ import { retryStudyRefill, studyRefillNotice } from './study-refill';
 
 const BATTLE_AXIS = VW / 2;
 const ENEMY_SIZE = { fight: 300, elite: 385, boss: 480 };
-const ENEMY_VERTICAL: Partial<Record<Foe['art'], { foot: number; crown: number }>> = {
-  // 横向展开的 Boss 仍贴地，意图牌停在头顶附近。
-  devourer: { foot: 0.31, crown: 0.29 },
-  imprinter: { foot: 0.43, crown: 0.43 },
+// 立绘静止时底边相对原点的偏移，使用与 enemyRig 相同的 136 单位画幅。
+const ENEMY_SOLE: Record<Foe['art'], number> = {
+  shard: 57, examiner: 55, grub: 50, drift: 59, indexkite: 60,
+  puncher: 45, inquisitor: 59, rereader: 59, bellwarden: 49, cataloguer: 64,
+  bookmoth: 37, damp: 54, grubqueen: 56, stitchworm: 57, shelfspider: 52,
+  moldcap: 50, wormking: 55, copyist: 54, shelfmantis: 52, devourer: 41,
+  ghostprint: 63, typeblock: 49, compositor: 56, carbon: 67, inkroller: 56,
+  typeswarm: 48, duplex: 57, stereotype: 59, rotary: 45, imprinter: 54,
+  gluebeast: 52, stitchdoll: 62, leathercover: 58, gluepot: 49, waxcrab: 51,
+  needlejack: 51, binder: 57, press: 58, seamcutter: 46, bound: 61,
+  whisperer: 68, blankleaf: 60, ashencopy: 51, fgotten: 64, lockbox: 44,
+  redactor: 55, silencer: 64, lethe: 57, sandkeeper: 62, oblivion: 64,
 };
 const HAND = { cx: BATTLE_AXIS, w: 178, h: 210, spread: 146, depth: 30, maxTilt: 0.17, zoom: 1.30 };
 const QUEUE = { x: BATTLE_AXIS, scale: 0.56, spread: 76, span: 500, zoom: 1.5 };
@@ -43,30 +52,33 @@ const QUEUE_TRAVEL = { enter: CARD_TRANSFER_MS / 1000, back: 0.24, land: 0.8 };
 const QUEUE_FOCUS = { grow: 0.34, lift: 16, time: 0.17 };
 const CREATURE_SCALE = 0.55;
 /** 双方血量读数同高对齐，不占用完整面板。 */
-const STATUS = { w: 216, trackH: 24 };
-const EFFECT_SIZE = 32;
+const STATUS = { w: 196, trackH: 20 };
+const EFFECT_SIZE = 30;
 const EFFECT_OFFSET = STATUS.trackH + 8;
-
 function layoutBattle({ x, y, w, h }: typeof viewport) {
   const right = x + w, bottom = y + h;
   const side = Math.min(540, w / 4);
-  // 收牌时下半部留在画幅外；读牌时给牌底和状态计数各留 10px。
+  // 手牌仅收起底部类型栏，读牌时给牌底和状态计数各留 10px。
   const focusY = bottom - 10 - HAND.h * HAND.zoom / 2;
   const statusLimit = focusY - HAND.h * HAND.zoom / 2 - 10 - (EFFECT_OFFSET + EFFECT_SIZE + 2);
-  const ground = Math.min(544 + (h - VH) * 0.24, statusLimit - 22);
-  const line = ground - 165;
+  // 与背景的居中 cover 裁切保持一致，站在墙脚前方的地砖上。
+  const cover = Math.max(w / VW, h / VH);
+  const floor = y + h / 2 + (BATTLE_FLOOR_Y - VH / 2) * cover;
+  const ground = Math.min(floor + 84 * cover, statusLimit - 22);
+  // HERO_STANCE 的两脚分别在 54 和 61，取两者中点作为站位。
+  const line = ground - 410 * (54 + 61) / (2 * 136);
   const enemy = { x: BATTLE_AXIS + side, y: line };
   const hero = { x: BATTLE_AXIS - side, y: line + 27 };
-  const draw = { x: x + RUN_EDGE_INSET, y: bottom - RUN_EDGE_INSET - 60, w: 106, h: 60 };
+  const draw = { x: x + RUN_EDGE_INSET, y: bottom - RUN_EDGE_INSET - DOCK.pile.h, ...DOCK.pile };
   const discard = { ...draw, x: right - RUN_EDGE_INSET - draw.w };
-  const staminaRadius = 27;
-  const endTurn = { x: right - RUN_EDGE_INSET - 192, y: draw.y - DOCK_GAP - 50, w: 192, h: 50 };
+  const staminaRadius = DOCK.radius;
+  const endTurn = { x: right - RUN_EDGE_INSET - DOCK.command.w, y: draw.y - DOCK_GAP - DOCK.command.h, ...DOCK.command };
   return {
     enemy, hero,
     enemyGround: { x: enemy.x, y: ground }, heroGround: { x: hero.x, y: ground },
     statusTop: ground + 22,
     queueY: 208 + y * 0.7,
-    handY: bottom - 22, focusY, handSpan: Math.min(1120, 872 + (w - VW) * 0.7),
+    handY: bottom - 82, focusY, handSpan: Math.min(1120, 872 + (w - VW) * 0.7),
     draw, discard,
     stamina: { x: draw.x + draw.w / 2, y: draw.y - DOCK_GAP - staminaRadius, r: staminaRadius },
     endTurn,
@@ -114,11 +126,12 @@ const heroPose = () => {
 
 const foePose = (e: Foe, lunge = FX.enemyLunge(), strikeIndex = FX.enemyStrikeIndex()) => {
   const size = ENEMY_SIZE[e.type];
-  const y = arena.enemyGround.y - size * (ENEMY_VERTICAL[e.art]?.foot ?? 0.46);
+  const y = arena.enemyGround.y - size * ENEMY_SOLE[e.art] / 136;
+  const ward = FX.wardMotion('enemy');
   return {
     x: arena.enemy.x, y, t: battleT, size,
     art: e.art, type: e.type, lunge, strikeIndex, recoil: FX.enemyRecoil(),
-    flash: FX.enemyFlash(), guard: FX.enemyGuard(), wardFlash: FX.wardMotion('enemy').flash, still: reduceMotion(), action: FX.enemyPose(),
+    flash: FX.enemyFlash(), guard: FX.enemyGuard(), wardFlash: ward.flash, wardForm: ward.forming, still: reduceMotion(), action: FX.enemyPose(),
   };
 };
 
@@ -276,7 +289,7 @@ export function drawBattleTooltip() {
 
 /* ── 双方共用的战斗状态 ─────────────────────────────────── */
 
-interface StatusEffect { icon: IconName; layers: number | string; title: string; detail: string; color: string }
+interface StatusEffect { icon: StatusIcon; layers: number; title: string; detail: string; color: string }
 interface StatusOpts {
   /** 残影按身份分别记账：换敌人时不会把上一只的血量当成"刚掉的"。 */
   id: 'hero' | 'foe';
@@ -289,7 +302,7 @@ interface StatusOpts {
 }
 
 const WARD_COLOR = C.ward;
-const EFFECT_STEP = 40;
+const EFFECT_STEP = STATUS.w / 7;
 const effectTop = () => arena.statusTop + EFFECT_OFFSET;
 
 /** 掉血残影：按身份记账，从旧位置收拢到当前血量，约 0.4 秒收干。 */
@@ -310,69 +323,51 @@ function hpTrail(id: string, pct: number, max: number) {
   return settled;
 }
 
-/**
- * 血量条：暖色纸板上的凹槽 + 一条档案色纸条 + 掉血残影。
- * 数字画两遍——压在纸条上用深墨、压在空槽上用暖白，跨在分界线上也不会像被切开。
- */
+// 平印色带，数字始终居中。护盾占外沿，不挤压可用生命长度。
 function drawHpBar(o: StatusOpts, x: number, top: number, w: number, h: number) {
   const pct = clamp01(o.hp / o.maxHp);
   const trail = hpTrail(o.id, pct, o.maxHp);
-  const fillW = pct > 0 ? Math.max(2, w * pct) : 0;
-  const trailW = Math.max(fillW, w * trail);
-  const label = `${Math.max(0, o.hp)} / ${o.maxHp}`;
-
+  const fill = pct > 0 ? Math.max(2, w * pct) : 0;
+  const rim = o.block > 0 ? WARD_COLOR : '#c59a62';
   g.save();
-  roundRect(x, top, w, h, 1);
+  g.lineJoin = 'bevel';
+  g.beginPath();
+  cutOutline(g, x - 2, top - 2, w + 4, h + 4);
   g.fillStyle = HP_BAR.groove;
   g.fill();
-
-  g.save();
-  roundRect(x, top, w, h, 1);
-  g.clip();
-  if (trailW > fillW + 0.5) {
-    g.fillStyle = withAlpha(HP_BAR.trail, 0.4);
-    g.fillRect(x + fillW, top, trailW - fillW, h);
-  }
-  if (fillW > 0) {
-    const lit = g.createLinearGradient(0, top, 0, top + h);
-    lit.addColorStop(0, tone(o.hpColor, 0.16));
-    lit.addColorStop(0.5, o.hpColor);
-    lit.addColorStop(1, tone(o.hpColor, -0.16));
-    g.fillStyle = lit;
-    g.fillRect(x, top, fillW, h);
-    g.globalAlpha *= 0.5;
-    g.fillStyle = paperGrain(g);
-    g.fillRect(x, top, fillW, h);
-    g.globalAlpha /= 0.5;
-    // 纸条上沿受光，右端是当前值的切边。
-    g.fillStyle = withAlpha(CARD_PAPER.hi, 0.5);
-    g.fillRect(x, top, fillW, 1);
-    g.fillStyle = withAlpha(CARD_PAPER.ink, 0.4);
-    g.fillRect(Math.round(x + fillW) - 1, top + 1, 1, h - 2);
-  }
-  g.restore();
-
-  roundRect(x + 0.5, top + 0.5, w - 1, h - 1, 1);
-  g.strokeStyle = HP_BAR.plateEdge;
-  g.lineWidth = 1;
+  g.lineWidth = 4;
+  g.strokeStyle = '#231d19';
+  g.stroke();
+  g.lineWidth = o.block > 0 ? 2 : 1.4;
+  g.strokeStyle = rim;
   g.stroke();
 
-  const labelAt = (color: string) => text(label, x + w / 2, top + h / 2 + 1, {
-    size: Math.min(h * 0.78, 19), align: 'center', weight: 700, family: FONT_NUM, color,
-  });
   g.save();
-  roundRect(x, top, w, h, 1);
+  g.beginPath();
+  cutOutline(g, x, top, w, h);
   g.clip();
-  labelAt(HP_BAR.inkOnGroove);
-  g.restore();
-  if (fillW > 0) {
-    g.save();
-    g.beginPath();
-    g.rect(x, top, fillW, h);
-    g.clip();
-    labelAt(HP_BAR.inkOnFill);
-    g.restore();
+  g.fillStyle = '#322a26';
+  g.fillRect(x, top, w, h);
+  if (trail * w > fill) {
+    g.fillStyle = withAlpha(HP_BAR.trail, .55);
+    g.fillRect(x + fill, top, trail * w - fill, h);
   }
+  g.fillStyle = o.hpColor;
+  g.fillRect(x, top, fill, h);
+  if (fill > 1 && fill < w) {
+    g.fillStyle = HP_BAR.inkOnGroove;
+    g.fillRect(x + fill - 1.5, top, 1.5, h);
+  }
+  g.restore();
+  const label = `${Math.max(0, o.hp)} / ${o.maxHp}`;
+  g.font = font(18, 700, FONT_NUM);
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.lineWidth = 4;
+  g.strokeStyle = HP_BAR.plate;
+  g.strokeText(label, o.cx, top + h / 2 + .5);
+  g.fillStyle = '#fff0d2';
+  g.fillText(label, o.cx, top + h / 2 + .5);
   g.restore();
 }
 
@@ -383,37 +378,25 @@ function drawStatus(o: StatusOpts) {
   const shielded = o.block > 0;
   g.save();
 
-  paperSurface(x - 3, top - 3, w + 6, trackH + 6, HP_BAR.plate, true, HP_BAR.plateEdge);
   drawHpBar(o, x, top, w, trackH);
-  // 护盾外圈画两像素：细线在暖色地面上一旦被抗锯齿摊薄就看不出是"有盾"。
-  if (shielded) {
-    g.beginPath();
-    cutOutline(g, x - 3, top - 3, w + 6, trackH + 6);
-    g.strokeStyle = WARD_COLOR;
-    g.lineWidth = 2;
-    g.stroke();
-  }
 
   const effects = shielded ? [{
     icon: 'shield' as const, layers: o.block, title: '护盾',
     detail: `当前有 ${o.block} 点格挡，可抵挡接下来的伤害。`, color: WARD_COLOR,
   }, ...o.effects] : o.effects;
-  effects.forEach((effect, i) => drawStatusEffect(effect, x + i * EFFECT_STEP, effectTop()));
+  const step = Math.min(EFFECT_STEP, w / Math.max(1, effects.length));
+  effects.forEach((effect, i) => drawStatusEffect(effect, x + i * step, effectTop(), step));
   g.restore();
 }
 
-function drawStatusEffect(effect: StatusEffect, x: number, y: number) {
-  const hv = hover(x, y, EFFECT_SIZE, EFFECT_SIZE);
-  paperSurface(x, y, EFFECT_SIZE, EFFECT_SIZE, hv ? BATTLE_UI.hover : BATTLE_UI.surface, true,
-    hv ? effect.color : UI_EDGE.control);
-  icon(effect.icon, x + 13, y + 13, BATTLE_UI.icon, effect.color);
-  const count = String(effect.layers);
-  const w = Math.min(EFFECT_SIZE + 2, Math.max(18, count.length * 9 + 5));
-  paperFace(x + EFFECT_SIZE - w + 2, y + EFFECT_SIZE - 14, w, 16, ARCHIVE.inset, 'transparent');
-  battleFigure(count, x + EFFECT_SIZE - w / 2 + 2, y + EFFECT_SIZE - 6, {
-    size: Math.min(16, (w - 4) / (count.length * .63)), align: 'center', color: effect.color,
-  });
-  if (hv) battleTooltip = { cx: x + EFFECT_SIZE / 2, y: y + EFFECT_SIZE + 8, ...effect };
+function drawStatusEffect(effect: StatusEffect, x: number, y: number, w: number) {
+  const hv = hover(x, y, w, EFFECT_SIZE);
+  statusBadge(effect.icon, effect.color, String(effect.layers), x, y, w, EFFECT_SIZE);
+  if (hv) {
+    // 说明排在双方之间，留出立绘、血条和手牌的区域。
+    const cx = x < BATTLE_AXIS ? arena.hero.x + STATUS.w / 2 + 176 : arena.enemy.x - STATUS.w / 2 - 176;
+    battleTooltip = { cx, y: arena.statusTop - 10, above: true, ...effect };
+  }
 }
 
 const MECH_BADGES: Record<Mech, Pick<StatusEffect, 'icon' | 'title' | 'color'>> = {
@@ -444,24 +427,24 @@ function heroEffects(): StatusEffect[] {
   const effects: StatusEffect[] = [];
   const b = G.nextBoost;
   if (b?.add) effects.push({
-    icon: 'attack', layers: boostCount(b.add), title: '伤害加成',
+    icon: 'attack', layers: b.add, title: '伤害加成',
     detail: `下一张攻击牌每次打击 +${b.add} 点伤害。`, color: C.red,
   });
   if (b && b.mul !== 1) effects.push({
-    icon: 'damageMultiplier', layers: boostCount(b.mul, '×'), title: '伤害倍率',
+    icon: 'damageMultiplier', layers: b.mul, title: '伤害倍率',
     detail: `下一张攻击牌每次打击的伤害 ×${b.mul}，在固定伤害加成之后计算。`, color: C.gold,
   });
   if (b?.hits) effects.push({
-    icon: 'extraHits', layers: boostCount(b.hits), title: '追加打击',
+    icon: 'extraHits', layers: b.hits, title: '追加打击',
     detail: `下一张攻击牌的打击次数 +${b.hits}。`, color: C.cyan,
   });
   const guardMul = b?.guardMul ?? 1;
   if (guardMul !== 1) effects.push({
-    icon: 'guardMultiplier', layers: boostCount(guardMul, '×'), title: '格挡倍率',
+    icon: 'guardMultiplier', layers: guardMul, title: '格挡倍率',
     detail: `下一张提供格挡的牌，格挡 ×${guardMul}。`, color: C.blue,
   });
   if (G.edge) effects.push({
-    icon: 'attack', layers: G.edge, title: '锋芒',
+    icon: 'edge', layers: G.edge, title: '锋芒',
     detail: `本回合之后每次打击 +${G.edge} 伤害，换回合清空。`, color: C.orange,
   });
   if (G.drawCut > 0) effects.push({
@@ -469,10 +452,6 @@ function heroEffects(): StatusEffect[] {
     detail: `受迷雾影响，每回合少抽 ${G.drawCut} 张牌。`, color: C.purple,
   });
   return effects;
-}
-
-function boostCount(n: number, prefix = '+') {
-  return prefix + (n >= 1000 ? n.toExponential(0) : String(n));
 }
 
 /* ── 敌人 ─────────────────────────────────────────────────── */
@@ -499,36 +478,24 @@ function drawEnemyIntent(e: Foe, { x: cx, y: centerY, size }: ReturnType<typeof 
   shownIntent.age = Math.min(INTENT_ENTRY, shownIntent.age + dt);
   const p = reduceMotion() ? 1 : easeOut(shownIntent.age / INTENT_ENTRY);
   const { icon: mark, color, title } = FOE_INTENT_STYLE[intent.icon];
-  const h = 42;
-  const crown = ENEMY_VERTICAL[e.art]?.crown ?? 0.51;
-  // 徽标跟着敌人一起入场：之前画在未平移的 cx 上、热区却用 x+offset，
-  // 入场动画期间两者错位，悬停也点不中。
-  const ax = cx + offset;
-  const y = Math.max(92, scaledCreaturePoint({ x: ax, y: centerY - size * crown }, arena.enemyGround).y - h - 6)
+  const h = 34;
+  const crown = e.art === 'devourer' ? 0.29 : e.art === 'imprinter' ? 0.43 : 0.51;
+  // 外层画布已有入场位移，只有命中框和提示使用屏幕坐标。
+  const y = Math.max(92, scaledCreaturePoint({ x: cx, y: centerY - size * crown }, arena.enemyGround).y - h - 6)
     + (1 - p) * 10;
   g.save();
   g.globalAlpha *= p;
-  g.font = font(25, 700, FONT_NUM);
-  const valueW = Math.ceil(g.measureText(intent.text).width);
-  const w = valueW + 50;
-  const x = ax - w / 2;
+  g.font = font(24, 700, FONT_NUM);
+  const w = Math.ceil(g.measureText(intent.text).width) + 49;
+  const x = cx - w / 2;
   const cy = y + h / 2;
-  const tx = x + 41;
-  g.shadowColor = C.void;
-  g.shadowBlur = 5;
-  drawArtIcon(mark, x + 20, cy, 32, color);
-  g.shadowBlur = 0;
-  g.textAlign = 'left';
-  g.textBaseline = 'middle';
-  g.lineJoin = 'round';
-  g.lineWidth = 5;
-  g.strokeStyle = C.void;
-  g.strokeText(intent.text, tx, cy);
-  g.fillStyle = intent.icon === 'attack' ? C.red : C.ink;
-  g.fillText(intent.text, tx, cy);
+  paperFace(x, y, w, h, ARCHIVE.inset, withAlpha(color, .58));
+  drawArtIcon(mark, x + 18, cy, 23, color);
+  text(intent.text, x + 35, cy + 1, { size: 24, weight: 700, family: FONT_NUM, color: C.ink });
   g.restore();
-  if (p > 0.8 && hover(x, y, w, h)) {
-    battleTooltip = { cx: ax, y: y - 8, title, detail: intent.detail, color, above: true };
+  if (p > 0.8 && hover(x + offset, y, w, h)) {
+    const above = y > runTopbar().y + runTopbar().h + 146;
+    battleTooltip = { cx: cx + offset, y: above ? y - 8 : y + h + 8, title, detail: intent.detail, color, above };
   }
 }
 
@@ -548,7 +515,7 @@ function drawEnemy(e: Foe, t: number, dt: number, defeat: number, offset: number
   const { x } = enemyBody(pose);
   g.save();
   g.translate(offset, 0);
-  g.globalAlpha *= 1 - defeat;
+  g.globalAlpha *= 1 - smooth(defeat);
   g.save();
   scaleAtFoot(arena.enemyGround);
   groundGlow({
@@ -572,8 +539,9 @@ function drawEnemy(e: Foe, t: number, dt: number, defeat: number, offset: number
   }
   g.restore();
 
-  if (defeat === 0) drawEnemyIntent(e, pose, offset, dt);
-  if (showName) drawEnemyName(e);
+  if (e.hp > 0 && defeat === 0) drawEnemyIntent(e, pose, offset, dt);
+  if (showName && e.hp > 0) drawEnemyName(e);
+  if (defeat > 0) g.globalAlpha *= 1 - clamp01(defeat * 2);
   drawStatus({
     id: 'foe',
     cx: arena.enemy.x,
@@ -594,7 +562,7 @@ function drawHero(t: number, offset: number) {
   g.save();
   scaleAtFoot(arena.heroGround);
   groundGlow({
-    x: pose.x, y: pose.y + 160, rx: 144, ry: 26,
+    x: pose.x - 20, y: arena.heroGround.y, rx: 144, ry: 26,
     color: pose.flash > 0 ? C.red : C.gold, t, power: 0.22, phase: 0.6, motes: 0, boost: pose.flash * 0.3,
   });
   drawCreatureHero(pose);
@@ -617,13 +585,14 @@ function drawHero(t: number, offset: number) {
 const battleControlsReady = () => G.panel.k === 'none' && !G.busy && !G.combo && !G.pending && !enemyTurnQueued()
   && handFx.every(fx => fx.age >= DRAW_DUR);
 type BattleRect = { x: number; y: number; w: number; h: number };
+const dockPressed = (lit: boolean) => lit && pointer.down && pointer.dragDist < 8;
 
 function drawPileControl({ x, y, w, h }: BattleRect, title: string, key: string, detail: string,
   style: Parameters<typeof battlePile>[4], ready: boolean, action: () => void) {
   const lit = ready && hover(x, y, w, h);
   g.save();
   if (!ready) g.globalAlpha *= 0.60;
-  battlePile(x, y, w, h, { ...style, hover: lit });
+  battlePile(x, y, w, h, { ...style, hover: lit, pressed: dockPressed(lit) });
   g.restore();
   if (lit) {
     const above = y > VH / 2;
@@ -636,19 +605,8 @@ function drawStamina() {
   const { x, y, r } = arena.stamina;
   const w = arena.draw.w;
   const left = x - w / 2;
-  g.save();
   const lit = G.panel.k === 'none' && hover(left, y - r, w, 2 * r);
-  paperSurface(left, y - r, w, 2 * r, lit ? BATTLE_UI.hover : BATTLE_UI.surface, true);
-  const low = G.stamina <= 1;
-  const ink = low ? C.red : C.ink;
-  const step = (w - 20) / BAL.staminaPerTurn;
-  for (let i = 0; i < BAL.staminaPerTurn; i++) {
-    g.fillStyle = i < G.stamina ? withAlpha(ink, 0.72) : C.line;
-    g.fillRect(left + 12 + i * step, y + 12, step - 4, 3);
-  }
-  drawArtIcon('bolt', left + 23, y - 5, 26, ink);
-  battleFigure(`${G.stamina}/${BAL.staminaPerTurn}`, left + w - 12, y - 5, { align: 'right', size: 22, color: ink });
-  g.restore();
+  staminaDial(x, y, G.stamina, BAL.staminaPerTurn, lit);
   if (lit) {
     battleTooltip = { cx: x, y: y - r - 8, title: '体力', above: true,
       detail: '答错扣 1 点。耗尽后，连招中未回答的牌失效，不能再出牌。' };
@@ -669,20 +627,17 @@ function drawBattleDock() {
 
   const canSubmit = canSubmitCombo();
   const direct = canSubmit && G.practice?.study && studyCanPlayDirectly();
-  const command = ({ x, y, w, h }: BattleRect, label: string, key: string, primary: boolean, action: () => void) => {
-    const lit = button(x, y, w, h, label, primary ? 'primary' : 'ghost', {
-      size: 22, floating: true, disabled: !ready,
-    });
-    if (lit) {
-      const detail = canSubmit
-        ? (direct ? '按选牌顺序结算。' : '答对的牌按顺序生效。')
-        : '弃掉剩余手牌，让敌人行动。';
-      battleTooltip = { cx: x + w / 2, y: y - 8, detail, above: true };
-    }
-    if (ready) onClick(x, y, w, h, action, key);
-  };
-  if (canSubmit) command(arena.endTurn, direct ? '确认出牌' : '答题出牌', 'submit-combo', true, commitSelectedCards);
-  else command(arena.endTurn, '结束回合', 'endturn', false, queueEnemyTurn);
+  const { x, y, w, h } = arena.endTurn;
+  const lit = ready && hover(x, y, w, h);
+  const label = canSubmit ? (direct ? '确认出牌' : '答题出牌') : '结束回合';
+  turnKey(x, y, w, h, label, canSubmit ? G.selected.length : 0, ready, lit, dockPressed(lit));
+  if (lit) {
+    const detail = canSubmit
+      ? (direct ? '按选牌顺序结算。' : '答对的牌按顺序生效。')
+      : '弃掉剩余手牌，让敌人行动。';
+    battleTooltip = { cx: x + w / 2, y: y - 8, detail, above: true };
+  }
+  if (ready) onClick(x, y, w, h, canSubmit ? commitSelectedCards : queueEnemyTurn, canSubmit ? 'submit-combo' : 'endturn');
 }
 
 /* ── 手牌 ─────────────────────────────────────────────────── */
@@ -707,6 +662,7 @@ interface DrawFx {
   px: number;
   py: number;
   rotation: number;
+  pointed?: boolean;
   hoverProgress?: number;
   hoverShift?: number;
   /** 常规绘制姿态：下一段队列飞行和翻题从这里接续。 */
@@ -739,8 +695,6 @@ interface DiscardFx extends CardPose {
   out: EffOut;
   applied?: boolean;
   up: boolean;
-  result?: 'right' | 'wrong';
-  stampExposure?: number;
   /** 整组收尾时才统一记账，提前飞走的错牌还不计入弃牌堆。 */
   counted: boolean;
   /** 负数 = 还在排队 */
@@ -758,7 +712,8 @@ let cardHandChange = false;
 export function markCardHandChange() { cardHandChange = true; }
 let sweptCombo: Combo | null = null;
 let filteredCombo: Combo | null = null;
-let queueCue: { line: Combo; phase: 'stamp' | 'effect'; at: number; age: number } | undefined;
+let queueCue: { line: Combo; at: number; age: number } | undefined;
+let returning: { panel: typeof G.panel; age: number } | undefined;
 interface CardBounds {
   x: number; y: number; w: number; h: number; rotation: number;
 }
@@ -766,28 +721,42 @@ export interface QuizCard extends CardBounds {
   drawFront(): void;
 }
 let questionOrigin: (QuizCard & { panel: NonNullable<ReturnType<typeof panelOf<'question'>>> }) | null = null;
-let questionReturn: { panel: typeof G.panel; age: number; commit: () => void } | null = null;
+export function questionChoice() {
+  const line = G.combo;
+  if (G.panel.k === 'question' && line?.phase === 'answer') return line.cards[line.at]?.response?.choice;
+}
 
 export function questionCard() {
   return questionOrigin?.panel === G.panel && !reduceMotion() ? questionOrigin : null;
 }
 
-export function returnQuestionCard(commit: () => void) {
-  if (!questionCard()) { commit(); return; }
-  if (questionReturn) return;
-  questionReturn = { panel: G.panel, age: 0, commit };
+export function chooseOption(choice: number) {
+  const result = judgeAnswer(choice);
+  if (!result) return;
+  // 答对立即开始收牌；答错留在题面，等玩家看完正解。
+  if (result === 'right') returnQuestionCard();
+  else setInputLock(true);
+}
+
+export function returnQuestionCard() {
+  if (questionChoice() === undefined || returning?.panel === G.panel) return;
+  returning = { panel: G.panel, age: 0 };
   setInputLock(true);
 }
 
 export function animateQuestion(age: number, dt: number) {
-  if (questionReturn?.panel !== G.panel) questionReturn = null;
-  if (questionReturn) {
-    questionReturn.age += dt;
-    const motion = questionEntry(questionReturn.age, true);
-    if (motion.progress > 0 && !reduceMotion()) return motion;
-    const { commit } = questionReturn;
-    questionReturn = null;
-    commit();
+  if (returning?.panel !== G.panel) returning = undefined;
+  if (returning) {
+    returning.age += dt;
+    if (questionCard()) {
+      const motion = questionEntry(returning.age, true);
+      if (motion.progress > 0) return motion;
+    } else if (G.panel.k === 'question' && questionChoice() === G.panel.view.answer && returning.age < .10) {
+      // 关闭转场时仍留一瞬显示勾选反馈。
+      return { progress: 1, ready: false };
+    }
+    returning = undefined;
+    advanceAnswer();
     age = 0;
   }
   prepareQuestionCard();
@@ -966,18 +935,16 @@ const isQueueMoving = ({ queueMove: move }: DrawFx) =>
   !!move && !reduceMotion() && (move.progress < 1 || move.offsetX !== 0);
 
 function flyDiscard(fx: DrawFx, id: string, cue: boolean, age: number, counted: boolean,
-  played?: Combo['cards'][number], stampExposure?: number) {
+  played?: Combo['cards'][number]) {
   if (reduceMotion()) {
     if (cue) playBattleSound('discard');
     return;
   }
-  const result = played?.result;
   discardFx.push({
     card: defOf(id), out: played?.applied ?? fx.out ?? planStrike(id, { noBoost: true }), up: isUpgraded(id),
     applied: !!played?.applied,
     ...(fx.focused ?? fx.preview ?? fx.shown),
-    result: result === 'right' || result === 'wrong' ? result : undefined,
-    stampExposure, counted, cue, age,
+    counted, cue, age,
   });
 }
 
@@ -986,13 +953,12 @@ function flyComboDiscards(line: Combo, filtering: boolean) {
   const leavingCount = filtering ? line.cards.filter((card) => !keepsComboCard(card)).length : visible.length;
   const gap = comboSweepGap(leavingCount) / 1000;
   let lane = 0;
-  visible.forEach((order, rank) => {
+  visible.forEach(order => {
     const card = line.cards[order];
     if (filtering && keepsComboCard(card)) return;
     const fx = handFx[line.slots[order]];
     if (!fx) return;
-    const exposure = rank < visible.length - 1 ? queueGap(visible.length) : undefined;
-    flyDiscard(fx, card.id, lane === 0, -lane * gap, !filtering, card, exposure);
+    flyDiscard(fx, card.id, lane === 0, -lane * gap, !filtering, card);
     lane += 1;
   });
 }
@@ -1104,7 +1070,10 @@ function advanceHandCards(dt: number, orders: ReadonlyMap<number, number>, hidde
     if (s.i === hidden) continue;
     if (offHand) staged.push({ idx: s.i, order, comboOrder, id, fx, moving: isQueueMoving(fx), out, applied: !!applied });
     else fan.push({ idx: s.i, id, fx, last, flying, out });
-    if (offHand) fx.hoverProgress = fx.hoverShift = 0;
+    if (offHand) {
+      fx.pointed = false;
+      fx.hoverProgress = fx.hoverShift = 0;
+    }
   }
   return { fan, staged };
 }
@@ -1124,7 +1093,7 @@ function advanceDrawPose(fx: DrawFx, s: Slot, dt: number, entering: boolean, sti
     rot = lerp(arena.drawStart.rot, s.rot, e) - 0.16 * 4 * e * (1 - e);
     scale = lerp(arena.drawStart.scale, 1, smooth(e));
   } else {
-    const k = still ? 1 : 1 - Math.exp(-dt * 18);
+    const k = still ? 1 : 1 - Math.exp(-dt * 23);
     px = fx.px + (s.x - fx.px) * k;
     py = fx.py + (s.y - fx.py) * k;
     rot = Math.abs(fx.rotation - s.rot) <= .002 ? s.rot : lerp(fx.rotation, s.rot, k);
@@ -1140,10 +1109,12 @@ function advanceDrawPose(fx: DrawFx, s: Slot, dt: number, entering: boolean, sti
 }
 
 function drawFanCards(fan: FanCard[], canPick: boolean, dt: number) {
-  // 先用不随动画变化的槽位切牌，再用上一帧露出的牌面维持悬停，避免横扫时反复跳牌。
+  // 放大的牌占据最上层。保留它露出的边缘，但允许密集手牌在相邻牌中心切换。
   const topFirst = canPick ? fan.slice().reverse() : [];
-  const lifted = topFirst.find(({ fx, flying }) => !flying && hoverCard(fx.shown))
-    ?? topFirst.find(({ fx, last, flying }) => !flying && (fx.hoverProgress || fx.hoverShift) && hoverCard(last));
+  const prev = topFirst.find(s => s.fx.pointed && !s.flying && hoverCard(s.last));
+  const slot = topFirst.find(s => !s.flying && hoverCard(s.fx.shown));
+  const lifted = prev && (!slot || Math.abs(pointer.x - slot.fx.shown.x) > HAND.w * .22)
+    ? prev : slot ?? prev;
   const focusIndex = lifted ? fan.indexOf(lifted) : -1;
   const extraWidth = HAND.w * (HAND.zoom - 1) / 2;
   const follow = reduceMotion() ? 1 : 1 - Math.exp(-24 * dt);
@@ -1151,8 +1122,9 @@ function drawFanCards(fan: FanCard[], canPick: boolean, dt: number) {
     const { fx } = s;
     const home = fx.shown;
     const focused = s === lifted;
+    fx.pointed = focused;
     // 新牌迅速提到统一的阅读高度，上一张稍慢落回各自的扇形槽位。
-    const p = advanceHover(fx.hoverProgress ?? 0, focused, dt * (focused ? 2.5 : 0.4));
+    const p = advanceHover(fx.hoverProgress ?? 0, focused, dt * (focused ? 2.5 : 0.72));
     fx.hoverProgress = p;
     // 只让邻牌横向让出放大部分，越远让得越少。右端不侵入结束回合按钮。
     const spread = lifted && !focused ? extraWidth / (i - focusIndex) : 0;
@@ -1178,23 +1150,20 @@ function drawFanCards(fan: FanCard[], canPick: boolean, dt: number) {
 }
 
 function queueStamp(line: Combo | null, order: number) {
-  if (!line || line.phase === 'answer' || line.phase === 'discard' || (line.phase === 'stamp' && order > line.at)) return;
+  if (line?.phase !== 'stamp' || order > line.at) return;
   const result = line.cards[order]?.result;
   if (result === 'right' || result === 'wrong') return result;
 }
 
 function advanceQueueCue(line: Combo | null, dt: number) {
-  const phase = line?.phase;
-  if (!line || (phase !== 'stamp' && phase !== 'effect') || line.at < 0) {
+  if (line?.phase !== 'stamp') {
     queueCue = undefined;
-  } else if (queueCue?.line === line && queueCue.phase === phase && queueCue.at === line.at) {
+  } else if (queueCue?.line === line && queueCue.at === line.at) {
     queueCue.age += dt;
   } else {
-    queueCue = { line, phase, at: line.at, age: 0 };
-    if (phase === 'stamp') {
-      const result = queueStamp(line, line.at);
-      if (result) playBattleSound(result === 'right' ? 'verdictRight' : 'verdictWrong');
-    }
+    queueCue = { line, at: line.at, age: 0 };
+    const result = queueStamp(line, line.at);
+    if (result) playBattleSound(result === 'right' ? 'verdictRight' : 'verdictWrong');
   }
 }
 
@@ -1237,7 +1206,7 @@ function drawQueuedCards(staged: QueuedCard[], canPick: boolean, replay: Combo |
     const result = queueStamp(replay, s.comboOrder);
     const current = replay?.phase === 'stamp' && s.comboOrder === replay.at;
     const p = current && !still ? clamp01(age * 1000 / COMBO_STAMP_MS) : 1;
-    const shake = result === 'wrong' && current ? Math.sin(p * Math.PI * 6) * (1 - p) * 8 : 0;
+    const shake = result === 'wrong' && current && !still ? Math.sin(p * Math.PI * 6) * (1 - p) * 8 : 0;
     const home = s.fx.preview ?? s.fx.shown;
     s.fx.focused = undefined;
     const focusProgress = still ? Number(focused) : clamp01((s.fx.focusProgress ?? 0)
@@ -1264,11 +1233,10 @@ function drawQueuedCards(staged: QueuedCard[], canPick: boolean, replay: Combo |
     } else if (shake) {
       pose = { ...home, x: home.x + shake, rot: home.rot + shake * 0.005 };
     }
-    const exposed = focused ? HAND.w * QUEUE.scale : s.order >= 0 && s.order < count - 1 ? gap : undefined;
     drawBattleCard(pose, s.id, s.out, focused || s === pointed || current, s.applied);
     if (result) {
       const { x, y, w, h } = boundsOf(pose);
-      const visibleW = exposed ?? w;
+      const visibleW = s.order >= 0 && s.order < count - 1 ? gap : w;
       drawCardStamp(x, y, w, h, result, p, visibleW);
       if (current && age === 0 && dt > 0) sendAnswerToHud(x - (w - visibleW) / 2, y - h / 2 - 8, result);
     }
@@ -1324,38 +1292,12 @@ function drawHandFace(scale: number, card: CardDef, out: EffOut, up: boolean, hi
 
 /** 前段快速砸落，落地稍微回弹；勾与叉都直接画路径，不依赖系统字形。 */
 function drawCardStamp(x: number, y: number, w: number, h: number, result: 'right' | 'wrong', p: number, exposed: number) {
-  const size = Math.min(w * 0.27, exposed * 0.82);
-  const col = result === 'right' ? CARD_PAPER.heal : CARD_PAPER.attack;
-  const strike = Math.min(1, p / 0.47);
-  const bounce = p > 0.47 ? Math.sin((p - 0.47) / 0.53 * Math.PI) * 0.14 : 0;
+  const size = Math.min(w * .4, exposed * .78);
+  const strike = Math.min(1, p / .47);
+  const scale = size / 32 * (1 + (1 - strike * strike) * .55);
   g.save();
-  g.translate(x - w / 2 + exposed - size * 0.7, y + h * 0.44 - (1 - strike) * 24);
-  g.rotate(result === 'right' ? -0.12 : 0.12);
-  const s = size * (1 + (1 - strike * strike) * 0.78 - bounce);
-  g.globalAlpha *= 0.45 + strike * 0.55;
-  g.scale(s, s);
-  g.beginPath();
-  g.arc(0, 0, 0.45, 0, Math.PI * 2);
-  g.fillStyle = withAlpha(CARD_PAPER.lit, 0.78);
-  g.fill();
-  g.lineWidth = 0.045;
-  g.strokeStyle = col;
-  g.stroke();
-  g.beginPath();
-  if (result === 'right') {
-    g.moveTo(-0.22, 0.01);
-    g.lineTo(-0.07, 0.17);
-    g.lineTo(0.24, -0.19);
-  } else {
-    g.moveTo(-0.18, -0.18);
-    g.lineTo(0.18, 0.18);
-    g.moveTo(0.18, -0.18);
-    g.lineTo(-0.18, 0.18);
-  }
-  g.lineCap = 'round';
-  g.lineJoin = 'round';
-  g.lineWidth = 0.087;
-  g.stroke();
+  g.globalAlpha *= .5 + strike * .5;
+  hudMark(result, x - w / 2 + exposed - size * .52, y + h * .39 - (1 - strike) * 20, scale);
   g.restore();
 }
 
@@ -1376,7 +1318,7 @@ function advanceDiscards(dt: number) {
 
 function discardPose(f: DiscardFx) {
   const p = clamp01(f.age / DISCARD_DUR);
-  const travel = p * p * (2.6 - 1.6 * p);
+  const travel = smooth(p);
   // 手牌先轻抬再送走，高位的连招牌则沿较浅的弧线落下。
   const lift = lerp(44, 18, clamp01(Math.abs(f.y - arena.discardTarget.y) / 320));
   const tuck = smooth(clamp01((p - 0.24) / 0.76));
@@ -1390,17 +1332,11 @@ function discardPose(f: DiscardFx) {
 
 function drawDiscardCard(f: DiscardFx) {
   const { x, y, rot, scale, alpha } = discardPose(f);
-  const w = HAND.w * scale;
-  const h = HAND.h * scale;
   g.save();
   g.globalAlpha *= alpha;
   g.translate(x, y);
   g.rotate(rot);
-  const exposed = (f.stampExposure ?? HAND.w * f.scale) * scale / f.scale;
   drawHandFace(scale, f.card, f.out, f.up, false, f.applied);
-  if (f.result) {
-    drawCardStamp(0, 0, w, h, f.result, 1, exposed);
-  }
   g.restore();
 }
 
@@ -1452,7 +1388,7 @@ export function battleLayout() {
       queue: { x: QUEUE.x, y: arena.queueY },
       hpTop: arena.statusTop,
       hpY: arena.statusTop + STATUS.trackH / 2,
-      status: { dx: -STATUS.w / 2 + EFFECT_SIZE / 2, y: effectTop() + EFFECT_SIZE / 2, size: EFFECT_SIZE, step: EFFECT_STEP },
+      status: { dx: -STATUS.w / 2 + EFFECT_STEP / 2, y: effectTop() + EFFECT_SIZE / 2, size: EFFECT_SIZE, step: EFFECT_STEP },
       tooltip: runRelicDetail() ?? battleTooltip,
     },
   };
@@ -1467,8 +1403,8 @@ function resetHandFx() {
   sweptCombo = filteredCombo = null;
   resetAnswerTrails();
   queueCue = undefined;
+  returning = undefined;
   questionOrigin = null;
-  questionReturn = null;
   discardFx.length = 0;
   discardPulse = 0;
 }

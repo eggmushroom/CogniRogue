@@ -8,6 +8,8 @@ const prints = new Map<string, HTMLCanvasElement>();
 export type Brush = ReturnType<typeof brush>;
 type Palette = readonly [shadow: string, wall: string, floor: string, material: string, edge: string, light: string];
 const HORIZON = 535;
+const BATTLE_LIFT = 84;
+export const BATTLE_FLOOR_Y = HORIZON - BATTLE_LIFT;
 const PAD = BACKDROP_PAD;
 const W = VW + PAD * 2;
 const H = VH + PAD * 2;
@@ -679,11 +681,17 @@ export function battleBackdrop(stage: number) {
   const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) return;
   // 战场上移，墙面和陈设只平移，在脚下的空地延展地砖，保持建筑比例。
-  const lift = 48, split = 600;
+  const lift = BATTLE_LIFT, split = 600;
   for (const layer of paintLayers(scenes[key] ?? scenes.catalogue)) {
     ctx.drawImage(layer, PAD, PAD + lift, VW, split - lift, 0, 0, VW, split - lift);
     ctx.drawImage(layer, PAD, PAD + split, VW, VH - split, 0, split - lift, VW, VH - split + lift);
   }
+  const light = ctx.createLinearGradient(0, 0, 0, VH);
+  light.addColorStop(0, 'rgba(18,53,76,0.53)');
+  light.addColorStop(0.55, 'rgba(46,101,112,0.21)');
+  light.addColorStop(1, 'rgba(18,23,40,0.39)');
+  ctx.fillStyle = light;
+  ctx.fillRect(0, 0, VW, VH);
   battleCache.set(key, canvas);
   while (battleCache.size > 2) battleCache.delete(battleCache.keys().next().value as string);
   return canvas;

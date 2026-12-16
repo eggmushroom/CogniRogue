@@ -1,10 +1,10 @@
 import { closesFence, codeFence } from '../core/library/markdown';
 import { g, roundRect } from './canvas';
-import { C, FONT_NUM, font, withAlpha } from './theme';
+import { ARCHIVE, C, CARD_PAPER, FONT_NUM, font } from './theme';
 
 type Style = 'text' | 'code' | 'strong' | 'em' | 'link';
 type Run = { value: string; style: Style; x: number; w: number };
-type Row = { y: number; runs: Run[] };
+type Row = { y: number; runs: Run[]; codeLine: boolean };
 type Block = { y: number; h: number };
 const inline = /(`+)([^`]*?)(?:\1)(?!`)|\*\*([^*]+)\*\*|__([^_]+)__|\*([^*]+)\*|\[([^\]]+)\]\([^\s)]+\)|\\([\\`*_\[\]])/g;
 const tokens = /[\u2e80-\u9fff\uff00-\uffef]|[^\s\u2e80-\u9fff\uff00-\uffef]+|\s+/gu;
@@ -35,10 +35,10 @@ function measureMarkdown(source: string, width: number, size: number, weight: nu
   let code: { marker: string; y: number; indent: number } | undefined;
   g.save();
   const addLine = (input: string, indent: number, codeLine = false, base: Style = 'text') => {
-    let row: Row = { y, runs: [] };
+    let row: Row = { y, runs: [], codeLine };
     let x = indent;
     const limit = codeLine ? width - indent : width;
-    const wrap = () => { rows.push(row); y += lineH; row = { y, runs: [] }; x = indent; };
+    const wrap = () => { rows.push(row); y += lineH; row = { y, runs: [], codeLine }; x = indent; };
     const push = (value: string, style: Style, w: number) => {
       const last = row.runs.at(-1);
       if (last?.style === style) { last.value += value; last.w += w; }
@@ -103,7 +103,12 @@ function measureMarkdown(source: string, width: number, size: number, weight: nu
 
 type MarkdownLayout = ReturnType<typeof layoutMarkdown>;
 
-function drawCodeBackgrounds({ rows, blocks, width }: MarkdownLayout, x: number, y: number, firstRow: number, lastRow: number) {
+function usesPaperInk(color: string) {
+  return color === CARD_PAPER.ink || color === ARCHIVE.ink
+    || color === ARCHIVE.correctInk || color === ARCHIVE.mutedInk;
+}
+
+function drawCodeBackgrounds({ rows, blocks, width }: MarkdownLayout, x: number, y: number, color: string, firstRow: number, lastRow: number) {
   const start = rows[firstRow]?.y ?? Infinity;
   const end = rows[lastRow]?.y ?? Infinity;
   for (const block of blocks) {
@@ -111,12 +116,13 @@ function drawCodeBackgrounds({ rows, blocks, width }: MarkdownLayout, x: number,
     const bottom = Math.min(end, block.y + block.h);
     if (bottom <= top) continue;
     roundRect(x, y + top, width, bottom - top, 6);
-    g.fillStyle = withAlpha(C.void, 0.54);
+    g.fillStyle = usesPaperInk(color) ? ARCHIVE.codePaper : ARCHIVE.inset;
     g.fill();
   }
 }
 
 function drawRows({ rows, size, weight, lineH }: MarkdownLayout, x: number, y: number, color: string, firstRow: number, lastRow: number) {
+  const paper = usesPaperInk(color);
   g.textAlign = 'left';
   g.textBaseline = 'middle';
   for (let i = firstRow; i < Math.min(lastRow, rows.length); i++) {
@@ -124,7 +130,8 @@ function drawRows({ rows, size, weight, lineH }: MarkdownLayout, x: number, y: n
     const cy = y + row.y + lineH / 2;
     for (const run of row.runs) {
       g.font = styleFont(run.style, size, weight);
-      g.fillStyle = run.style === 'code' ? C.cyan : run.style === 'link' ? C.blue : color;
+      g.fillStyle = run.style === 'code' ? (paper ? ARCHIVE.codeInk : '#afe0d2')
+        : run.style === 'link' ? (paper ? '#233b57' : C.blue) : color;
       g.fillText(run.value, x + run.x, cy);
     }
   }
@@ -132,7 +139,7 @@ function drawRows({ rows, size, weight, lineH }: MarkdownLayout, x: number, y: n
 
 export function drawMarkdown(layout: MarkdownLayout, x: number, y: number, color: string = C.ink, firstRow = 0, lastRow = Infinity) {
   g.save();
-  drawCodeBackgrounds(layout, x, y, firstRow, lastRow);
+  drawCodeBackgrounds(layout, x, y, color, firstRow, lastRow);
   drawRows(layout, x, y, color, firstRow, lastRow);
   g.restore();
 }
@@ -143,7 +150,7 @@ export function drawMarkdownTitle(layout: MarkdownLayout, x: number, y: number, 
   if (reveal > 0) {
     const alpha = g.globalAlpha;
     g.globalAlpha = alpha * reveal;
-    drawCodeBackgrounds(layout, x, y, 0, Infinity);
+    drawCodeBackgrounds(layout, x, y, color, 0, Infinity);
     drawRows(layout, x, y, color, 1, Infinity);
     g.globalAlpha = alpha;
   }

@@ -5,11 +5,11 @@ import { drawAtlas } from './atlas';
 import { drawBattle } from './battle';
 import { drawMap } from './map';
 import { drawTitle } from './title';
-import { drawEventScene } from './overlay';
+import { drawEventScene } from './event';
 import { drawRestScene } from './rest';
 import { drawShopScene } from './overlay/shop';
 import { G } from '../core/infra';
-import { drawInterludeIllustration, drawShopkeeper } from './interlude-illustration';
+import { drawRestIllustration, drawShopkeeper } from './interlude-illustration';
 
 /**
  * 分层绘制：组合根按「背景 / 世界 / 浮层」三层决定这一帧画到哪一层。
@@ -57,7 +57,7 @@ export function drawSceneWorld(
     case 'atlas': drawAtlas(t); return;
     case 'title': drawTitle(hooks.openSettings, showLibraryTools ? hooks.openPack : undefined); return;
     case 'map': drawMap(closeMapPreview); return;
-    case 'rest': drawInterludeIllustration('rest', t); drawStopArrival('rest', () => drawRestScene(dt)); return;
+    case 'rest': drawRestIllustration(t); drawStopArrival('rest', () => drawRestScene(dt)); return;
     case 'shop': {
       const shop = G.panel;
       if (shop.k === 'shop') drawShopScene(shop, t, dt);
@@ -65,10 +65,7 @@ export function drawSceneWorld(
       return;
     }
     case 'event':
-      if (G.panel.k === 'event') {
-        drawInterludeIllustration('event', t, G.panel.ev.id);
-        drawStopArrival('event', drawEventScene);
-      }
+      if (G.panel.k === 'event') drawStopArrival('event', drawEventScene);
       return;
     default: drawBattle(t, dt, defeat); return;
   }

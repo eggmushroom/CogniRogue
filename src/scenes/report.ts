@@ -1,4 +1,4 @@
-import { VW, VH } from '../gfx/canvas';
+import { g, VW, VH } from '../gfx/canvas';
 import { ARCHIVE, C, FONT_NUM } from '../gfx/theme';
 import { action, BTN_H, text } from '../gfx/ui';
 import { paperFace } from '../gfx/foreground';
@@ -25,7 +25,7 @@ export function drawReport(d: ReportData) {
   const subtitle = [testResult, topic].filter(Boolean).join(' · ');
 
   // 结算面板和其他菜单面板共用 menuFrame：标题、副标题、分隔线的位置不再各画各的。
-  menuFrame(x, y, w, h, title, { sub: subtitle || undefined });
+  menuFrame(x, y, w, h, title, { icon: d.win ? 'crown' : 'records', sub: subtitle || undefined });
 
   const stats: [string, string][] = test ? [
     [String(test.kills), '击败怪物'],
@@ -34,18 +34,27 @@ export function drawReport(d: ReportData) {
   ] : [
     ['第 ' + d.floor + ' 层', '本局进度'],
     [acc, '正确率'],
-    [d.study ? String(d.study.remaining) : String(total), d.study ? '题未掌握' : '作答题数'],
+    [d.study ? String(d.study.remaining) : String(total), d.study ? '未掌握题数' : '作答题数'],
   ];
+  const col = content / stats.length;
+  paperFace(left, y + 118, content, 110, ARCHIVE.inset, ARCHIVE.edge);
   stats.forEach(([value, label], i) => {
-    const sx = left + i * content / stats.length;
-    text(value, sx, y + 160, { size: 36, weight: 700, color: C.ink, family: value.includes('层') ? undefined : FONT_NUM });
-    text(label, sx, y + 200, { size: 16, color: C.dim });
+    const cx = left + (i + .5) * col;
+    if (i) {
+      g.save();
+      g.fillStyle = ARCHIVE.edge;
+      g.fillRect(cx - col / 2, y + 140, 1, 64);
+      g.restore();
+    }
+    text(value, cx, y + 157, { size: 34, weight: 700, align: 'center', color: i === 1 ? C.numRule : C.ink,
+      family: value.includes('层') ? undefined : FONT_NUM, maxW: col - 24 });
+    text(label, cx, y + 199, { size: 17, color: C.ink2, align: 'center' });
   });
 
   const earned = d.growth.total - d.growth.before;
   const level = growthLevel(d.growth.total).level;
   const leveledUp = level > growthLevel(d.growth.before).level;
-  paperFace(left, y + 240, content, 64, ARCHIVE.inset, ARCHIVE.edge);
+  paperFace(left, y + 240, content, 66, ARCHIVE.panel, ARCHIVE.edge);
   text('本局经验', left + 20, y + 272, { size: 17, color: C.ink2 });
   text('+' + earned + ' XP', left + 116, y + 272, { size: 24, weight: 700, color: C.gold, family: FONT_NUM });
   if (leveledUp) text('升至 Lv. ' + level, left + 280, y + 272, { size: 17, color: C.gold });

@@ -1,15 +1,11 @@
 import { g, VH, VW, type SceneLayer, withContext } from './canvas';
-import type { ArtIconName } from './art/icons';
 import { drawEnemy } from './creatures';
 import { C, CARD_PAPER, MAP, withAlpha } from './theme';
-import type { ArtKey, FoeTpl, NodeType } from '../core/model';
+import type { ArtKey, FoeTpl } from '../core/model';
 
 export const MAP_PAPER_WIDTH = 1100;
 // 纸背悬在版心之外，不参与路线和图例的排版。
 export const MAP_CURL_BLEED = 80;
-export const ROUTE_ICONS: Record<NodeType, ArtIconName> = {
-  fight: 'crossedBlades', elite: 'skull', rest: 'campfire', event: 'ask', shop: 'shop', boss: 'crown',
-};
 
 let surround: HTMLCanvasElement | undefined;
 let surface: HTMLCanvasElement | undefined;
@@ -20,6 +16,7 @@ const EDGE_FADE = 16;
 const PAPER_LIGHT = CARD_PAPER.backInk;
 const PAPER_SHADE = CARD_PAPER.edge;
 const bossStamps = new Map<ArtKey, HTMLCanvasElement>();
+const bossPortraits = new Map<ArtKey, HTMLCanvasElement>();
 
 export const BOSS_RADIUS = 134;
 
@@ -45,8 +42,9 @@ export function drawBossSeal(color: string) {
   g.restore();
 }
 
-export function drawMapBoss(foe: FoeTpl, x: number, y: number) {
-  let stamp = bossStamps.get(foe.art);
+export function drawMapBoss(foe: FoeTpl, x: number, y: number, revealed: boolean) {
+  const cache = revealed ? bossPortraits : bossStamps;
+  let stamp = cache.get(foe.art);
   if (!stamp) {
     stamp = document.createElement('canvas');
     stamp.width = stamp.height = 1024;
@@ -56,7 +54,7 @@ export function drawMapBoss(foe: FoeTpl, x: number, y: number) {
       art: foe.art, type: foe.type, x: 128, y: 128, size: 116,
       t: 0, lunge: 0, recoil: 0, flash: 0, guard: 0, still: true,
     }));
-    // 纸面上的首领沿用战场剪影，以单色印版保留内部明暗。
+    // 未到达时印成褐色，解锁后保留战斗原画的印色和纸边。
     const print = context.getImageData(0, 0, stamp.width, stamp.height);
     // 按墨迹取景，避免偏心的战斗立绘被印章截断。
     let left = print.width, right = -1, top = print.height, bottom = -1;
@@ -67,6 +65,7 @@ export function drawMapBoss(foe: FoeTpl, x: number, y: number) {
       right = Math.max(right, px);
       top = Math.min(top, py);
       bottom = Math.max(bottom, py);
+      if (revealed) continue;
       const pale = (print.data[i] + print.data[i + 1] + print.data[i + 2]) / 765;
       print.data[i] = 34 + pale * 147;
       print.data[i + 1] = 27 + pale * 131;
@@ -77,7 +76,7 @@ export function drawMapBoss(foe: FoeTpl, x: number, y: number) {
     stamp.width = right - left + 1;
     stamp.height = bottom - top + 1;
     context.putImageData(print, -left, -top);
-    bossStamps.set(foe.art, stamp);
+    cache.set(foe.art, stamp);
   }
   const fit = Math.min(204 / stamp.width, 182 / stamp.height);
   const w = stamp.width * fit, h = stamp.height * fit;

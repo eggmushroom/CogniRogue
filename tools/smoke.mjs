@@ -28,6 +28,13 @@ async function resolveUrl() {
   process.exit(2);
 }
 
+async function continueWrong() {
+  if (!await waitFor('quiz-continue') || await S('cog.hots().some(h => h.label === "opt")')) {
+    throw new Error('错答必须停留在题面，不能重新选择');
+  }
+  await clickLabel('quiz-continue');
+}
+
 const URL_ = await resolveUrl();
 const PORT = Number(process.env.SMOKE_PORT || 9333);
 
@@ -1293,6 +1300,8 @@ await step('出题 Agent：首次出题、混合更新、显式选用与删除',
       if (!await S("window.__topicBankRead() && window.__topicShown('已入库 3 道')")) throw new Error('任务完成后未显示入库数量或刷新题库');
     }
     if (!await S("window.__topicShown('3 道通过 · 0 道拒绝')")) throw new Error('任务完成后没有保留审核结果');
+    if (await S("cog.hots().some(h => h.label === '复制 Trace ID')")) throw new Error('默认应收起技术详情');
+    await clickLabel('技术详情');
     if (!await waitFor('复制 Trace ID') || !await waitFor('下载 Trace')) throw new Error('任务详情没有 Trace 入口');
     await evalJs(`(() => {
       const click = HTMLAnchorElement.prototype.click;
@@ -1805,12 +1814,11 @@ await step('选择一张知识卡并提交 → 翻成题面，落位后可作答
     requestAnimationFrame(frame);
   })`);
   await selectCard(0);
-  await pressKey('Enter', 'Enter', 13);
   await pressKey(' ', 'Space', 32);
   if (!await S('cog.state.selected.length === 1 && cog.state.panel.k === "none"')) {
-    throw new Error('按键提交了选中的牌');
+    throw new Error('错题继续不应提交手牌');
   }
-  await clickLabel('submit-combo');
+  await pressKey('Enter', 'Enter', 13);
   globalThis.__questionEntryFrames = await entryFrames;
 }, async () => {
   const p = await S('cog.state.panel');
@@ -1830,7 +1838,7 @@ await step('答题面板里没有档位按钮', async () => {
   if (n !== 0) throw new Error(`还剩 ${n} 个档位按钮`);
 }, async () => true);
 
-await step('作答只响应鼠标：Esc 和数字键不改变当前题', async () => {
+await step('选牌按键不串入答题：Esc 和数字键不改变当前题', async () => {
   const before = await S('cog.state.panel.qid');
   await pressKey('Escape', 'Escape', 27);
   await pressKey('1', 'Digit1', 49);
@@ -1857,7 +1865,7 @@ await step('选对 → 判定面板一帧都不画出来', async () => {
     };
     requestAnimationFrame(tick);
   }); true`);
-  await clickLabel('opt', right);
+  await pressKey('abcd'[right], 'Key' + 'ABCD'[right], 65 + right);
 }, () => S('window.__answerClosed'));
 
 // 答对之后不该再要一次确认：演出演完，面板自己收掉，手牌立刻能继续打。
@@ -2168,6 +2176,7 @@ await step('战斗音效：错叉只响一声，不叠加焰灭、补救格挡�
   const before = await S('({ block: cog.state.block, drawn: cog.state.drawnThisTurn })');
   await selectAudioQuizCard();
   await clickLabel('opt', await S('(cog.state.panel.view.answer + 1) % cog.state.panel.view.options.length'));
+  await continueWrong();
   if (!await waitReady() || !await waitHand()) throw new Error('答错补抽的手牌没有停稳');
   const after = await S('({ block: cog.state.block, drawn: cog.state.drawnThisTurn })');
   if (after.block <= before.block || after.drawn !== before.drawn + 1) throw new Error('答错补救未结算');
@@ -2532,6 +2541,7 @@ await step('答错 → 失去一点体力，当前牌不生效', async () => {
   })()`);
   globalThis.__badBefore = await evalJs('cog.state.runBad');
   await clickLabel('opt', wrong.wrong);
+  await continueWrong();
   if (!await waitReady()) throw new Error('答错后没有自动结算');
 }, async () => {
   const st = await evalJs(`({
@@ -2719,6 +2729,7 @@ await step('发动数值：续火答错时，五页飞刃实战显示 3×6', asy
       if (!await waitFor('opt')) throw new Error('连招中缺题');
       const view = await S('cog.state.panel.view');
       await clickLabel('opt', i === 0 ? (view.answer + 1) % view.options.length : view.answer);
+      if (i === 0) await continueWrong();
     }
     if (!await waitReady() || await S('cog.state.enemy.hp') !== 981) throw new Error('答错的续火仍然增伤');
   });
@@ -2972,6 +2983,7 @@ await step('战斗顶栏：重答不重复计覆盖，作答详情分开查看�
     const view = await S('cog.state.panel.view');
     views.push(view);
     await clickLabel('opt', right ? view.answer : (view.answer + 1) % view.options.length);
+    if (!right) await continueWrong();
     if (!await waitAnimation(`cog.state.runAnswers.length === ${before + 1}`)) throw new Error('作答未提交');
     await assertProgress(after);
   }
@@ -3011,7 +3023,7 @@ await step('战斗顶栏：重答不重复计覆盖，作答详情分开查看�
   ]) {
     if (click) await clickLabel(click);
     const painted = await waitAnswerPaint(page);
-    if (![title, right ? '答对' : '答错', '累计答错 1 次'].every(value => painted.some(row => row.value === value))
+    if (![title, right ? '答对' : '答错', '本局答错 1 次'].every(value => painted.some(row => row.value === value))
       || painted.some(row => row.value === '作答解析示例')) {
       throw new Error(`作答详情第 ${i + 1} 次的顺序、判定或说明不正确`);
     }
@@ -3054,7 +3066,7 @@ await step('连招叠牌：卡牌飞到上方时缩小，双方立绘尺寸固�
       requestAnimationFrame(tick);
     })()`);
     await selectCard(idx);
-    // 牌组收拢时下一张牌可能移到指针下。移出手牌再检查静止时的居中位置。
+    // 移出手牌，排除悬停放大对牌位的影响。
     await send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...await S('cog.toScreen(800, 440)') });
     if (!await waitHand()) throw new Error('叠牌动画没有结束');
     return S('window.__queueFrames');
@@ -3067,13 +3079,14 @@ await step('连招叠牌：卡牌飞到上方时缩小，双方立绘尺寸固�
       || end.w > start.w * 0.6 || end.h > start.h * 0.6
       || Math.abs(end.w / end.h - start.w / start.h) > 0.001
       || !frames.some((f) => f.moving && f.y < start.y && f.y > end.y && f.w < start.w && f.w > end.w)
-      || start.creatureScale > 0.6 || frames.some((f) => f.creatureScale !== start.creatureScale)) {
+      || start.creatureScale !== 0.55 || frames.some((f) => f.creatureScale !== start.creatureScale)) {
     throw new Error('没有边缩小边飞到上方出牌区，或人物立绘在变大变小');
   }
   const hand = await S('cog.battleLayout()');
   const rest = hand.cards.filter((f) => f.order < 0);
-  if (rest.length !== 2 || Math.abs((rest[0].x + rest[1].x) / 2 - hand.axis) > 1) {
-    throw new Error('点选后剩余手牌没有在下方重新居中');
+  if (rest.length !== 2 || Math.abs((rest[0].x + rest[1].x) / 2 - hand.axis) > 1
+      || rest[1].x <= rest[0].x || rest[1].x - rest[0].x > rest[0].w) {
+    throw new Error('点选后剩余手牌没有收拢居中');
   }
   await selectCard(0);
   await selectCard(1);
@@ -3107,7 +3120,7 @@ await step('连招叠牌：卡牌飞到上方时缩小，双方立绘尺寸固�
 }, () => true);
 
 await boot(URL_ + '?dev=battle');
-await step('五牌连招：先盖完对、对、错、对、错，只保留对牌依次行动', async () => {
+await step('五牌连招：每题即时判定，只保留对牌依次行动', async () => {
   await ensureQuestions();
   await evalJs(`Object.assign(cog.state, {
     hand: ['base:guard', 'base:strike', 'base:guard', 'base:strike', 'base:strike'],
@@ -3137,9 +3150,11 @@ await step('五牌连招：先盖完对、对、错、对、错，只保留对�
     if (q.phase !== 'answer' || q.idx !== slots[i]) {
       throw new Error('题目顺序不对：' + JSON.stringify(q));
     }
-    if (JSON.stringify(await S(snapshot)) !== JSON.stringify(before)
+    const previous = expected.slice(0, i);
+    const stamina = before.stamina - previous.filter(result => result === 'wrong').length;
+    if (JSON.stringify(await S(snapshot)) !== JSON.stringify({ ...before, stamina })
         || await S('cog.fx().discard > 0 || cog.battleLayout().cards.some(c => c.stamp)')) {
-      throw new Error('答题期间提前亮出对错、执行效果或弃牌');
+      throw new Error('答题期间扣体力异常、提前盖章、执行效果或弃牌');
     }
     if (i === expected.length - 1) await evalJs(`(() => {
       const trace = window.__comboReplay = [];
@@ -3162,6 +3177,7 @@ await step('五牌连招：先盖完对、对、错、对、错，只保留对�
     })()`);
     const v = await S('cog.state.panel.view');
     await clickLabel('opt', expected[i] === 'right' ? v.answer : (v.answer + 1) % v.options.length);
+    if (expected[i] === 'wrong') await continueWrong();
   }
 
   if (!await waitReady()) throw new Error('连招没有自动结算完');
@@ -3183,7 +3199,8 @@ await step('五牌连招：先盖完对、对、错、对、错，只保留对�
       || !frames.some((f) => f.phase === 'filter' && f.fx === 2)
       || [...new Set(actions.map((f) => f.at))].join() !== '0,1,3'
       || resolved.some((f) => !f)
-      || actions.some((f) => f.queue.join() !== '3,1,2' || f.stamps.join() !== 'right,right,right')
+      || actions.some((f) => f.queue.join() !== '3,1,2')
+      || frames.some(f => f.phase !== 'stamp' && f.stamps.some(mark => mark !== '-'))
       || frames.some((f) => !f.locked || (f.phase === 'stamp' && f.fx > 0))
       || !sweep.some((f) => f.fx === 3 && f.hand.length === 0 && f.spent === before.spent + 5)) {
     throw new Error('盖章、结算和整组弃牌的次序不符：' + JSON.stringify({ verdicts, resolved, sweep: sweep[0] }));
@@ -3193,7 +3210,7 @@ await step('五牌连招：先盖完对、对、错、对、错，只保留对�
     throw new Error('只有当前生效的牌应该放大并高亮：' + JSON.stringify({ verdicts, resolved }));
   }
   if (frames.some((f) => (f.phase === 'stamp' || f.phase === 'filter')
-        && (f.hp !== before.hp || f.block !== before.block || f.stamina !== before.stamina))
+        && (f.hp !== before.hp || f.block !== before.block || f.stamina !== before.stamina - 2))
       || resolved[0].hp >= before.hp || resolved[1].hp >= resolved[0].hp
       || resolved[2].hp !== resolved[1].hp || resolved[2].block <= before.block
       || !sweep.every((f) => f.hp === resolved[2].hp && f.block === resolved[2].block && f.stamina === before.stamina - 2)) {
@@ -3235,6 +3252,7 @@ await step('体力耗尽 → 跳过剩余题，等手动结束；敌人只在点
     move: cog.state.enemy.mv, stamina: cog.state.stamina, hand: cog.state.hand.length, combo: cog.state.combo })`;
   const before = await S(snapshot);
   await clickLabel('opt', await S('(cog.state.panel.view.answer + 1) % cog.state.panel.view.options.length'));
+  await continueWrong();
   if (!await waitAnimation('cog.state.combo?.cards[1].result === "skipped" && cog.state.panel.k === "none"')) {
     throw new Error('体力不足时没有跳过剩余牌');
   }
@@ -3713,7 +3731,7 @@ await step('精炼面板：滚轮能滚动列表', async () => {
 });
 
 await boot(URL_ + '?dev=rest');
-await step('精炼面板：不用滚轮也能找到后排的回锋连缀，只精炼未精炼副本', async () => {
+await step('精炼面板：滚动找到后排的回锋连缀，只精炼未精炼副本', async () => {
   const idx = await evalJs(`(() => {
     const target = cog.pack.cards.find(c => c.id === 'c107');
     const earlier = cog.pack.cards.filter(c => c.name.localeCompare(target.name) < 0).slice(0, 18);
@@ -3725,16 +3743,22 @@ await step('精炼面板：不用滚轮也能找到后排的回锋连缀，只�
   await clickLabel('精炼一张卡');
   if (!await waitFor('pick')) throw new Error('精炼面板没有打开');
   if ((await picks()).includes(idx)) throw new Error('测试牌应在第一屏之外');
-  await clickLabel('下一屏');
+  if (await S("cog.hots().some(h => ['上一屏', '下一屏'].includes(h.label))")) throw new Error('精炼列表仍有分页按钮');
+  const scrollPicks = async deltaY => {
+    const { x, y } = await evalJs('cog.toScreen(800, 400)');
+    await send('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY, pointerType: 'mouse' });
+    await nextFrames();
+  };
+  await scrollPicks(2400);
   const second = await picks();
   if (!second.includes(idx) || second.includes(idx + 1)) throw new Error('候选没有区分普通和已精炼副本');
   await clickLabel('pick', second.indexOf(idx));
   if ((await S('cog.state.panel.pick')) !== idx) throw new Error('预览没选中回锋连缀');
   await clickLabel('返回');
   if (!await waitFor('pick') || !(await picks()).includes(idx)) throw new Error('退出预览后没有保留画面位置');
-  await clickLabel('上一屏');
-  if ((await picks()).includes(idx)) throw new Error('上一屏没有回到开头');
-  await clickLabel('下一屏');
+  await scrollPicks(-2400);
+  if ((await picks()).includes(idx)) throw new Error('向上滚动没有回到开头');
+  await scrollPicks(2400);
   await clickLabel('pick', (await picks()).indexOf(idx));
   await clickLabel('确认精炼');
   if (!(await evalJs(`cog.state.deck.slice(${idx}).every(id => id === 'c107+')`))) {
@@ -4149,6 +4173,7 @@ await step('答题框居中，长代码题可滚动到选项并作答', async ()
     throw new Error('长代码题滚动后选项不可达，或热区越过内容区：' + JSON.stringify({ options, expected: v.options.length, pt }));
   }
   await clickLabel('opt', (v.answer + 1) % v.options.length);
+  await continueWrong();
   if (!await waitReady()) throw new Error('滚动答题后没有自动回到战斗');
 }, async () => (await S('cog.lastAnswer()?.right')) === false);
 
@@ -4322,17 +4347,17 @@ await step('首页答题记录：显示对局详情并移除归档入口', async
   if (!await waitGone('下一题')) throw new Error('最后一题不应还能往后翻');
   await clickLabel('上一题');
   verifyAnswerOption(await waitPaint('1 / 2'), '正确答案 · 你的选择', '实现');
-  await clickLabel('×');
+  await clickLabel('返回');
   if (!await waitFor(row) || !await waitGone('作答详情窗口')) throw new Error('点击关闭后没有返回对局列表');
   await clickLabel(otherRow);
   const latest = await waitPaint('第 101 / 101 次作答');
   verifyAnswerOption(latest, '正确答案 · 你的选择', '放弃');
-  if (!latest.some(row => row.value === '累计答错 1 次') || !await waitGone('下一题')) {
+  if (!latest.some(row => row.value === '本局答错 1 次') || !await waitGone('下一题')) {
     throw new Error('跨页重答未归并为一题，或首答错次丢失');
   }
   await clickLabel('上一次作答');
   await waitPaint('第 100 / 101 次作答');
-  await clickLabel('×');
+  await clickLabel('返回');
   if (!await waitFor(otherRow)) throw new Error('关闭详情后没有返回对局列表');
 
   // 相同题号，不同来源题库；用模拟的题库响应验证不会从当前英语库误读答案。
@@ -4375,6 +4400,7 @@ await step('首页答题记录：显示对局详情并移除归档入口', async
     if (!ready) throw new Error('原题库作答未同步');
     await clickLabel('答题记录');
     const openSourceDetail = async () => {
+      if (await waitFor('测试记录', 2000)) await clickLabel('测试记录');
       if (!await waitFor(sourceRow)) throw new Error('原题库作答没有出现在列表');
       await clickLabel(sourceRow);
       if (!await waitFor('作答详情窗口')) throw new Error('没有打开原题库作答明细');
@@ -4384,7 +4410,7 @@ await step('首页答题记录：显示对局详情并移除归档入口', async
     verifyAnswerOption(original, '正确答案', '原题库正确项');
     verifyAnswerOption(original, '你的选择', '原题库所选项');
     if (!original.some(row => row.value === '原题库题干')) throw new Error('没有按原题库查看题目');
-    await clickLabel('×');
+    await clickLabel('返回');
     await clickLabel('×');
     if (!await waitGone('答题记录遮罩')) throw new Error('未关闭答题记录抽屉');
     await evalJs('window.__reviewSourceAvailable = false');

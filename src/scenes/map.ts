@@ -1,14 +1,16 @@
 import { g, onViewportResize, viewport, VW, withContext } from '../gfx/canvas';
-import { CARD_PAPER, MAP } from '../gfx/theme';
+import { CARD_PAPER, MAP, withAlpha } from '../gfx/theme';
+import { compassRose, locationPin, routePrint } from '../gfx/art/route';
+import { layer, line } from '../gfx/creature-paper';
 import { BTN_H, button, hoverLabel, iconAction, text } from '../gfx/ui';
 import { paperSurface } from '../gfx/foreground';
 import { playBattleSound } from '../gfx/battle-audio';
 import { drawArtIcon } from '../gfx/art/icons';
 import { BOSS_RADIUS, drawBossSeal, drawMapBoss, drawScrollTurn, legendPaper, mapBackdrop,
-  MAP_CURL_BLEED, MAP_PAPER_WIDTH, ROUTE_ICONS, scrollHead } from '../gfx/map-backdrop';
+  MAP_CURL_BLEED, MAP_PAPER_WIDTH, inkRing, scrollHead } from '../gfx/map-backdrop';
 import { reduceMotion } from '../gfx/motion';
 import { consumeDragY, consumeWheel, hover, onClick } from '../input';
-import { FOES, NODE_META } from '../core/model';
+import { FOES, NODE_META, stageOf } from '../core/model';
 import { G } from '../core/infra';
 import { MAP_COLS, availableNodes } from '../core/map';
 import { enterNode, runSaveFailed } from '../core/journey';
@@ -23,7 +25,7 @@ const ABOVE_BOSS = 290;
 const COL_GAP = 170;
 const ROUTE_CENTER = VW / 2;
 const LEGEND = ['event', 'shop', 'rest', 'fight', 'elite'] as const satisfies readonly NodeType[];
-const LEGEND_SIZE = { w: 268, h: 386 };
+const LEGEND_SIZE = { w: 268, h: 410 };
 
 function mapLayout({ y, w, h }: typeof viewport) {
   const paperWidth = Math.min(1520, Math.round(w * (MAP_PAPER_WIDTH / VW)));
@@ -47,9 +49,9 @@ type NodePlacement = { x: number; dy: number };
 type MapMarker = { node: MapNode; x: number; y: number; open: boolean; current: boolean; passed: boolean };
 type RouteState = 'future' | 'open' | 'walked' | 'passed';
 const ROUTE_STYLE: Record<RouteState, { color: string; alpha: number; width: number }> = {
-  future: { color: MAP.ink, alpha: 0.65, width: 2.4 },
-  open: { color: MAP.open, alpha: 1, width: 4 },
-  walked: { color: MAP.inkStrong, alpha: 1, width: 3 },
+  future: { color: MAP.ink, alpha: .74, width: 2.8 },
+  open: { color: MAP.open, alpha: 1, width: 4.5 },
+  walked: { color: '#2b5855', alpha: 1, width: 4 },
   passed: { color: MAP.ink, alpha: 0.3, width: 2.1 },
 };
 
@@ -122,7 +124,7 @@ function updateCam(dt: number, followRow: number, range: number, preview: boolea
     camManual = false;
   }
   const drag = consumeDragY();
-  if (G.panel.k !== 'none' && !(preview && G.panel.k === 'reward')) return;
+  if (G.panel.k !== 'none' && !(preview && ['reward', 'rest', 'shop', 'event'].includes(G.panel.k))) return;
   const wheel = consumeWheel();
   if (wheel || drag) {
     const next = Math.max(0, Math.min(range, cam + drag / ROW_GAP - wheel / (ROW_GAP * 1.2)));
@@ -183,13 +185,24 @@ function layoutGraph(preview: boolean, current: string | undefined) {
   routeInk.clearRect(0, 0, routes.width, routes.height);
   routeInk.setTransform(INK_SCALE, 0, 0, INK_SCALE, -layout.route.x * INK_SCALE, 0);
   withContext(routeInk, () => {
+    g.textBaseline = 'middle';
+    compassRose(layout.route.x + 62, paperHeight - 76);
+    const caption = G.practice && !G.practice.study ? '主题复习' : stageOf(G.stage).name;
+    text(caption, ROUTE_CENTER, 80, { size: 32, weight: 700, align: 'center', color: MAP.inkStrong });
+    if (boss) text(boss.name, ROUTE_CENTER, 115, { size: 21, align: 'center', color: MAP.inkStrong });
+    if (!preview && !current) {
+      layer(ROUTE_CENTER, paperHeight - 69, 0, () => {
+        line('M-178 0H-98L-91 -5L-84 0L-91 5L-98 0 M178 0H98L91 -5L84 0L91 5L98 0', MAP.ink, 1.6);
+        text('选择起点', 0, 0, { size: 24, weight: 700, color: MAP.open, align: 'center' });
+      });
+    }
     for (let r = 0; r < rows.length - 1; r++) {
       for (const from of rows[r]) {
         for (const i of from.node.next) {
           const to = rows[r + 1][i];
           const state = from.current && to.open ? 'open'
             : visited(from.node) && visited(to.node) ? 'walked'
-            : to.node.r <= lastVisited ? 'passed' : 'future';
+            : from.passed || to.node.r <= lastVisited ? 'passed' : 'future';
           drawPath(from, to, state);
         }
       }
@@ -220,18 +233,21 @@ export function drawMap(closePreview?: () => void) {
       const { x, node } = marker;
       const y = marker.y + paperTop;
       const name = (node.type === 'boss' && boss?.name) || NODE_META[node.type].k;
+      if (node.type === 'boss' && !marker.current && !marker.open) continue;
       const label = marker.current ? `当前位置 · ${name}` : marker.open ? `可前往 · ${name}` : name;
-      const offset = node.type === 'boss' ? markerPad(node.type) : 35;
-      tooltip = { label, x, y: y < layout.route.top + offset + 40 ? y + offset : y - offset - 38 };
+      const offset = node.type === 'boss' ? markerPad(node.type) : 39;
+      tooltip = { label, x, y: node.type === 'boss' || y < layout.route.top + offset + 40 ? y + offset : y - offset - 38 };
     }
   }
   g.restore();
 
-  drawLegend();
+  drawLegend(preview);
   if (closePreview) {
     // 路线图是整屏场景而不是面板，退出用带字的按钮而不是图标；高度仍走全站的 44。
     const x = layout.paper.x + 24, y = layout.bottom - 121, w = 184, h = BTN_H;
-    button(x, y, w, h, G.panel.k === 'reward' ? '返回奖励' : '返回战斗', 'primary', { mark: 'back' });
+    const target = G.screen === 'rest' ? '营地' : G.screen === 'shop' ? '商店' : G.screen === 'event' ? '事件'
+      : G.panel.k === 'reward' ? '奖励' : '战斗';
+    button(x, y, w, h, '返回' + target, 'primary', { mark: 'back' });
     onClick(x, y, w, h, closePreview, '关闭路线图');
   }
   if (camManual && Math.abs(cam - focus) > 0.01) {
@@ -259,28 +275,22 @@ function drawPath(a: MapMarker, b: MapMarker, state: RouteState) {
   g.save();
   g.beginPath();
   g.moveTo(x1, y1);
-  const bend = Math.min(14, (length - start - end) * 0.12) * Math.sign(dx);
-  g.quadraticCurveTo((x1 + x2) / 2 - dy * bend, (y1 + y2) / 2 + dx * bend, x2, y2);
+  const span = length - start - end;
+  const bend = Math.min(22, span * .18) * (a.node.col % 2 ? 1 : -1);
+  g.bezierCurveTo(x1 + dx * span * .34 - dy * bend, y1 + dy * span * .34 + dx * bend,
+    x2 - dx * span * .29 + dy * bend * .55, y2 - dy * span * .29 - dx * bend * .55, x2, y2);
+  const { color, width, alpha } = ROUTE_STYLE[state];
   g.lineCap = 'round';
-  g.strokeStyle = ROUTE_STYLE[state].color;
-  g.globalAlpha = ROUTE_STYLE[state].alpha;
-  g.lineWidth = ROUTE_STYLE[state].width;
-  g.setLineDash([6, 7]);
+  g.strokeStyle = color;
+  g.globalAlpha = alpha * .13;
+  g.lineWidth = width + 4;
+  g.stroke();
+  g.globalAlpha = alpha;
+  g.lineWidth = width;
+  if (state === 'future' || state === 'passed') g.setLineDash([7, 7, 3, 7]);
+  if (state === 'open') g.setLineDash([10, 6]);
   g.stroke();
   g.restore();
-}
-
-function circleNote(color: string) {
-  g.strokeStyle = color;
-  g.lineCap = 'round';
-  g.lineWidth = 4.5;
-  g.beginPath();
-  g.ellipse(0, 0, 28, 26, -0.2, -0.9, 5.1);
-  g.stroke();
-  g.lineWidth = 1.8;
-  g.beginPath();
-  g.ellipse(-1, 1, 30, 24, 0.15, 2, 5.5);
-  g.stroke();
 }
 /** 复用印好的章，当前位置仍按本帧的滚动量和鼠标坐标计算。 */
 function drawMarker(marker: MapMarker, boss: FoeTpl | undefined) {
@@ -323,29 +333,37 @@ function markerImage(type: NodeType, state: 'current' | 'visited' | 'open' | 'pl
   const marked = state !== 'plain';
   withContext(ctx, () => {
     if (isBoss) {
-      g.globalAlpha = marked || hot ? 0.94 : 0.66;
-      drawBossSeal(state === 'open' ? MAP.open : MAP.ink);
-      g.globalAlpha = marked || hot ? 1 : 0.84;
-      if (boss) drawMapBoss(boss, 0, 0);
+      g.globalAlpha = marked || hot ? 1 : .66;
+      drawBossSeal(state === 'open' ? MAP.open : current ? '#2b5855' : MAP.ink);
+      g.globalAlpha = marked || hot ? 1 : .84;
+      if (boss) drawMapBoss(boss, 0, 0, marked);
       else drawArtIcon('crown', 0, 0, 142, MAP.inkStrong);
       return;
     }
-    if (current || state === 'visited') circleNote(MAP.inkStrong);
-    const size = hot ? 46 : state === 'open' ? 40 : 34;
-    const icon = ROUTE_ICONS[type];
-    if (state === 'open' || hot) {
-      for (let i = 0; i < 12; i++) {
-        const angle = i * Math.PI / 6, radius = hot ? 4 : 3;
-        drawArtIcon(icon, Math.cos(angle) * radius, Math.sin(angle) * radius, size, CARD_PAPER.backInk);
+    const open = state === 'open';
+    const color = open ? MAP.open : '#2b5855';
+    if (marked || hot) {
+      g.fillStyle = hot ? '#fce9b8' : current ? '#aec3aa' : '#ead6aa';
+      g.beginPath();
+      g.arc(0, 0, hot ? 30 : 27, 0, Math.PI * 2);
+      g.fill();
+      if (marked) {
+        inkRing(0, 0, 29, 28, color, current || open ? 4 : 2);
+        if (open || current) inkRing(0, 0, 32, 31, withAlpha(color, .68), 1.4);
       }
     }
-    drawArtIcon(icon, 0, 0, size, state === 'open' ? MAP.open : marked || hot ? MAP.inkStrong : MAP.ink);
+    routePrint(type, hot ? 1.19 : marked ? 1.03 : .92);
+    if (current) layer(20, -23, .23, locationPin, .88, .88);
+    if (state === 'visited') {
+      line('M10 19L17 26L30 10', MAP.sheetTop, 8);
+      line('M10 19L17 26L30 10', color, 5);
+    }
   });
   markerImages.set(key, image);
   return image;
 }
 
-function drawLegend() {
+function drawLegend(preview: boolean) {
   const { x, y, w, h } = layout.legend;
   const pad = 48;
   if (!legend) {
@@ -358,6 +376,15 @@ function drawLegend() {
     withContext(ctx, paintLegend);
   }
   g.drawImage(legend, x - pad, y - pad, legend.width / 2, legend.height / 2);
+  const keyY = y + h - 75;
+  if (preview) {
+    text('路线预览', x + w / 2, keyY, { size: 21, weight: 600, color: MAP.ink, align: 'center' });
+  } else {
+    layer(x + 48, keyY - 3, 0, locationPin, .78, .78);
+    text('当前', x + 70, keyY, { size: 20, weight: 600, color: '#234340' });
+    inkRing(x + 157, keyY, 14, 14, MAP.open, 3.2);
+    text('可选', x + 179, keyY, { size: 20, weight: 600, color: MAP.open });
+  }
 }
 
 function paintLegend() {
@@ -394,11 +421,12 @@ function paintLegend() {
   g.fillStyle = lip;
   g.fill(new Path2D(`M-20 ${h - 12} Q-19 ${h - 27} 1 ${h - 26} Q123 ${h - 30} ${w - 26} ${h - 25}
     C${w - 9} ${h - 25} ${w - 22} ${h} ${w - 7} ${h - 1} L5 ${h - 2} Q-9 ${h - 3} -11 ${h - 14}Z`));
-  text('图例', w / 2, 43, { size: 32, align: 'center', color: MAP.inkStrong });
+  g.lineJoin = 'round';
+  line('M30 300H238', withAlpha(MAP.ink, .52), 1.4);
   LEGEND.forEach((type, index) => {
-    const cy = 101 + 53 * index;
-    drawArtIcon(ROUTE_ICONS[type], 65, cy, 39, MAP.inkStrong);
-    text(NODE_META[type].k, 110, cy, { size: 28, color: MAP.inkStrong });
+    const cy = 47 + 54 * index;
+    layer(78, cy, 0, () => routePrint(type, 1.03));
+    text(NODE_META[type].k, 133, cy, { size: 25, weight: 600, color: MAP.inkStrong });
   });
   g.restore();
 }

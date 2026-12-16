@@ -1,6 +1,6 @@
 import { POWER_BY_ID } from '../core/model';
 import type { PowerId } from '../core/model';
-import { drawPowerIcon } from '../gfx/art/powers';
+import { drawPowerIcon, relicTint } from '../gfx/art/powers';
 import { g, viewport } from '../gfx/canvas';
 import { paperSurface } from '../gfx/foreground';
 import { ARCHIVE, C, FONT_TITLE, font } from '../gfx/theme';
@@ -68,7 +68,10 @@ export function drawRelicStrip(ids: readonly PowerId[], left: number, top: numbe
   const scope = relicSpent(relic) || RELIC_SCOPE[relic.scope];
   const cx = x + SIZE / 2;
   const offset = SIZE + 10;
-  const right = cx + offset + PREVIEW_WIDTH <= viewport.x + viewport.w - 12;
+  // 优先向外侧展开，保护战斗中央的待出牌区。边缘不足时翻到另一侧。
+  const roomLeft = cx - viewport.x;
+  const need = offset + PREVIEW_WIDTH + 12;
+  const right = roomLeft < need || (roomLeft >= viewport.w / 2 && viewport.w - roomLeft >= need);
   const leftEdge = right ? cx + offset : cx - offset - PREVIEW_WIDTH;
 
   g.save();
@@ -77,14 +80,14 @@ export function drawRelicStrip(ids: readonly PowerId[], left: number, top: numbe
   const height = 48 + lines.length * 24;
   const rows = Math.ceil(ids.length / columns);
   const topEdge = Math.max(top + rows * (SIZE + GAP) + 4, y + DROP);
-  paperSurface(leftEdge, topEdge, PREVIEW_WIDTH, height, ARCHIVE.panel, true, relic.color);
+  paperSurface(leftEdge, topEdge, PREVIEW_WIDTH, height, ARCHIVE.panel, true, relicTint(id));
   text(relic.name, leftEdge + PREVIEW_INSET, topEdge + 22,
     { size: 19, family: FONT_TITLE, weight: 700, color: C.gold, maxW: 132 });
   text(scope, leftEdge + PREVIEW_WIDTH - PREVIEW_INSET, topEdge + 22,
-    { size: 14, align: 'right', color: relic.color });
+    { size: 14, align: 'right', color: relicTint(id) });
   g.fillStyle = ARCHIVE.edge;
   g.fillRect(leftEdge + PREVIEW_INSET, topEdge + 38, PREVIEW_WIDTH - PREVIEW_INSET * 2, 1);
   lines.forEach((line, i) => text(line, leftEdge + PREVIEW_INSET, topEdge + 57 + i * 24, { size: 17, color: C.ink }));
   g.restore();
-  return { cx, y: topEdge, title: relic.name, color: relic.color, detail: `${scope} · ${relic.card}` };
+  return { cx, y: topEdge, title: relic.name, color: relicTint(id), detail: `${scope} · ${relic.card}` };
 }

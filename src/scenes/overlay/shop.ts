@@ -4,17 +4,19 @@ import { G } from '../../core/infra';
 import { browseShop, buyShopOffer, leaveShop, shopOfferBlocker } from '../../core/journey';
 import { POWER_BY_ID } from '../../core/model';
 import type { Panel, PowerId, ShopOffer } from '../../core/model';
-import { drawArtIcon } from '../../gfx/art/icons';
+import { hudMark } from '../../gfx/art/run-hud';
+import { controlFace } from '../../gfx/controls';
 import { playBattleSound } from '../../gfx/battle-audio';
-import { g, VH, VW } from '../../gfx/canvas';
+import { g, VH, viewport, VW, wrapText } from '../../gfx/canvas';
 import { clamp01, easeOut } from '../../gfx/geom';
 import { advanceHover, drawStopArrival, reduceMotion } from '../../gfx/motion';
-import { C, font, FONT_NUM, FONT_TITLE } from '../../gfx/theme';
-import { action, BTN_H, cutRule, drawCard, drawHoverDetail, text } from '../../gfx/ui';
+import { C, font, FONT_NUM, FONT_TITLE, PRINT, withAlpha } from '../../gfx/theme';
+import { action, BTN_H, cutRule, drawCard, text } from '../../gfx/ui';
 import { hover, inputScope, onClick } from '../../input';
-import { drawPowerIcon } from '../../gfx/art/powers';
+import { drawPowerIcon, relicTint } from '../../gfx/art/powers';
 import { drawShopkeeper } from '../interlude-illustration';
-import { box, heading, hint, PANEL_W } from './common';
+import { hint, PANEL_W } from './common';
+import { legend, workbench } from './workbench';
 import { RELIC_SCOPE } from './relics';
 
 let activeShop: Extract<Panel, { k: 'shop' }> | undefined;
@@ -33,10 +35,17 @@ export function drawShopScene(shop: Extract<Panel, { k: 'shop' }>, t: number, dt
   }
   shelfProgress = reduceMotion() ? Number(shop.browsing)
     : clamp01(shelfProgress + dt / (shop.browsing ? .36 : .27) * (shop.browsing ? 1 : -1));
-  drawShopkeeper(t, dt, t - enteredAt, !shop.browsing && shelfProgress === 0 ? openShelf : undefined);
+  const counterY = drawShopkeeper(t, dt, t - enteredAt, !shop.browsing && shelfProgress === 0 ? openShelf : undefined);
   drawStopArrival('shop', () => {
     if (shelfProgress === 0) {
-      action(VW - 280, 697, 208, BTN_H, '离开商店', leaveShop, 'ghost');
+      const tall = viewport.h > viewport.w;
+      const top = Math.min(counterY + (tall ? 110 : 60), viewport.y + viewport.h - (tall ? 360 : 185));
+      const w = tall ? 536 : 262;
+      action((VW - w) / 2, top, w, tall ? 122 : 60, '查看商品', openShelf, 'primary',
+        { mark: tall ? undefined : 'shop', size: tall ? 46 : 24 });
+      const back = tall ? 380 : 188;
+      action((VW - back) / 2, top + (tall ? 178 : 113), back, tall ? 102 : BTN_H, '离开商店', leaveShop, 'ghost',
+        { mark: tall ? undefined : 'forward', size: tall ? 39 : 20, floating: true });
       return;
     }
 
@@ -50,18 +59,16 @@ export function drawShopScene(shop: Extract<Panel, { k: 'shop' }>, t: number, dt
 }
 
 function drawShop(p: Extract<Panel, { k: 'shop' }>, dt: number) {
-  const w = PANEL_W.stage, h = 644, pad = 36;
+  const w = PANEL_W.stage, h = 574, pad = 36;
   const x = (VW - w) / 2, y = (VH - h) / 2;
   const left = x + pad;
   const right = x + w - pad;
-  box(x, y, w, h, null, null);
-  heading('商店', x, y + 52, undefined, undefined, { inset: pad, exit: null });
-  drawArtIcon('coin', right - 82, y + 52, 24, C.gold);
-  text(String(G.gold), right, y + 52, { size: 24, family: FONT_NUM, color: C.gold, weight: 600, align: 'right' });
-  cutRule(left, y + 88, w - pad * 2, C.lineHi, 0.6);
+  workbench(x, y, w, h, '商店', 'shop', { pad, exit: null });
+  hudMark('coin', right - 24 - String(G.gold).length * 15, y + 44, .95);
+  text(String(G.gold), right, y + 45, { size: 24, family: FONT_NUM, color: C.numRule, weight: 600, align: 'right' });
 
-  const cardW = 744, relicW = 366, relicX = right - relicW;
-  const gap = 18, cy = y + 160;
+  const cardW = 744, relicW = 350, relicX = right - relicW;
+  const gap = 18, cy = y + 158;
   const stock = p.offers.map((offer, i) => ({ offer, i }));
   const cards = stock.filter(entry => entry.offer.k === 'card');
   const relics = stock.filter(entry => entry.offer.k === 'relic');
@@ -69,24 +76,29 @@ function drawShop(p: Extract<Panel, { k: 'shop' }>, dt: number) {
   const cw = Math.min(214, (cardW - gap * (cardCols - 1)) / cardCols);
   const ch = Math.min(292, cw / 0.74);
   const start = left + (cardW - cards.length * (cw + gap) + gap) / 2;
-  text('知识卡', left, y + 112, { size: 17, color: C.ink2, family: FONT_TITLE, weight: 600 });
-  text('宝物', relicX, y + 112, { size: 17, color: C.ink2, family: FONT_TITLE, weight: 600 });
+  legend('知识卡', left, y + 109, cardW);
+  legend('宝物', relicX, y + 109, relicW);
+  const cardY = cy + (292 - ch) / 2;
+  const split = relicX - (relicX - left - cardW) / 2;
+  g.fillStyle = withAlpha(PRINT.brass, .3);
+  g.fillRect(split, y + 106, 1, h - 210);
+  let blocked: number | undefined;
   if (!cards.length) {
     text('没有可购买的知识卡。', left + cardW / 2, cy + ch / 2,
       { size: 17, color: C.dim, align: 'center' });
   }
   cards.forEach(({ offer, i }, j) => {
     const cx = start + j * (cw + gap);
-    const { preview, lit } = product(offer, i, cx, cw, ch);
+    const { preview, lit } = product(offer, i, cx, cardY, cw, ch);
     const scale = 1 + preview * 0.1;
     g.save();
     if (offer.sold) g.globalAlpha *= 0.42;
-    g.translate(cx + cw / 2, cy + ch);
+    g.translate(cx + cw / 2, cardY + ch);
     g.scale(scale, scale);
     drawCard(-cw / 2, -ch, cw, ch, defOf(offer.id), planStrike(offer.id, { noBoost: true }), { highlighted: lit });
     g.restore();
   });
-  let relicHover: PowerId | undefined;
+  let detail = relics.find(({ offer }) => !offer.sold)?.offer;
   if (!relics.length) text('没有新的宝物。', relicX + relicW / 2, cy + 28, {
     size: 17, color: C.dim, align: 'center',
   });
@@ -94,56 +106,67 @@ function drawShop(p: Extract<Panel, { k: 'shop' }>, dt: number) {
   const tileW = (relicW - 12 * (relicCols - 1)) / relicCols;
   relics.forEach(({ offer, i }, j) => {
     const rx = relicX + j * (tileW + 12);
-    const { hoverItem, preview, lit } = product(offer, i, rx, tileW, 80);
+    const { hoverItem, preview, lit } = product(offer, i, rx, cy, tileW, 113);
     const relic = POWER_BY_ID[offer.id];
-    const size = 54 + preview * 12;
+    const size = 80 + preview * 12;
     g.save();
-    if (offer.sold) g.globalAlpha *= 0.42;
-    drawPowerIcon(rx + (tileW - size) / 2, cy + 54 - size, size, offer.id as PowerId);
-    text(relic.name, rx + tileW / 2, cy + 69, {
-      size: 15, family: FONT_TITLE, weight: 600, align: 'center', maxW: tileW - 2,
-      color: offer.sold ? C.dim : lit ? C.gold : relic.color,
+    if (offer.sold) g.globalAlpha *= .42;
+    drawPowerIcon(rx + (tileW - size) / 2, cy + 76 - size, size, offer.id as PowerId);
+    text(relic.name, rx + tileW / 2, cy + 96, {
+      size: 17, family: FONT_TITLE, weight: 600, align: 'center', maxW: tileW - 2,
+      color: offer.sold ? C.dim : lit ? C.numRule : relicTint(relic.id),
     });
     g.restore();
-    if (hoverItem && !offer.sold) relicHover = offer.id as PowerId;
+    if (hoverItem) detail = offer;
   });
-  cutRule(left, y + 564, w - pad * 2, C.lineHi, 0.4);
-  if (p.notice) hint(p.notice, left, y + 600, true, right - left - 224);
-  action(right - 172, y + 578, 172, BTN_H, '返回商人', () => browseShop(false), 'ghost', { size: 18 });
 
-  if (relicHover) {
-    const relic = POWER_BY_ID[relicHover];
-    drawHoverDetail({ cx: relicX + relicW / 2, y: cy + 86 + BTN_H + 8,
-      title: relic.name, detail: RELIC_SCOPE[relic.scope] + '\n' + relic.card, color: relic.color });
+  if (detail) {
+    const relic = POWER_BY_ID[detail.id];
+    const dy = y + 341;
+    cutRule(relicX, dy, relicW, PRINT.brass);
+    text(relic.name, relicX + 8, dy + 30, { size: 20, color: PRINT.parchment, weight: 700 });
+    text(RELIC_SCOPE[relic.scope], right - 6, dy + 30, { size: 15, color: C.ink2, align: 'right' });
+    g.font = font(17);
+    wrapText(relic.card, relicW - 24).forEach((row, i) => {
+      text(row, relicX + 8, dy + 64 + i * 26, { size: 17, color: C.ink });
+    });
   }
+  cutRule(left, y + h - 84, w - pad * 2, PRINT.brass);
+  if (blocked) hint(`还差 ${blocked} 金币`, left, y + h - 44);
+  else if (p.notice) hint(p.notice, left, y + h - 44, true, right - left - 224);
+  action(right - 172, y + h - 66, 172, BTN_H, '返回商人', () => browseShop(false), 'ghost', { size: 18, mark: 'back' });
 
   // 商品和标价共享悬停状态，缩放时只让商品从底边向上展开。
-  function product(offer: ShopOffer, i: number, x: number, width: number, height: number) {
+  function product(offer: ShopOffer, i: number, x: number, top: number, width: number, height: number) {
     const card = offer.k === 'card';
-    const bottom = cy + height;
-    const priceTop = bottom + (card ? 8 : 6);
-    const growW = card ? width * 0.1 : 0;
-    const growH = card ? height * 0.1 : 12;
+    const priceTop = top + height + 8;
+    const growW = card ? width * .1 : 0;
+    const growH = card ? height * .1 : 12;
     const last = previews.get(offer) ?? 0;
-    const hoverItem = hover(x - growW * last / 2, cy - growH * last, width + growW * last,
-      priceTop + BTN_H - cy + growH * last);
+    const hoverItem = hover(x - growW * last / 2, top - growH * last, width + growW * last,
+      priceTop + BTN_H - top + growH * last);
     const preview = offer.sold ? 0 : advanceHover(last, hoverItem, dt);
     previews.set(offer, preview);
     const block = shopOfferBlocker(offer);
     const lit = hoverItem && !block;
-    const cx = x + width / 2, mid = priceTop + BTN_H / 2;
+    const cx = x + width / 2;
+    const tagW = Math.min(width - 4, 140);
+    const tag = controlFace(cx - tagW / 2, priceTop + 3, tagW, 38,
+      block ? 'disabled' : 'primary', lit);
+    const mid = tag + 19;
+    if (block === 'gold' && hoverItem) blocked = offer.price - G.gold;
     if (block && block !== 'gold') {
       text(unavailable[block], cx, mid, { size: 16, color: C.dim, weight: 600, align: 'center', maxW: width });
     } else {
       const amount = String(offer.price);
-      const ink = block === 'gold' ? C.red : C.gold;
+      const ink = block === 'gold' ? C.numDmg : PRINT.ink;
       g.save();
       g.translate(cx, mid);
       const scale = block ? 1 : 1 + preview * 0.1;
       g.scale(scale, scale);
       g.font = font(20, 600, FONT_NUM);
       const left = -(g.measureText(amount).width + 26) / 2;
-      drawArtIcon('coin', left + 10, 0, 20, ink);
+      hudMark('coin', left + 9, 0, .68);
       text(amount, left + 26, 0, { size: 20, weight: 600, color: ink, family: FONT_NUM });
       g.restore();
     }
@@ -152,8 +175,8 @@ function drawShop(p: Extract<Panel, { k: 'shop' }>, dt: number) {
         if (G.panel === p && p.browsing && p.offers[i] === offer && buyShopOffer(i)) playBattleSound('purchase');
       };
       onClick(x, priceTop, width, BTN_H, buy, card ? '购买' : '购买宝物', i);
-      onClick(x - growW * preview / 2, cy - growH * preview, width + growW * preview,
-        priceTop - cy + growH * preview, buy, card ? '商店卡牌' : '商店宝物', i, 'pointer', undefined, offer);
+      onClick(x - growW * preview / 2, top - growH * preview, width + growW * preview,
+        priceTop - top + growH * preview, buy, card ? '商店卡牌' : '商店宝物', i, 'pointer', undefined, offer);
     }
     return { hoverItem, preview, lit };
   }

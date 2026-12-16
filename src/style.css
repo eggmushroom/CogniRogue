@@ -38,7 +38,7 @@ canvas {
 
 .game-text-field::placeholder { color: var(--game-field-placeholder); }
 /* clip-path 会连外轮廓一起裁掉，焦点圈改用内描边，贴着外框走。 */
-.game-text-field:focus { outline: none; box-shadow: inset 0 0 0 1px var(--game-field-focus); }
+.game-text-field:focus { outline: 2px solid var(--game-field-focus); outline-offset: -3px; }
 
 .game-backdrop,
 .game-scene-layer {
@@ -93,7 +93,7 @@ canvas {
     0.5px calc(var(--editor-k) * 0.4)
   );
   box-sizing: border-box;
-  width: min(44rem, calc(100vw - 2rem));
+  width: min(56rem, calc(100vw - 2rem));
   max-height: calc(100dvh - 2rem);
   padding: 0;
   overflow: hidden;
@@ -114,31 +114,31 @@ canvas {
   gap: 16px;
   align-items: center;
   justify-content: space-between;
-  padding: 18px 0 14px;
-  margin-inline: 24px;
+  padding: 14px 0 12px;
+  margin-inline: 30px;
   border-bottom: 1px solid var(--editor-frame);
 }
 .question-editor h2 {
   --editor-k: 9px;
   box-sizing: border-box;
   margin: 0;
-  padding: 3px 14px 5px;
+  padding: 2px 16px 3px;
   background: var(--editor-label);
   color: var(--editor-primary-ink);
   border: 1px solid var(--editor-label-edge);
   border-bottom-width: 2px;
   clip-path: var(--editor-cut);
-  font: 700 26px/1.25 var(--editor-font-title);
+  font: 700 22px/1.25 var(--editor-font-title);
 }
 .question-editor-body {
   overflow: auto;
-  padding: 16px 24px 24px;
+  padding: 16px 30px 24px;
   overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-color: var(--editor-edge) transparent;
 }
 .question-editor form { display: grid; gap: 12px; min-width: 0; }
-.question-editor label { display: grid; gap: 4px; min-width: 0; color: var(--editor-muted); }
+.question-editor label { display: grid; gap: 4px; min-width: 0; color: var(--editor-ink2); }
 .question-editor-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .question-editor-settings { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: end; }
 .question-editor-settings select { min-width: 96px; }
@@ -158,13 +158,13 @@ canvas {
   height: 24px;
   margin: 0;
   background: var(--editor-field);
-  border: 1px solid var(--editor-button-edge);
+  border: 1px solid var(--editor-field-edge);
   border-radius: 0;
   clip-path: var(--editor-cut);
   cursor: pointer;
 }
 .question-editor input[type=checkbox]:checked {
-  background: var(--editor-gold-soft);
+  background: var(--editor-selected);
   border-color: var(--editor-gold);
 }
 .question-editor input[type=checkbox]:checked::before {
@@ -182,13 +182,22 @@ canvas {
   padding: 6px 12px;
   background: var(--editor-field);
   color: var(--editor-ink);
-  border: 1px solid var(--editor-button-edge);
+  border: 1px solid var(--editor-field-edge);
   border-radius: 0;
   clip-path: var(--editor-cut);
   font: inherit;
 }
 /* 文本框跟着内容长高：原生 resize 抓手和切角外框不是一套语言，去掉。 */
-.question-editor textarea { width: 100%; resize: none; field-sizing: content; }
+.question-editor textarea {
+  width: 100%;
+  resize: none;
+  field-sizing: content;
+}
+.question-editor :is(textarea, select):hover { border-color: var(--editor-button-hover-edge); }
+@media (max-width: 660px) {
+  .question-editor-options { grid-template-columns: 1fr; }
+  .question-editor-body { padding-inline: 16px; }
+}
 /* 下拉换成自绘箭头，颜色取 theme 的 dim。 */
 .question-editor select {
   appearance: none;
@@ -198,12 +207,16 @@ canvas {
   background-repeat: no-repeat;
 }
 .question-editor button, .question-editor summary { cursor: pointer; }
-.question-editor button { font-weight: 600; }
+.question-editor button {
+  --editor-down: var(--editor-button-down);
+  background: var(--editor-button);
+  border-color: var(--editor-button-edge);
+  font-weight: 600;
+}
 .question-editor button:not(:disabled):hover {
   background: var(--editor-raised);
   border-color: var(--editor-button-hover-edge);
 }
-.question-editor button:disabled { opacity: .65; cursor: wait; }
 /* 控件都被 clip-path 裁过，焦点圈只能画在里面。 */
 .question-editor :is(textarea, select, input, button, summary):focus-visible {
   outline: 2px solid var(--editor-gold);
@@ -221,9 +234,9 @@ canvas {
   line-height: 1;
 }
 .question-editor .question-editor-close:not(:disabled):hover {
-  background: var(--editor-raised);
-  border-color: var(--editor-button-hover-edge);
-  color: var(--editor-ink);
+  --editor-down: var(--editor-danger-down);
+  background: var(--editor-danger-hover);
+  color: var(--editor-red);
 }
 .question-editor-actions {
   display: flex;
@@ -233,28 +246,35 @@ canvas {
   padding-top: 12px;
   border-top: 1px solid var(--editor-frame);
 }
-/* 主按钮和画布的 primary 同构：卡纸面 + 卡纸边 + 3px 垫层。 */
 .question-editor .question-editor-save {
   margin-inline-start: auto;
   background: var(--editor-primary);
   color: var(--editor-primary-ink);
   border-color: var(--editor-primary-edge);
-  border-bottom: 3px solid var(--editor-primary-under);
+  --editor-down: var(--editor-primary-down);
   font-family: var(--editor-font-title);
 }
 .question-editor .question-editor-save:not(:disabled):hover {
   background: var(--editor-primary-hover);
-  border-color: var(--editor-primary-edge);
 }
 /* 危险按钮和画布的 danger 同构：深色填充 + 红描边，不是透明底红字。 */
 .question-editor .question-editor-disable {
+  --editor-down: var(--editor-danger-down);
   background: var(--editor-danger);
   color: var(--editor-red);
   border-color: var(--editor-danger-edge);
 }
 .question-editor .question-editor-disable:not(:disabled):hover {
   background: var(--editor-danger-hover);
-  border-color: var(--editor-danger-hover-edge);
+}
+.question-editor button:not(:disabled):hover:active {
+  background: var(--editor-down);
+}
+.question-editor button:disabled {
+  background: var(--editor-disabled);
+  border-color: var(--editor-disabled-edge);
+  color: var(--editor-disabled-ink);
+  cursor: wait;
 }
 .question-editor details {
   --editor-k: 10px;

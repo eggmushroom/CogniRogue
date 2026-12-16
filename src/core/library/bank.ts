@@ -2,7 +2,7 @@ import { CATALOG } from '../cards/catalog';
 import { readStore, writeStore } from '../infra/storage';
 import type { Question, QuestionBank } from '../model/types';
 import { QUESTION_FORMAT, parseAnyQuestionBank } from './parse';
-import { deleteRemoteBank, remoteBankData, remoteBanks, remoteDocuments, serviceInfo, type RemoteDocument, type ServiceInfo } from './remote';
+import { deleteRemoteBank, remoteBankData, remoteBanks, remoteDocument, remoteDocuments, serviceInfo, type RemoteDocument, type ServiceInfo } from './remote';
 
 /**
  * 载入的题库，也是唯一允许外部替换的东西。
@@ -207,6 +207,21 @@ export async function readBank(id: string): Promise<BankRead> {
   if (data === undefined) return { ok: false, msg: '服务没有回答，这份题库取不到 —— 服务是不是停了？内置题库不受影响。' };
   const result = parseBank(data.text);
   if (result.ok && data.agentQuestions) result.bank.agentQuestions = data.agentQuestions;
+  // 文档题库按生成完成顺序追加，展示和学习都应跟随原文目录。
+  if (result.ok) {
+    const entries = Object.entries(result.bank.byTopic);
+    if (entries.length > 1 && entries.some(([, pool]) => pool[0]?.topicTitle)) {
+      const plan = (await remoteDocument(id))?.plan;
+      if (plan?.topics?.length) {
+        const rank = new Map(plan.topics.map((topic, i) => [topic.id, i]));
+        const last = plan.topics.length;
+        entries.sort(([a], [b]) => (rank.get(a) ?? last) - (rank.get(b) ?? last));
+        const sorted: QuestionBank['byTopic'] = Object.create(null);
+        for (const [id, pool] of entries) sorted[id] = pool;
+        result.bank.byTopic = sorted;
+      }
+    }
+  }
   return result;
 }
 

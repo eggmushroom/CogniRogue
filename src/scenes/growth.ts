@@ -1,10 +1,16 @@
-import { C, FONT_NUM } from '../gfx/theme';
-import { bar, BTN_H, cutRule, drawCard, action, text } from '../gfx/ui';
+import { ARCHIVE, C, FONT_NUM } from '../gfx/theme';
+import { g } from '../gfx/canvas';
+import { drawArtIcon } from '../gfx/art/icons';
+import { paperFace, paperSurface } from '../gfx/foreground';
+import { hover, onClick } from '../input';
+import { bar, cutRule, drawCard, text } from '../gfx/ui';
 import { GROWTH_TIERS, defOf, growthLevel, rulesStatic } from '../core/cards';
 import { planCardStrike } from '../core/combat/strike';
 import { G } from '../core/infra/state';
 import type { Panel } from '../core/model';
-import { menuFrame, MENU_H, MENU_PAD, MENU_W, MENU_X, MENU_Y } from './overlay/common';
+import { drawExitControl } from './exit-control';
+import { panelExit } from './navigation';
+import { MENU_H, MENU_W, MENU_X, MENU_Y } from './overlay/common';
 
 const baseRules = rulesStatic([]);
 const tiers = GROWTH_TIERS.map(tier => ({
@@ -28,37 +34,62 @@ export function drawGrowth(p: Extract<Panel, { k: 'growth' }>) {
   const x = MENU_X;
   const y = MENU_Y;
   const w = MENU_W;
-  const left = x + MENU_PAD;
-  const contentW = w - 2 * MENU_PAD;
   const progress = growthLevel(p.from?.growth.total);
   const justUnlocked = p.from && growthLevel(p.from.growth.before).level < progress.level;
   const selected = p.level ?? (justUnlocked ? progress.level : progress.next?.level ?? progress.level);
   const tier = tiers[selected - 1];
   const unlocked = progress.level >= selected;
-  menuFrame(x, y, w, MENU_H, '成长档案', { sub: '败北也能获得经验。已解锁的卡牌会进入后续牌局的奖励池。' });
-  drawGrowthMeter(left, y + 168, contentW, progress);
-  cutRule(left, y + 208, contentW, C.lineHi, 0.6);
+  const spine = x + 276, ink = ARCHIVE.ink, right = x + w - 50;
+  const back = panelExit();
+  paperSurface(x, y, w, MENU_H, ARCHIVE.backing, false, ARCHIVE.rim);
+  paperFace(x + 12, y + 12, 268, MENU_H - 24, ARCHIVE.panel, ARCHIVE.rim, 2);
+  paperFace(spine + 4, y + 19, w - 296, MENU_H - 30, '#897558', ARCHIVE.backing, 3);
+  paperFace(spine, y + 12, w - 296, MENU_H - 32, ARCHIVE.paper, ARCHIVE.rim, 2, true);
+  drawExitControl(x, y, w, back);
+  text('成长档案', x + 140, y + 49, { size: 26, weight: 700, color: '#ffe6b7', align: 'center' });
+  text(progress.level ? 'Lv. ' + progress.level : '初始', x + 36, y + 103, { size: 22, weight: 700, color: C.gold });
+  text(progress.xp + ' XP', spine - 26, y + 103, { size: 18, family: FONT_NUM, align: 'right' });
+  bar(x + 36, y + 126, 214, 11, progress.fraction, C.gold);
+  text(progress.next ? '胜负皆可积累经验' : '全部等级已解锁', x + 36, y + 163, { size: 16, color: C.ink2 });
 
-  const tabGap = 12;
-  const tabW = (contentW - (tiers.length - 1) * tabGap) / tiers.length;
+  g.save();
+  g.fillStyle = '#907a55';
+  g.fillRect(x + 65, y + 240, 3, (tiers.length - 1) * 102);
   tiers.forEach(({ level, xp }, i) => {
-    action(left + i * (tabW + tabGap), y + 228, tabW, BTN_H, `Lv. ${level}`,
-      () => { G.panel = { ...p, level }; }, level === selected ? 'primary' : 'ghost',
-      { size: 18, sub: `${xp} XP` });
+    const cy = y + 240 + i * 102, cx = x + 66;
+    const owned = level <= progress.level, active = level === selected;
+    const lit = hover(x + 24, cy - 42, 230, 84);
+    if (lit || active) paperFace(x + 24, cy - 42, 230, 84, active ? ARCHIVE.paper : ARCHIVE.hover, ARCHIVE.rim, 2);
+    const medal = level === progress.level;
+    g.beginPath();
+    g.arc(cx, cy, 26, 0, Math.PI * 2);
+    g.fillStyle = medal ? '#9b4735' : owned ? '#30665c' : '#263435';
+    g.fill();
+    g.lineWidth = 3;
+    g.strokeStyle = owned || active ? '#dcaf6b' : '#75837c';
+    g.stroke();
+    drawArtIcon(medal ? 'crown' : owned ? 'check' : 'lock', cx, cy, 31, owned ? '#ffdb8f' : '#c4c6b7');
+    text('Lv. ' + level, x + 108, cy - 13, { size: 22, weight: 700, color: active ? ink : C.ink });
+    text(xp + ' XP', x + 108, cy + 14, { size: 17, family: FONT_NUM, color: active ? ink : C.ink2 });
+    if (active) drawArtIcon('forward', x + 232, cy, 24, ink);
+    onClick(x + 24, cy - 42, 230, 84, () => { G.panel = { ...p, level }; }, 'Lv. ' + level);
   });
-  text(`Lv. ${selected} · ${tier.cards.length} 张卡牌`, left, y + 300, { size: 15, color: C.ink2 });
-  text(unlocked ? '已加入奖励池' : `还差 ${tier.xp - progress.xp} XP 解锁`, left + contentW, y + 300,
-    { size: 15, color: unlocked ? C.gold : C.dim, align: 'right' });
-
-  const cw = 220;
-  const ch = 324;
-  const gap = 60;
-  const first = x + (w - tier.cards.length * cw - (tier.cards.length - 1) * gap) / 2;
+  for (const dy of [96, 132, 598, 634]) {
+    paperFace(spine - 13, y + dy, 34, 10, '#b27b3c', '#583c26', 2);
+    g.fillStyle = '#f8dc98';
+    g.fillRect(spine - 10, y + dy + 2, 27, 2);
+  }
+  g.restore();
+  const left = spine + 46;
+  text('Lv. ' + selected + '   奖励卡牌', left, y + 78, { size: 30, weight: 700, color: ink });
+  cutRule(left, y + 108, right - left, '#946d42', .72);
+  const color = unlocked ? ARCHIVE.correctInk : ARCHIVE.wrongInk;
+  drawArtIcon(unlocked ? 'check' : 'lock', left + 12, y + 146, 25, color);
+  text(unlocked ? '已加入奖励池' : '还差 ' + (tier.xp - progress.xp) + ' XP 解锁',
+    left + 34, y + 146, { size: 20, weight: 700, color });
+  const cw = 226, gap = (right - left - tier.cards.length * cw) / (tier.cards.length - 1);
+  paperFace(left - 13, y + 189, right - left + 26, 460, '#a5977b', '#806e51', 2, true);
   tier.cards.forEach((card, i) => {
-    const px = first + (cw + gap) * i;
-    drawCard(px, y + 322, cw, ch, card.face, card.effects);
-  });
-  text('成长进度保存在本机，不影响起手牌或答题规则', left, y + 696, {
-    size: 13, color: C.faint,
+    drawCard(left + (cw + gap) * i, y + 228, cw, 378, card.face, card.effects);
   });
 }

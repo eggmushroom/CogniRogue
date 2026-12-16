@@ -77,7 +77,6 @@ export function submitCombo(): boolean {
     cards: G.selected.map((idx) => ({ id: G.hand[idx], result: 'pending' })),
     at: 0,
     phase: 'answer',
-    misses: 0,
   };
   G.selected = [];
   nextComboQuestion();
@@ -94,8 +93,7 @@ export function askCard(idx: number): boolean {
 export function nextComboQuestion() {
   if (G.screen !== 'battle' || G.busy || G.panel.k !== 'none' || G.combo?.phase !== 'answer') return;
   const line = G.combo;
-  // 答题阶段只在内部预留体力，不更新战斗 HUD；耗尽时不再取后续题。
-  if (line.at >= line.cards.length || line.misses >= G.stamina) return replayCombo(line);
+  if (line.at >= line.cards.length || G.stamina <= 0) return replayCombo(line);
 
   const idx = line.slots[line.at];
   const q = takeQuestion();

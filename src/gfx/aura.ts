@@ -50,6 +50,14 @@ export function groundGlow(o: GroundOpts) {
     g.fill();
   };
 
+  // 接触影不随光晕呼吸，砖缝在影子边缘仍然可见。
+  const shade = g.createRadialGradient(0, 0, 0, 0, 0, rx);
+  shade.addColorStop(0, 'rgba(13,9,7,0.74)');
+  shade.addColorStop(0.55, 'rgba(13,9,7,0.46)');
+  shade.addColorStop(1, 'rgba(13,9,7,0)');
+  g.fillStyle = shade;
+  g.fillRect(-rx, -rx, rx * 2, rx * 2);
+
   // 外散光：大而淡，负责让光溢到砖面上
   blob(0, -rx * 0.1, rx * 2.05, 0.1 * a);
   // 三瓣错开的光池：一个正圆只会读成一个玻璃盘，错开才有"地面高低不平"的感觉

@@ -3,7 +3,7 @@ interface Hot {
   fn: () => void;
   contains?: (x: number, y: number) => boolean;
   drag?: (dy: number) => void;
-  /** 只给自动化测试认按钮用，运行时不参与任何判断。 */
+  /** 交互标识，供键盘与浏览器回归共用。 */
   label?: string;
   /**
    * 在同一个列表里的位置（手牌下标）。列表里少注册一项（比如还在飞的牌没有热区），
@@ -128,6 +128,15 @@ export function onDismiss(
   onClick(x, y, w, h, fn, label, undefined, 'default');
 }
 
+/** 快捷键只复用当前可点击的操作，遵守动画锁与面板作用域。 */
+export function activateControl(label: string, idx?: number) {
+  if (locked || pointer.down) return false;
+  const target = last.find(h => h.label === label && (idx === undefined || h.idx === idx));
+  if (!target) return false;
+  target.fn();
+  return true;
+}
+
 export function onDrag(x: number, y: number, w: number, h: number, move: (dy: number) => void, label: string) {
   if (inputActive) building.push({ x: x + inputX, y: y + inputY, w, h, fn: () => {}, drag: move, label });
 }
@@ -220,7 +229,10 @@ export function bindInput(el: HTMLCanvasElement, toLogic: (cx: number, cy: numbe
     pointer.dragY = 0;
     if (locked) { downRect = null; downTarget = undefined; return; }
     const h = hit(pointer.x, pointer.y);
-    if (h?.drag) activeDrag = { move: h.drag, y: pointer.y };
+    if (h?.drag) {
+      activeDrag = { move: h.drag, y: pointer.y };
+      h.drag(0);
+    }
     downRect = h ? { x: h.x, y: h.y, w: h.w, h: h.h } : null;
     downTarget = h?.clickTarget;
     // 合成事件可能没有合法 pointerId，捕获失败不打断点击

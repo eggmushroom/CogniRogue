@@ -1,6 +1,6 @@
 import { drawArtIcon } from '../gfx/art/icons';
-import { ARCHIVE, C, UI_EDGE } from '../gfx/theme';
-import { paperFace } from '../gfx/foreground';
+import { C, CONTROL } from '../gfx/theme';
+import { controlFace } from '../gfx/controls';
 import { hover, onClick } from '../input';
 
 export interface ExitAction {
@@ -20,9 +20,7 @@ export function drawExitControl(left: number, top: number, width: number, exit: 
   const x = back || exit.side === 'left' ? left + inset : left + width - inset - w;
   const y = top + 24;
   const lit = hover(x, y, w, w);
-  const color = lit ? C.ink : C.ink2;
-  const edge = lit ? UI_EDGE.hover : UI_EDGE.control;
-  paperFace(x, y, w, w, lit ? ARCHIVE.hover : ARCHIVE.inset, edge, 1);
-  drawArtIcon(back ? 'back' : 'close', x + w / 2, y + w / 2, back ? 20 : 18, color);
+  const topY = controlFace(x, y, w, w, !back && lit ? 'danger' : 'ghost', lit);
+  drawArtIcon(back ? 'back' : 'close', x + w / 2, topY + w / 2, back ? 30 : 25, back ? lit ? C.numRule : C.gold : lit ? CONTROL.danger.ink : C.ink);
   onClick(x, y, w, w, exit.run, back ? '返回' : '×');
 }
