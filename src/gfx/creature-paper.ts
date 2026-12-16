@@ -2,6 +2,30 @@ import { g, withContext } from './canvas';
 import { PRINT as P } from './theme';
 import { paperGrain } from './paper-grain';
 
+const plates = new Map<string, HTMLCanvasElement>();
+
+/** 只缓存固定尺寸的版画底片，居中落在当前原点；文字和动作逐帧画。 */
+export function printPlate(id: string, w: number, h: number, paint: () => void) {
+  const key = `${id}:${w}:${h}`;
+  let canvas = plates.get(key);
+  if (!canvas) {
+    canvas = document.createElement('canvas');
+    canvas.width = (w + 12) * 2;
+    canvas.height = (h + 12) * 2;
+    const ctx = canvas.getContext('2d')!;
+    ctx.translate(canvas.width / 2, canvas.height / 2);
+    ctx.scale(2, 2);
+    ctx.lineJoin = ctx.lineCap = 'round';
+    withContext(ctx, paint);
+    ctx.globalCompositeOperation = 'source-atop';
+    ctx.globalAlpha = .68;
+    ctx.fillStyle = paperGrain(ctx);
+    ctx.fillRect(-w / 2, -h / 2, w, h);
+    plates.set(key, canvas);
+  }
+  g.drawImage(canvas, -w / 2 - 6, -h / 2 - 6, w + 12, h + 12);
+}
+
 const paths = new Map<string, Path2D>();
 function path(d: string) {
   let p = paths.get(d);

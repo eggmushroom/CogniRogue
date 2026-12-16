@@ -12,6 +12,7 @@ export interface ArtIcon {
 }
 
 export const ART_ICONS = {
+  keyboard: { s: ['M2 6H22V18H2Z M5 9H6 M9 9H10 M13 9H14 M17 9H18 M6 12H7 M10 12H11 M14 12H15 M18 12H19 M8 15H16'] },
   // 卡牌效果：活塞、瞄准镜、护板、回收电芯、连续脉冲、芯片。
   strike: {
     s: ['M4 10 H10 M4 14 H10 M4 8 V16'],
@@ -109,7 +110,12 @@ export const ART_ICONS = {
     s: ['M4 7 H8 M12 7 H20 M4 17 H12 M16 17 H20', 'M8 4 H12 V10 H8 Z M12 14 H16 V20 H12 Z'],
   },
   monitor: { s: ['M5 5 H21 V14 L19 16 H3 V7 Z M12 16 V20 M8 20 H16'] },
+  music: {
+    s: ['M9 16V6L20 4V14M9 9L20 7'],
+    f: ['M3 16L6 14H10V18L7 20H3Z M14 14L17 12H21V16L18 18H14Z'],
+  },
   sound: { s: ['M4 9 H8 L13 5 V19 L8 15 H4 Z M16 9 L18 12 L16 15 M19 6 L22 12 L19 18'] },
+  lock: { s: ['M5 10H19V20H5Z M8 10V7A4 4 0 0 1 16 7V10 M12 14V16'] },
   close: { s: ['M6 6 L18 18 M6 18 L18 6'] },
   back: { s: ['M15 6 L9 12 L15 18'] },
   forward: { s: ['M9 6 L15 12 L9 18'] },

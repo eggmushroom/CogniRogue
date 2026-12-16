@@ -42,7 +42,7 @@ interface HeroPose extends CreaturePose {
   idleStrength: number;
 }
 
-interface WardMotion { power: number; hit: number; flash: number }
+interface WardMotion { power: number; hit: number; flash: number; forming?: number }
 
 /**
  * 立绘材质：影 / 固有 / 受光 / 高光 / 点睛，五档。
@@ -64,7 +64,7 @@ const MAT = {
 type Material = typeof MAT.jade | typeof MAT.paper | typeof MAT.bronze | typeof MAT.sage | typeof MAT.plum | typeof MAT.steel | typeof MAT.navy | typeof MAT.sky;
 type Point = { x: number; y: number };
 type EnemyPose = CreaturePose & Pick<FoeTpl, 'art' | 'type'> & {
-  still?: boolean; wardFlash?: number; strikeIndex?: number; action?: ReturnType<typeof enemyPose>;
+  still?: boolean; wardFlash?: number; wardForm?: number; strikeIndex?: number; action?: ReturnType<typeof enemyPose>;
 };
 type Rig = ReturnType<typeof rig>;
 
@@ -320,8 +320,6 @@ function drawClawTool({ reach, deploy, head, ink, scanner, released }: ReturnTyp
 
 function heroArm({ root, joint: elbow, tip }: Limb, far: boolean, power: number, fold: number, tool?: ReturnType<typeof heroTool>) {
   const steel = MAT.steel;
-  const bronze = MAT.bronze;
-  const metal = steel[far ? 1 : 2];
   const edge = steel[far ? 2 : 3];
   const upperAngle = Math.atan2(elbow.y - root.y, elbow.x - root.x);
   const upper = Math.hypot(elbow.x - root.x, elbow.y - root.y);
@@ -331,6 +329,15 @@ function heroArm({ root, joint: elbow, tip }: Limb, far: boolean, power: number,
   }, upper / 20);
   joint(root.x, root.y, far ? 4.5 : 6.5, far);
 
+  drawHeroForearm(elbow, tip, far, power, fold, tool);
+}
+
+/** 事件的第一视角与战斗立绘共用护甲、腕座和上下两片钳口。 */
+export function drawHeroForearm(elbow: Point, tip: Point, far = false, power = .5, fold = 0, tool?: ReturnType<typeof heroTool>) {
+  const bronze = MAT.bronze;
+  const steel = MAT.steel;
+  const metal = steel[far ? 1 : 2];
+  const edge = steel[far ? 2 : 3];
   const angle = Math.atan2(tip.y - elbow.y, tip.x - elbow.x);
   const length = Math.hypot(tip.x - elbow.x, tip.y - elbow.y);
   layer(elbow.x, elbow.y, angle, () => {
@@ -391,7 +398,7 @@ function drawHeroFootShadow({ leg, scale }: ReturnType<typeof heroLegPose>) {
   }, scale, 0.26 * scale);
 }
 
-function drawHeroLeg({ leg: { root, joint: knee, tip: ankle }, scale }: ReturnType<typeof heroLegPose>, far: boolean) {
+export function drawHeroLeg({ leg: { root, joint: knee, tip: ankle }, scale }: ReturnType<typeof heroLegPose>, far: boolean) {
   const steel = MAT.steel;
   const bronze = MAT.bronze;
   const metal = steel[far ? 0 : 1];
@@ -428,11 +435,35 @@ function drawHeroLeg({ leg: { root, joint: knee, tip: ankle }, scale }: ReturnTy
 
 // 三段光弧沿用敌人原来的开合节奏，不参与剪纸描边或鼠标命中。
 const WARD_EDGE = 8;
-function lightWard(guard: number, flash: number, opening = 0) {
+export function lightWard(guard: number, flash: number, opening = 0, forming = 1) {
   g.lineJoin = g.lineCap = 'round';
+  // 投影核沿纵轴释放能量，外侧两片从上下接入；叠盾只添亮纹，原盾仍可挡击。
+  const surge = Math.sin(Math.PI * forming);
+  if (forming < 1) {
+    layer(0,0,0,()=>{
+      g.globalAlpha *= surge;
+      g.globalCompositeOperation = 'lighter';
+      const halo = g.createRadialGradient(0,0,1,0,0,39);
+      halo.addColorStop(0,'#c4ffff'); halo.addColorStop(.32,'#24cef98c'); halo.addColorStop(1,'#1366aa00');
+      g.fillStyle = halo; g.fillRect(-39,-39,78,78);
+      const span = 62 * clamp01(forming * 1.65);
+      g.fillStyle = '#a2f9ff';
+      g.beginPath();g.moveTo(-2,0);g.lineTo(0,-span);g.lineTo(2,0);g.lineTo(0,span);g.fill();
+      for (const side of [-1,1]) layer(0,0,0,()=>{
+        const y = 15 + 49 * forming;
+        layer(-8,y,0,()=>inkAccent('M-9 -4L0 2 8 -5 1 6Z','#abfcff'));
+        for(let j=0;j<5;j++) layer(12+j*3,(j*13+forming*46)%58,0,()=>{
+          inkAccent('M0 -4L.9 0 0 3 -1 0Z',j%2?'#60dbff':'#fff7ba');
+        });
+      },1,side);
+      g.beginPath();g.ellipse(0,0,5+forming*23,12+forming*54,0,0,Math.PI*2);
+      g.lineWidth=1;g.strokeStyle='#67eaff';g.stroke();
+    });
+  }
   for (const i of [-1, 0, 1]) {
     const gap = 28 + (1 - guard) * 13 + opening * 6;
-    layer(-Math.abs(i) * 8, i * gap, i * (.51 - guard * .29), () => {
+    const travel = i ? 1 - clamp01(forming / .68) : 0;
+    layer(-Math.abs(i) * 8 - travel * 12, i * (gap + travel * 21), i * (.51 - guard * .29 + travel * .36), () => {
       if (!i) g.globalAlpha *= 1 - opening;
       const edge = 'M3 -16 L7 -8 L8 0 L7 8 L3 16';
       const field = 'M3 -16 L7 -8 L8 0 L7 8 L3 16 L-7 11 L-4 0 L-7 -11Z';
@@ -443,6 +474,13 @@ function lightWard(guard: number, flash: number, opening = 0) {
       line('M3 -16 L-7 -11 M3 16 L-7 11', P.ward, .85);
       line('M-3 -7 L1 -10 M-3 -3 L1 -6', withAlpha(P.ward, .75), .75);
       line(edge, '#e1ffff', 1.35 + flash * 1.2);
+      if (forming < 1) {
+        const lock = Math.sin(Math.PI * clamp01((forming - .38) / .62));
+        inkAccent(field, '#b9ffff', .52 * lock);
+        line('M-7 -11L-4 0 -7 11',withAlpha('#f4ffff',surge),1.2);
+        inkAccent('M0 -9L4 0 0 9 -4 0Z','#f5ffff',surge);
+        inkAccent('M0 -5L2 0 0 5 -2 0Z','#188ab2',surge);
+      }
     });
   }
 }
@@ -455,7 +493,7 @@ function drawHeroWard(o: HeroPose, joints: ReturnType<typeof heroJoints>) {
   const opening = o.wardSource || o.commanding ? 0 : active;
   layer(x, y, 0, () => {
     g.globalAlpha *= power;
-    lightWard(o.guard, o.ward.flash, opening);
+    lightWard(o.guard, o.ward.flash, opening, o.ward.forming);
     if (o.move === 'bash' && !o.released && active) {
       layer(WARD_EDGE, 0, 0, () => drawToolHead('bash'), .36 * active, .36 * active);
     }
@@ -978,7 +1016,7 @@ function ward(o: EnemyPose, r: Rig) {
   const center = world(r, { x: enemyWardCenter(o.guard), y: 0 });
   layer(center.x, center.y, r.angle, () => {
     g.globalAlpha *= Math.min(1, o.guard * 2.8);
-    lightWard(o.guard, o.wardFlash ?? 0);
+    lightWard(o.guard, o.wardFlash ?? 0, 0, o.wardForm);
   }, r.scale * r.facing, r.scale);
 }
 

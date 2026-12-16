@@ -9,7 +9,7 @@ const HEIGHT = 602;
 let portrait: HTMLCanvasElement | undefined;
 
 /** 营地专用的背面近景。头盔转向火炉，气缸和肩甲压在画面前景。 */
-function paintPortrait() {
+export function paintPortrait() {
   const [ink, shadow, steel, steelEdge] = PRINT.steel;
   const [bronzeDark, bronze, gold, goldEdge] = PRINT.bronze;
   const bronzePlate = (path: string, fill: string = bronze, edge: string = goldEdge) => cut(path, fill, edge, 1.4, .28);

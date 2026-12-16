@@ -24,15 +24,24 @@ const beats: Record<HeroMove, Beat> = {
 export function heroStrikeTiming(move: HeroMove, hits: number, seq: number) {
   const repeat = seq > 0;
   const last = seq + 1 >= hits;
-  // 多束仅首段展开、整队同时聚能。后续段只等发射信号，落点相隔 92ms。
-  const multiLaser = move === 'laser' && hits > 1;
   const [charge, stroke, flight, pause, reset, reload] = beats[move];
+  // 阵列共用一次展开。副发射口在首发飞行途中依次点火，不逐发等待收招。
+  if (hits > 1 && (move === 'laser' || move === 'volley' || move === 'pulse')) {
+    const laser = move === 'laser';
+    const windup = repeat ? 6 : laser ? 230 : charge;
+    const release = repeat ? 15 : windup + (laser ? 206 : stroke);
+    const impact = release + flight;
+    const hold = impact + (last ? pause : 0);
+    // 两束仍能分清先后；六束集中在约四分之一秒内命中。
+    const interval = laser ? Math.max(30, Math.round(106 / (hits - 1))) : Math.max(48, Math.round(242 / (hits - 1)));
+    const gap = last ? hold : (repeat ? interval : release + interval - 15);
+    return { windup, release, impact, hold, gap, recovery: hold + reset };
+  }
   const speed = repeat ? Math.max(.72, 1 - .07 * (hits - 2)) : 1;
-  const cascade = multiLaser && repeat;
-  const windup = cascade ? 14 : repeat ? Math.round(reload * speed) : charge;
-  const release = windup + (cascade ? 18 : Math.round(stroke * speed));
-  const impact = release + (cascade ? 36 : Math.round(flight * speed));
-  const hold = impact + (last ? pause : multiLaser ? 14 : Math.min(pause, 24));
-  const gap = hold + (last ? 0 : multiLaser ? 10 : 18);
+  const windup = repeat ? Math.round(reload * speed) : charge;
+  const release = windup + Math.round(stroke * speed);
+  const impact = release + Math.round(flight * speed);
+  const hold = impact + (last ? pause : Math.min(pause, 24));
+  const gap = hold + (last ? 0 : 18);
   return { windup, release, impact, hold, gap, recovery: hold + reset };
 }

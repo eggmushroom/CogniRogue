@@ -18,6 +18,7 @@ const PANEL_MS = 220;
 export const CARD_TRANSFER_MS = 280;
 const SCENE_MS = 320;
 const WIPE = { down: 280, hold: 120, up: 360 };
+const REWARD_RETURN = { down: 190, hold: 0, up: 240 };
 const SHOP_WIPE = { down: 300, hold: 140, up: 400 };
 const ARRIVAL_MS = 480;
 const STOP_ARRIVAL = {
@@ -35,7 +36,8 @@ export interface QuestionMotion {
 }
 
 export function questionEntry(age: number, returning = false): QuestionMotion {
-  const p = clamp01(age / (returning ? PANEL_TIME : CARD_TRANSFER_MS / 1000));
+  // 翻题独立于手牌飞行时间；退场更短，下一题仍完整展开。
+  const p = clamp01(age / (returning ? .16 : .23));
   const eased = p * p * (3 - 2 * p);
   return { progress: returning ? 1 - eased : eased, ready: p >= 1 && !returning };
 }
@@ -45,7 +47,7 @@ type TransitionKind = 'scene' | 'sheet' | 'return' | 'run-wipe';
 const RUN_SCENES = new Set(['map', 'battle', 'rest', 'shop', 'event']);
 let previous: Route | undefined;
 let previousScreen: string | undefined;
-let transition: { kind: TransitionKind; started: number; screen?: string } | undefined;
+let transition: { kind: TransitionKind; started: number; wipe?: typeof WIPE } | undefined;
 let elapsed = 0;
 let snapshot: CanvasRenderingContext2D | null = null;
 let sheetBuffer: CanvasRenderingContext2D | null = null;
@@ -72,13 +74,16 @@ export function beginTransition(screen: string, sheet: string, now: number, enab
     snapshot ??= layerBuffer();
     if (snapshot) {
       captureFrame(snapshot);
-      transition = { kind: 'run-wipe', started: now, screen };
+      const rewardReturn = from === 'battle' && screen === 'map'
+        && ['reward', 'powerdrop', 'cardget'].includes(previous?.sheet ?? '');
+      const wipe = rewardReturn ? REWARD_RETURN : screen === 'shop' ? SHOP_WIPE : WIPE;
+      transition = { kind: 'run-wipe', started: now, wipe };
     }
   }
   if (transition?.kind === 'run-wipe' && RUN_SCENES.has(screen)) {
     elapsed = now - transition.started;
     previous = { screen, sheet };
-    const wipe = transition.screen === 'shop' ? SHOP_WIPE : WIPE;
+    const wipe = runWipeTiming();
     const stop = screen in STOP_ARRIVAL ? STOP_ARRIVAL[screen as keyof typeof STOP_ARRIVAL] : undefined;
     const reveal = stop ? stop.delay + stop.time : screen === 'battle' ? ARRIVAL_MS : wipe.up;
     const duration = wipe.down + wipe.hold + Math.max(wipe.up, reveal);
@@ -109,7 +114,7 @@ export function beginTransition(screen: string, sheet: string, now: number, enab
 }
 
 const runWipeActive = () => transition?.kind === 'run-wipe';
-const runWipeTiming = () => transition?.screen === 'shop' ? SHOP_WIPE : WIPE;
+const runWipeTiming = () => transition?.wipe ?? WIPE;
 export const runWipeClosing = () => runWipeActive() && elapsed < runWipeTiming().down;
 
 export function battleArrival() {

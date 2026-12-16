@@ -3,7 +3,7 @@ import { paintLayers } from './stage-backdrop';
 import type { Scene as StageScene } from './stage-backdrop';
 import { withAlpha } from './theme';
 
-type StopScene = 'rest' | 'shop' | 'event';
+type StopScene = 'rest' | 'shop';
 type RoomBrush = Parameters<StageScene['paint']>[0];
 
 const rooms: Record<StopScene, StageScene> = {
@@ -18,12 +18,6 @@ const rooms: Record<StopScene, StageScene> = {
     colors: ['#1d130f', '#50382a', '#654b38', '#8a613c', '#c39862', '#e5c28a'],
     seed: 9237,
     floor: 'plank',
-  },
-  event: {
-    paint: paintEventRoom,
-    colors: ['#171519', '#40353a', '#5e4d44', '#72583e', '#b08b62', '#d7bd92'],
-    seed: 12771,
-    floor: 'slab',
   },
 };
 
@@ -40,6 +34,11 @@ export function stopBackdrop(kind: StopScene) {
   const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) return;
   for (const layer of paintLayers(rooms[kind])) ctx.drawImage(layer, -BACKDROP_PAD, -BACKDROP_PAD);
+  const light = ctx.createLinearGradient(0, 0, VW, VH);
+  light.addColorStop(0, { rest: '#cf572443', shop: '#12615654' }[kind]);
+  light.addColorStop(1, { rest: '#ffba4829', shop: '#ddb14622' }[kind]);
+  ctx.fillStyle = light;
+  ctx.fillRect(0, 0, VW, VH);
   cache.set(kind, canvas);
   return canvas;
 }
@@ -86,18 +85,20 @@ function paintShopRoom(b: RoomBrush) {
     ctx.restore();
     panel(x - 14, 503, 372, 24, wood);
   }
-  // Hanging signs, balance scales and a paper lantern make the room read as a working shop.
-  for (const x of [444, 1148]) {
-    line([x, 114, x, 234], ink, 5);
-    panel(x - 93, 228, 186, 67, edge);
-    box(x - 82, 239, 164, 45, wood);
-    line([x - 58, 261, x + 58, 261], withAlpha(light, .56), 2);
+  // 让两块吊牌分别对着台面上的书册和天平。
+  for (const x of [465, 1135]) {
+    for (const offset of [-59, 59]) line([x + offset, 60, x + offset, 198], ink, 4);
+    panel(x - 96, 194, 192, 74, wood);
+    box(x - 87, 203, 174, 55, '#263731');
+    for (const dx of [-75, 75]) ellipse(x + dx, 230, 4, 4, edge);
+    ctx.save();
+    ctx.font = 'bold 26px "Microsoft YaHei", sans-serif';
+    ctx.fillStyle = light;
+    ctx.textAlign = 'center';
+    ctx.fillText(x < 800 ? '知识卡' : '宝物', x, 239);
+    ctx.restore();
   }
-  line([944, 180, 1091, 180], ink, 5);
-  line([1018, 181, 1018, 260], withAlpha(edge, .8), 3);
-  shape([968, 253, 1068, 253, 1051, 287, 985, 287], wood);
-  line([968, 253, 1068, 253], withAlpha(light, .62), 2);
-  ellipse(1018, 185, 9, 8, edge);
+  wash(795, 338, 275, 270, light, .21);
 
   b.to('near');
   // The counter sits behind the inventory display, with drawers and a few visible wares.
@@ -115,43 +116,4 @@ function paintShopRoom(b: RoomBrush) {
     panel(x, 510 - (i % 2) * 8, 23, 45, i % 2 ? edge : wood);
   }
   wear(28, 600, 1544, 123, 240, .24);
-}
-
-function paintEventRoom(b: RoomBrush) {
-  const { ink, wall, wood, edge, light, box, line, shape, ellipse, wash, arch, panel, shelf, wear, ctx } = b;
-  // Recessed alcove on the left leaves a broad, quiet reading area on the right.
-  arch(120, 116, 438, 582, ink);
-  arch(136, 132, 406, 576, edge);
-  arch(155, 151, 368, 570, wall);
-  arch(178, 174, 322, 564, ink);
-  ctx.save(); ctx.clip();
-  wash(340, 419, 194, 244, light, .2);
-  shelf(216, 321, 245, 215, 4, true);
-  ctx.restore();
-  for (const x of [72, 617, 1275, 1510]) {
-    panel(x, 226, 31, 306, wood);
-    line([x + 15, 236, x + 15, 524], withAlpha(edge, .54), 2);
-  }
-  for (const x of [660, 1500]) {
-    line([x, 176, x, 206], ink, 4);
-    shape([x - 15, 213, x - 9, 199, x + 9, 199, x + 15, 213], edge);
-    box(x - 10, 212, 20, 37, withAlpha(light, .72));
-    wash(x, 287, 77, 136, light, .18);
-  }
-  panel(627, 537, 392, 29, wood);
-  for (const x of [662, 807, 952]) {
-    shape([x, 537, x + 38, 517, x + 75, 537], edge);
-    line([x + 17, 531, x + 39, 521], withAlpha(light, .7), 2);
-  }
-  b.to('near');
-  // Loose folios and a broken seal catch the light in front of the alcove.
-  for (const [x, y, angle] of [[117, 654, -.1], [542, 676, .08], [1151, 646, -.16], [1390, 683, .13]]) {
-    ctx.save(); ctx.translate(x, y); ctx.rotate(angle);
-    panel(0, 0, 93, 54, edge);
-    box(7, 8, 77, 3, withAlpha(ink, .62));
-    for (let i = 0; i < 4; i++) line([8, 19 + i * 7, 67 + (i % 2) * 10, 19 + i * 7], withAlpha(ink, .45), 1.5);
-    ctx.restore();
-  }
-  ellipse(731, 683, 18, 10, withAlpha(light, .64));
-  wear(0, 568, VW, 146, 420, .2);
 }

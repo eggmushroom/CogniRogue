@@ -1,19 +1,22 @@
 import { cardPickSlots, openCardPick, restHeal, restWanted } from '../core/journey';
 import { G } from '../core/infra';
 import { g, viewport } from '../gfx/canvas';
-import { cardStock, cutOutline } from '../gfx/foreground';
+import { cutOutline } from '../gfx/foreground';
 import { reduceMotion } from '../gfx/motion';
 import { C, FONT_TITLE, PRINT, tone, withAlpha } from '../gfx/theme';
-import { text } from '../gfx/ui';
+import { drawArtIcon } from '../gfx/art/icons';
+import { cutRule, text } from '../gfx/ui';
+import { menuFace } from './overlay/common';
+import { stud, workbench } from './overlay/workbench';
 import { hover, onClick, pointer } from '../input';
 
-const WIDTH = 440;
-const HEIGHT = 124;
-const GAP = 20;
-const TOP = 224;
+const WIDTH = 446;
+const HEIGHT = 130;
+const GAP = 14;
+const TOP = 280;
 const ART_W = 180;
-const ART_H = 108;
-const COPY_X = 216;
+const ART_H = HEIGHT - 16;
+const COPY_X = 210;
 
 const choices = [
   { title: '休息', label: '休息', paint: drawCharger, wall: '#354d47', run: restHeal },
@@ -28,18 +31,18 @@ export function drawRestScene(dt: number) {
     return;
   }
 
-  const canRefine = cardPickSlots('up').length > 0;
+  const refineCount = cardPickSlots('up').length;
+  const canRefine = refineCount > 0;
   const canForget = cardPickSlots('rm').length > 0;
   const healing = Math.min(restWanted(), G.maxHp - G.hp);
   const descriptions = [
     healing ? `回复 ${healing} 点生命` : '生命已满',
-    canRefine ? '强化一张卡牌' : '没有可精炼的卡牌',
+    canRefine ? `${refineCount} 张可精炼` : '没有可精炼的卡牌',
     canForget ? '移除一张卡牌' : '至少保留四张牌',
   ];
   const available = [true, canRefine, canForget];
-  const x = Math.min(1000, viewport.x + viewport.w - WIDTH - 64);
-  text('营地', x + WIDTH / 2, 176, { size: 32, family: FONT_TITLE, weight: 700, color: C.ink, align: 'center' });
-
+  const x = Math.min(946, viewport.x + viewport.w - WIDTH - 92);
+  workbench(x - 26, TOP - 96, WIDTH + 52, 3 * HEIGHT + GAP * 2 + 124, '营地', 'campfire', { exit: null, pad: 32 });
   const still = reduceMotion();
   choices.forEach((choice, i) => {
     const y = TOP + i * (HEIGHT + GAP);
@@ -54,13 +57,14 @@ export function drawRestScene(dt: number) {
     g.translate(x, y + offset);
     g.save();
     if (!enabled) g.globalAlpha *= .64;
-    cardStock(0, 0, WIDTH, HEIGHT, hot ? '#574233' : '#3e322b',
-      withAlpha(PRINT.parchment, hot ? .7 : .32), PRINT.parchment);
+    menuFace(0, 0, WIDTH, HEIGHT, hot);
     g.translate(8, 8);
     g.beginPath();
     cutOutline(g, 0, 0, ART_W, ART_H);
     g.clip();
-    g.fillStyle = tone(choice.wall, hot ? .12 : 0);
+    // The three actions share one quiet camp palette; the scene illustration
+    // carries their material distinction instead of giving each row a new UI color.
+    g.fillStyle = tone(choice.wall, hot ? .08 : 0);
     g.fillRect(0, 0, ART_W, ART_H);
     line([0, 78, 180, 78], withAlpha(PRINT.ink, .65), 2);
     g.fillStyle = withAlpha(PRINT.ink, .25);
@@ -72,10 +76,13 @@ export function drawRestScene(dt: number) {
     choice.paint();
     g.restore();
 
-    text(choice.title, COPY_X, 47, {
-      size: 26, family: FONT_TITLE, weight: 700, color: hot ? PRINT.parchment : enabled ? C.ink : C.dim,
+    for (const py of [18, HEIGHT - 18]) stud(188, py);
+    text(choice.title, COPY_X, 43, {
+      size: 25, family: FONT_TITLE, weight: 700, color: enabled ? C.ink : C.dim,
     });
-    text(descriptions[i], COPY_X, 83, { size: 18, color: enabled ? C.ink2 : C.dim });
+    cutRule(COPY_X, 66, 164, PRINT.brass, hot ? .68 : .38);
+    text(descriptions[i], COPY_X, 92, { size: 17, color: enabled ? C.ink2 : C.dim, maxW: 184 });
+    if (enabled) drawArtIcon('forward', WIDTH - 32, HEIGHT / 2, 24, hot ? PRINT.brass : C.ink2);
     g.restore();
     if (enabled) onClick(x, y - 4, WIDTH, HEIGHT + 8, choice.run, choice.label);
   });

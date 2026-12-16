@@ -7,15 +7,17 @@ import { viewport } from '../gfx/canvas';
 import { ARCHIVE, C, FONT_NUM } from '../gfx/theme';
 import { drawArtIcon } from '../gfx/art/icons';
 import { iconAction, text } from '../gfx/ui';
+import { badge } from './overlay/workbench';
 import { consumeModalWheel, hover, onBlock, onClick, onDismiss } from '../input';
 import { DrawerMotion } from '../gfx/motion';
 import type { ExitAction } from './exit-control';
 import {
-  menuFace, menuFrame, overflowAffordance, resetScroll, scrollArea,
+  DRAWER_WIDTH, menuFace, menuFrame, overflowAffordance, resetScroll, scrollArea,
 } from './overlay/common';
 import { drawAnswerReview, resetAnswerReviewScroll, type AnswerReview } from './overlay/answer-review';
 
 let opened = false;
+let showProbes = false;
 let review: RunReview | undefined;
 const LIST = 'answers:pending';
 let remoteRecords: RemoteAnswerRun[] | null = null;
@@ -29,6 +31,7 @@ export const answerbarOpen = () => motion.visible(opened);
 export const answerbarReviewOpen = () => review !== undefined;
 export function closeAnswerbar(immediate = false) {
   opened = false;
+  showProbes = false;
   closeReview();
   resetScroll(LIST);
   remoteRecords = null;
@@ -46,9 +49,9 @@ function refreshRecords() {
   });
 }
 
-function answerbarExit(): ExitAction | null {
+export function answerbarExit(): ExitAction | null {
   if (!opened) return null;
-  if (review) return { kind: 'close', run: closeReview };
+  if (review) return { kind: 'back', run: closeReview };
   return { kind: 'close', run: closeAnswerbar };
 }
 
@@ -151,7 +154,7 @@ const groupTime = ({ summary, records }: AnswerGroup) =>
   Math.max(recordTime(records[0]), Date.parse(summary?.at ?? '') || 0);
 
 function drawPanel() {
-  const x = viewport.x + 24, y = viewport.y + 80, w = 448, h = viewport.h - 148;
+  const x = viewport.x + 24, y = viewport.y + 80, w = DRAWER_WIDTH, h = viewport.h - 148;
   // 空白处仍属于抽屉；后注册的按钮热区会覆盖这层拦截。
   onBlock(x, y, w, h, '答题记录面板');
   const left = x + 24, width = w - 48;
@@ -163,16 +166,28 @@ function drawPanel() {
     group.summary = summary;
     groupsByKey.set(key, group);
   }
-  const groups = [...groupsByKey.values()].sort((a, b) => groupTime(b) - groupTime(a)).slice(0, ANSWER_RUN_LIMIT);
+  const all = [...groupsByKey.values()].sort((a, b) => groupTime(b) - groupTime(a)).slice(0, ANSWER_RUN_LIMIT);
+  const probe = (group: AnswerGroup) => group.key.startsWith('review-probe-run-');
+  const probes = all.filter(probe);
+  const groups = showProbes ? all : all.filter(group => !probe(group));
   menuFrame(x, y, w, h, '答题记录', {
-    exit: answerbarExit(), pad: 24, compact: true,
+    icon: 'records', exit: answerbarExit(), pad: 24, compact: true,
   });
   const wheel = consumeModalWheel();
+  if (probes.length) {
+    const bx = x + w - 224;
+    const lit = hover(bx, y + 25, 146, 38);
+    text('测试记录 · ' + probes.length, bx + 116, y + 44,
+      { size: 16, align: 'right', color: lit || showProbes ? C.gold : C.ink2 });
+    drawArtIcon(showProbes ? 'collapse' : 'expand', bx + 132, y + 44, 18, C.ink2);
+    onClick(bx, y + 25, 146, 38, () => { showProbes = !showProbes; resetScroll(LIST); }, '测试记录');
+  }
   if (!groups.length) {
-    text('答题后，记录会显示在这里', x + w / 2, y + h / 2, { size: 14, color: C.dim, align: 'center' });
+    badge('records', x + w / 2, y + h / 2 - 24, '#394d48', 48);
+    text('答题后，记录会显示在这里', x + w / 2, y + h / 2 + 28, { size: 16, color: C.ink2, align: 'center' });
     return;
   }
-  const top = y + 96, viewH = h - 120, rowH = 60, gap = 8;
+  const top = y + 96, viewH = h - 120, rowH = 80, gap = 8;
   const total = groups.length * (rowH + gap) - gap;
   const view = scrollArea(left, top, width, viewH, total, LIST, wheel);
   const bottom = top + viewH;
@@ -184,7 +199,7 @@ function drawPanel() {
     if (cy + rowH > top) {
       const record = group.records[0];
       const bankId = group.summary?.bankId ?? record?.bankId ?? '';
-      const label = banks.get(bankId) ?? bankId;
+      const label = probe(group) ? '测试记录' : banks.get(bankId) ?? bankId;
       const answers = group.records.filter(isAnswerRow);
       const total = group.summary?.total ?? answers.length;
       const correct = group.summary?.correct ?? answers.filter(item => item.right).length;
@@ -194,13 +209,15 @@ function drawPanel() {
       const lit = hover(left, hitY, width, hitH);
       const right = left + width;
       menuFace(left, cy, width, rowH, lit);
-      drawArtIcon('records', left + 28, cy + 30, 22, lit ? C.gold : C.ink2);
-      text(label, left + 52, cy + 20, { size: 18, weight: 600, maxW: width - 188 });
-      text(date, left + 52, cy + 42, { size: 14, family: FONT_NUM, color: C.dim });
-      text(total ? `${correct} / ${total}` : '已重置', right - 44, cy + (total ? 20 : 30),
-        { size: 16, family: total ? FONT_NUM : undefined, color: C.ink2, align: 'right' });
-      if (total) text('答对', right - 44, cy + 42, { size: 13, color: C.dim, align: 'right' });
-      drawArtIcon('forward', right - 20, cy + 30, 18, lit ? C.ink : C.dim);
+      const misses = total - correct;
+      const color = !total ? C.dim : misses ? C.gold : C.green;
+      text(label, left + 18, cy + 24, { size: 19, weight: 600, maxW: width - 144 });
+      text(date, left + 18, cy + 55, { size: 16, family: FONT_NUM, color: C.ink2, maxW: 185 });
+      text(total ? Math.round(correct * 100 / total) + '%' : '已重置', right - 40, cy + 24,
+        { size: 21, weight: 700, color, align: 'right' });
+      if (total) text(`对 ${correct} 次 · 错 ${misses} 次`, right - 40, cy + 55,
+        { size: 16, color: misses ? '#f3b5a1' : C.green, align: 'right', maxW: width - 246 });
+      drawArtIcon('forward', right - 18, cy + 40, 18, lit ? C.ink : C.dim);
       onClick(left, hitY, width, hitH, () => openReview(group, bankId, label, date), `答题局:${group.key}`);
     }
     cy += rowH + gap;
@@ -211,7 +228,7 @@ function drawPanel() {
 
 export function drawAnswerbar(dt: number, onOpen: () => void) {
   if (opened && Date.now() >= refreshAt) refreshRecords();
-  if (review) return drawAnswerReview(review, [review.label, review.date].filter(Boolean).join(' · '), closeReview, questionOf);
+  if (review) return drawAnswerReview(review, [review.label, review.date].filter(Boolean).join(' · '), closeReview, questionOf, undefined, 'back');
   const x = viewport.x + 22;
   const y = viewport.y + 22;
   if (opened) onDismiss(viewport.x, viewport.y, viewport.w, viewport.h, () => closeAnswerbar(), '答题记录遮罩');

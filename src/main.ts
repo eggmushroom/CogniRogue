@@ -1,9 +1,11 @@
 import './style.css';
 import { SHIPPED_PACK } from './core/builtin';
 import { EFFS } from './core/model';
-import { beginFrame, g, initCanvas, toLogic, viewport } from './gfx/canvas';
+import { beginFrame, fillViewport, g, initCanvas, toLogic, viewport } from './gfx/canvas';
 import { loadArt } from './gfx/assets';
 import { archiveBackdrop, drawMotes } from './gfx/backdrop';
+import { panelExit } from './scenes/navigation';
+import { handleShortcut } from './scenes/shortcuts';
 import { mapDesk } from './gfx/map-backdrop';
 import { battleBackdrop, titleBackdrop } from './gfx/stage-backdrop';
 import { stopBackdrop } from './gfx/interlude-backdrop';
@@ -26,11 +28,11 @@ import {
 import { drawOverlay } from './scenes/overlay';
 import { drawSceneScrim, drawSceneWorld, worldLayer } from './scenes/layers';
 import { resetMapScroll, updateMapBackdrop } from './scenes/map';
-import { drawPassiveRelics, drawRunHud, RUN_HUD_HEIGHT } from './scenes/run-hud';
+import { drawPassiveRelics, stopPanel, pulseLife, drawRunHud, RUN_HUD_HEIGHT } from './scenes/run-hud';
 import { beginTextFields, endTextFields } from './scenes/textfield';
-import { closeTaskbar, drawTaskbar, taskbarOpen } from './scenes/taskbar';
+import { closeTaskbar, drawTaskbar, taskbarExit, taskbarOpen } from './scenes/taskbar';
 import { queueBankRefresh, refreshJobsSoon, tickJobs } from './scenes/jobstate';
-import { answerbarOpen, answerbarReviewOpen, closeAnswerbar, drawAnswerbar } from './scenes/answerbar';
+import { answerbarExit, answerbarOpen, answerbarReviewOpen, closeAnswerbar, drawAnswerbar } from './scenes/answerbar';
 
 const canvas = document.querySelector<HTMLCanvasElement>('#game');
 if (!canvas) throw new Error('#game 不存在');
@@ -63,7 +65,7 @@ const battleWon = () => G.screen === 'battle' && (G.pending === 'clear' || G.pen
 const victoryLocked = () => victory !== null || (G.busy && battleWon() && !modalOpen());
 const victoryProgress = () => victory ? victory.elapsed / DEFEAT_OUT : null;
 
-// 无头运行直接结算；浏览器等连招收牌和最后一击后播放退场。
+// 退场可以与收牌并行；发奖仍等核心结算完成。
 setSettleHandler(() => {
   if (modalOpen()) return;
   if (battleWon() && G.enemy) {
@@ -76,10 +78,14 @@ setSettleHandler(() => {
 });
 
 function advanceVictory(dt: number) {
+  if (!victory && battleWon() && G.enemy && G.combo?.phase === 'discard' && !modalOpen()) {
+    victory = { foe: G.enemy, elapsed: 0 };
+  }
   if (!victory) return;
   if (!battleWon() || G.enemy !== victory.foe) { victory = null; return; }
-  if (G.busy || FX.playerStrikeActive()) return;
+  if (FX.playerStrikeActive()) return;
   if (reduceMotion() || victory.elapsed >= DEFEAT_OUT) {
+    if (G.busy || G.combo || modalOpen()) return;
     victory = null;
     playBattleSound('victory');
     settlePending();
@@ -134,7 +140,11 @@ onFx((e) => {
     }
     case 'dmg': FX.resolveStrike('enemy', e.seq, { ...e, breaksWard: e.absorbed > 0 && enemy?.block === 0 }); break;
     case 'hurt':
-      // 事件扣血：这时候没有敌人，只做自身受伤的反馈。
+      if (G.screen === 'event') {
+        pulseLife(-e.n);
+        playBattleSound('hurt', e.n);
+        break;
+      }
       if (!e.fromCard && G.screen === 'battle' && e.n > 0) playBattleSound('hurt', e.n);
       FX.flash(C.red, 0.12);
       FX.shake(8);
@@ -166,14 +176,15 @@ onFx((e) => {
       break;
     }
     case 'blk': {
-      FX.heroBlock(heroWardTarget(1), e.n, !modalOpen());
+      FX.heroBlock();
       if (G.screen === 'battle' && e.n > 0) playGuardGlow(e.card);
       break;
     }
     case 'heal': {
-      if (!e.fromCard && (G.screen === 'battle' || G.panel.k === 'rest') && e.n > 0) playBattleSound('heal');
+      if (G.screen === 'event' || G.panel.k === 'rest') pulseLife(e.n);
+      if (!e.fromCard && (G.screen === 'battle' || G.screen === 'event' || G.panel.k === 'rest') && e.n > 0) playBattleSound('heal');
       const at = heroTarget();
-      if (!modalOpen()) FX.heal(at.x, at.y - 40, e.n);
+      if (!modalOpen()) FX.heal(at.x, at.y, e.n);
       break;
     }
     case 'foeHeal':
@@ -188,9 +199,7 @@ onFx((e) => {
       break;
     }
     case 'note':
-      // 一句已经算完的结算话术（事件选项的结果、选完牌才收的代价）。
-      // 这时人在事件面板或地图上，没有敌人也没有血条动画能解释刚才发生了什么。
-      FX.floatText(760, 210, e.text, C.ink, 26, { vy: -26 });
+      if (G.screen !== 'event') FX.floatText(760, 210, e.text, C.ink, 26, { vy: -26 });
       break;
     default:
       break;
@@ -201,11 +210,31 @@ const homeToolsVisible = () => G.screen === 'title' && !modalOpen();
 const taskbarVisible = () => libraryToolsAvailable() && G.screen === 'title' && (!modalOpen() || G.panel.k === 'plan');
 const sidePanelOpen = () => (taskbarVisible() && taskbarOpen()) || (homeToolsVisible() && answerbarOpen());
 let navigationReady = true;
+window.addEventListener('keydown', event => {
+  if (event.repeat || event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey
+      || event.metaKey || event.shiftKey || !navigationReady || document.querySelector('dialog[open]')) return;
+  if (event.target instanceof HTMLElement && (event.target.isContentEditable
+      || event.target.matches('input, textarea, select, button'))) return;
+  if (sidePanelOpen()) {
+    if (event.key === 'Escape' && !document.fullscreenElement) {
+      event.preventDefault();
+      (taskbarVisible() && taskbarOpen() ? taskbarExit() : answerbarExit())?.run();
+    }
+    return;
+  }
+  if (handleShortcut(event)) { event.preventDefault(); return; }
+  if (event.key !== 'Escape' || document.fullscreenElement) return;
+  if (mapPreview) { event.preventDefault(); closeMapPreview(); return; }
+  if (!['settings', 'help', 'pile', 'deck', 'answer-review', 'relics', 'growth', 'pack', 'plan',
+    'boon', 'topic', 'test-deck', 'test-end', 'run-home'].includes(G.panel.k)) return;
+  event.preventDefault();
+  panelExit()?.run();
+});
 let mapPreview = false;
 const closeMapPreview = () => { mapPreview = false; };
 
 function showMap() {
-  if (G.screen === 'battle') {
+  if (G.screen === 'battle' || stopPanel()) {
     mapPreview = !mapPreview;
     if (mapPreview) resetMapScroll();
   } else resetMapScroll();
@@ -278,6 +307,7 @@ function frame(now: number) {
   const age = t - panelOpenedAt;
   const sheet = panel.k === 'none' ? ''
     : inspecting ? 'relics:focus'
+    : panel.k === 'settings' && panel.shortcuts ? 'settings:shortcuts'
     : panel.k === 'settings' ? (panel.display ? 'settings:display' : `settings:${!!panel.form}:${!!panel.form?.connection}`)
     : panel.k === 'pack' ? `pack:${panel.deletion ? 'delete' : panel.page?.topic ? 'questions' : panel.page ? 'topics' : 'list'}`
     : panel.k === 'cardpick' ? `cardpick:${panel.mode}:${panel.pick !== undefined}`
@@ -285,32 +315,34 @@ function frame(now: number) {
   const combatHold = replaying() || enemyHold > 0 || enemyTurnQueued();
   const exitLocked = victoryLocked();
   navigationReady = beginTransition(G.screen, sheet, now,
-    !sidePanelOpen() && panel.k !== 'question' && !combatHold)
+    !sidePanelOpen() && panel.k !== 'question' && (!combatHold || exitLocked))
     && (quizEntry?.ready ?? true);
   setInputLock(combatHold || exitLocked || !navigationReady);
   setWheelShield(sidePanelOpen() || exitLocked || !navigationReady);
   if (exitLocked || !navigationReady) { clearWheel(); consumeDragY(); }
-  if (G.screen !== 'battle') closeMapPreview();
+  const atStop = !!stopPanel();
+  if (G.screen !== 'battle' && !atStop) closeMapPreview();
   const screen = mapPreview ? 'map' : G.screen;
   const battle = screen === 'battle';
   const map = screen === 'map';
-  const mapOverReward = mapPreview && panel.k === 'reward';
+  const previewOverPanel = mapPreview && (panel.k === 'reward' || atStop);
   const fighting = battle && !!G.enemy && G.enemy.hp > 0 && G.hp > 0;
   updateScore(fighting ? G.enemy?.type === 'boss' ? 'boss' : 'battle'
     : screen === 'shop' || screen === 'rest' || screen === 'event' ? 'rest' : 'archive',
     panel.k === 'question' || panel.k === 'deck' || panel.k === 'relics' || reviewingAnswers);
-  const layer = mapOverReward || (inspecting && (battle || map)) ? 'full'
+  const layer = previewOverPanel || (inspecting && (battle || map)) ? 'full'
     : reviewingAnswers ? 'backdrop' : worldLayer(panel.k, screen);
   const worldInteractive = navigationReady && !exitLocked && !inspecting;
   const showHud = battle || map || screen === 'rest' || screen === 'shop' || screen === 'event';
-  const passiveRelics = showHud && !inspecting && panel.k !== 'none' && !mapOverReward && layer !== 'covered';
+  const passiveRelics = showHud && !inspecting && !atStop && panel.k !== 'none' && !previewOverPanel && layer !== 'covered';
   const closing = runWipeClosing();
   const backdrop = closing ? undefined : battle ? battleBackdrop(G.stage)
     : screen === 'title' ? titleBackdrop()
       : map ? mapDesk()
-      : screen === 'rest' || screen === 'shop' || screen === 'event' ? stopBackdrop(screen)
+      : screen === 'rest' || screen === 'shop' ? stopBackdrop(screen)
       : screen === 'report' ? archiveBackdrop() : undefined;
   beginFrame(backdrop, map && !closing ? updateMapBackdrop(dt, mapPreview) : undefined);
+  if (screen === 'event' && !closing) { g.fillStyle = '#000'; fillViewport(); }
   beginTextFields(navigationReady && !sidePanelOpen());
 
   const sh = FX.shakeOffset();
@@ -347,7 +379,7 @@ function frame(now: number) {
     if (passiveRelics) drawPassiveRelics(dt);
     drawTransition(() => inputScope(0, 0, navigationReady, () => {
       // 浮层不跟屏幕震动；只跟随导航位移，同时移动对应热区。
-      if (!mapOverReward) drawOverlay(t, quizEntry, age, showLibraryTools);
+      if (!previewOverPanel) drawOverlay(t, quizEntry, age, showLibraryTools);
       if (taskbarVisible() && (showHomeTools || taskbarOpen())) {
         drawTaskbar(dt, () => closeAnswerbar(true), showHomeTools && !reviewingAnswers);
       }
@@ -358,7 +390,7 @@ function frame(now: number) {
   drawRunWipe(RUN_HUD_HEIGHT);
   if (!inspecting && showHud) {
     drawRunHud(navigationReady && !exitLocked && !combatHold, map, showMap,
-      battle || map, layer !== 'covered' && !passiveRelics, dt);
+      battle || map || atStop, layer !== 'covered' && !passiveRelics, dt);
   }
   if (!closing && battle && layer === 'full' && !inspecting) drawBattleTooltip();
   // 只留背景时不画残留特效，但按 4 倍速散掉：关掉面板时画面已经是干净的。

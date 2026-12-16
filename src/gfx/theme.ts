@@ -49,13 +49,13 @@ export const C = {
   // 战斗护盾叠在深色舞台上，使用独立的浅色。
   ward: '#a8cfe0',
 
-  // 卡面数字：按用途分色，数值一眼能归类。都是能在纸面上读清的深色。
-  numDmg: '#7a261b',
-  numBlk: '#1f4654',
-  numDraw: '#453560',
-  numHeal: '#284a2b',
-  numCost: '#5f2734',
-  numRule: '#5c360c',
+  // 卡面数字印在深色说明区；地图和宝物的浅纸面另用 CARD_PAPER.danger。
+  numDmg: '#ffab89',
+  numBlk: '#9adcf6',
+  numDraw: '#dbc3ff',
+  numHeal: '#a3e3b8',
+  numCost: '#ffa2ae',
+  numRule: '#ffda88',
 
   // 血量条专用：旧纸 / 铜 / 朱砂 / 灰紫，都是降过饱和的档案色。
   hpCalm: '#a8bfa0',
@@ -98,16 +98,38 @@ export const UI_EDGE = {
 
 /** 档案封面、纸签和阅读区域的印色。 */
 export const ARCHIVE = {
-  panel: C.panel,
-  inset: '#1e1d1a',
-  row: C.panelHi,
-  hover: '#484137',
+  panel: '#273232',
+  inset: '#1c2627',
+  row: '#222d2d',
+  hover: '#37433e',
+  selected: '#33534d',
+  rim: '#a48a61',
+  paper: '#bfb398',
+  ink: '#2c251e',
+  mutedInk: '#493e30',
+  codePaper: '#a9a58f',
+  codeInk: '#103935',
+  correctInk: '#163d34',
+  wrongInk: '#602b21',
+  correct: '#aeb69f',
+  wrong: '#c0a391',
+  secondary: '#c2c6b9',
   edge: withAlpha(C.ink, 0.28),
   backing: '#594b3d',
   label: '#b5a382',
   labelHover: '#c6b593',
   labelEdge: '#d6c8a8',
 } as const;
+
+/** 画布和原生表单使用相同的平面印色，状态变化不改变控件尺寸。 */
+export const CONTROL = {
+  primary: { fill: '#dec394', hover: '#edd5a5', down: '#cba979', edge: '#ebce99', ink: '#1f1811' },
+  ghost: { fill: '#243232', hover: '#33504b', down: '#203733', edge: '#927b5c', ink: C.ink },
+  selected: { fill: ARCHIVE.selected, hover: '#3a6159', down: '#274841', edge: '#77978a', ink: C.ink },
+  danger: { fill: '#452d2a', hover: '#633831', down: '#382421', edge: '#b97c68', ink: '#ffc1ab' },
+  disabled: { fill: '#2c302e', hover: '#2c302e', down: '#2c302e', edge: '#575953', ink: C.faint },
+} as const;
+export const CONTROL_FOCUS = PRINT.brass;
 
 /**
  * 卡纸：正极性（深字浅底）—— 需要阅读的内容一律用纸面，
@@ -119,7 +141,7 @@ export const CARD_PAPER = {
   /** 纸下的垫层：原来用冷灰，暖色场景里会发青。 */
   under: '#3d2f22',
   ink: '#1f1811', body: '#2e251c', brass: '#5a3d1b', muted: '#463c30',
-  attack: '#8a3729', defense: '#28505c', skill: '#54426a', heal: '#385a3a',
+  attack: '#8a3729', defense: '#28505c', skill: '#54426a', heal: '#385a3a', danger: '#7a261b',
   back: '#3b3327', backInk: '#d8c49c',
 } as const;
 
@@ -167,7 +189,7 @@ export const NODE_TINT: Record<NodeType, string> = {
   rest: CARD_PAPER.heal,
   shop: CARD_PAPER.brass,
   event: CARD_PAPER.defense,
-  boss: C.numDmg,
+  boss: CARD_PAPER.danger,
 };
 
 /**

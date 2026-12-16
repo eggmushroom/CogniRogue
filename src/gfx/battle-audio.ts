@@ -71,6 +71,21 @@ const kinds = Object.keys(clips) as Cue[];
 // Keep the key so previous mute preferences carry over from "打击音效".
 const KEY = 'cognirogue.impactSound';
 const VOLUME = 0.86;
+type Channel = 'music' | 'effects';
+function storedVolume(channel: Channel) {
+  const raw = readStore(`cognirogue.volume.${channel}`);
+  return raw && /^\d{1,3}$/.test(raw) ? Math.min(100, Number(raw)) : 100;
+}
+const volumes = { music: storedVolume('music'), effects: storedVolume('effects') };
+export const volume = (channel: Channel) => volumes[channel];
+export function setVolume(channel: Channel, value: number) {
+  const next = Math.max(0, Math.min(100, Math.round(value)));
+  if (!Number.isFinite(next) || next === volumes[channel]) return;
+  volumes[channel] = next;
+  writeStore(`cognirogue.volume.${channel}`, String(next));
+  if (channel === 'effects' && bus && ctx) bus.gain.setTargetAtTime(effectsGain(), ctx.currentTime, 0.015);
+}
+const effectsGain = () => enabled ? VOLUME * volumes.effects / 100 : 0;
 let enabled = readStore(KEY) !== 'off';
 const MUSIC_KEY = 'cognirogue.music';
 let music = (readStore(MUSIC_KEY) ?? (enabled ? 'on' : 'off')) !== 'off';
@@ -97,7 +112,7 @@ export function updateScore(theme: Score, reading: boolean) {
   if (!ctx || !score) return;
   try {
     const quiet = reading || ctx.currentTime < quietUntil;
-    score(theme, !music || document.hidden ? 0 : quiet ? 0.065 : 0.225);
+    score(theme, !music || document.hidden ? 0 : (quiet ? 0.065 : 0.225) * volumes.music / 100);
   } catch { score = undefined; }
 }
 
@@ -106,7 +121,7 @@ export function toggleBattleSound() {
   if (readStore(MUSIC_KEY) == null) writeStore(MUSIC_KEY, music ? 'on' : 'off');
   enabled = !enabled;
   writeStore(KEY, enabled ? 'on' : 'off');
-  if (bus) bus.gain.value = enabled ? VOLUME : 0;
+  if (bus && ctx) bus.gain.setTargetAtTime(effectsGain(), ctx.currentTime, 0.015);
   if (enabled) unlock();
 }
 
@@ -116,7 +131,7 @@ function unlock() {
     if (!ctx) {
       ctx = new AudioContext();
       bus = ctx.createGain();
-      bus.gain.value = enabled ? VOLUME : 0;
+      bus.gain.value = effectsGain();
       master = ctx.createGain();
       const limiter = ctx.createDynamicsCompressor();
       limiter.threshold.value = -7;

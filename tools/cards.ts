@@ -22,9 +22,15 @@ ok([['c63', 2], ['c98', 3], ['c102', 2], ['c114', 3]].every(([id, n]) => cardAtt
 ok(attacks.every(c => {
   const { move } = attackForCard(c.id, c.eff);
   const hits = c.effects.attack!.count + 1;
-  return Array.from({ length: hits }, (_, i) => heroStrikeTiming(move, hits, i)).every(t =>
-    0 < t.windup && t.windup < t.release && t.release < t.impact && t.impact < t.gap && t.hold < t.recovery);
-}), '每段先蓄力再出手，命中后再开始下一段');
+  let start = 0, prevImpact = -1;
+  return Array.from({ length: hits }, (_, i) => heroStrikeTiming(move, hits, i)).every(t => {
+    const valid = 0 < t.windup && t.windup < t.release && t.release < t.impact && t.release < t.gap
+      && t.hold < t.recovery && start + t.impact > prevImpact;
+    prevImpact = start + t.impact;
+    start += t.gap;
+    return valid;
+  });
+}), '每段先蓄力再发射，允许齐射弹道重叠，实际命中仍严格有序');
 const shot = heroStrikeTiming('volley', 3, 0);
 const heavy = heroStrikeTiming('hammer', 1, 0);
 ok(heavy.windup > shot.windup && heavy.release - heavy.windup < heavy.windup / 2
@@ -33,8 +39,19 @@ ok(heavy.windup > shot.windup && heavy.release - heavy.windup < heavy.windup / 2
 const laser = heroStrikeTiming('laser', 3, 0);
 const follow = heroStrikeTiming('laser', 3, 1);
 ok(shot.windup >= 220 && shot.release - shot.windup >= 70 && laser.release - laser.windup >= 200
-  && laser.gap + follow.impact - laser.impact === 92 && follow.gap === 92,
+  && laser.gap + follow.impact - laser.impact === follow.gap && follow.gap < 80,
   '点射先架稳，激光先聚能，编队错峰命中');
+ok((['laser','pulse','volley'] as const).every(move => {
+  const duration = (hits: number) => {
+    let elapsed = 0;
+    for (let i = 0; i < hits; i++) {
+      const t = heroStrikeTiming(move, hits, i);
+      elapsed += i === hits - 1 ? t.impact : t.gap;
+    }
+    return elapsed;
+  };
+  return duration(6) <= duration(2) + 100 && duration(6) < 850;
+}), '六路脉冲、激光与阵列齐射共用一次起势，六发不比双发多等一轮');
 ok(!attackForCard('c67', 'pierce', 1).drones && [2, 3, 4, 6].every(hits =>
   attackForCard('c105+', 'pierce', hits).drones === Math.min(4, hits))
   && attackForCard('c113', 'pierce', 3).ward === true && !cardAttacks.c105?.drones,

@@ -1,7 +1,9 @@
 import { viewport, VW } from '../gfx/canvas';
-import { ARCHIVE, C, FONT_NUM, FONT_TITLE } from '../gfx/theme';
-import { bar, iconAction, paperLabel, text } from '../gfx/ui';
-import { paperFace, paperSurface } from '../gfx/foreground';
+import { C, FONT_NUM, FONT_TITLE, PRINT } from '../gfx/theme';
+import { action, bar, iconAction, text } from '../gfx/ui';
+import { holding } from '../gfx/controls';
+import { archiveCover } from '../gfx/art/archive';
+import { reduceMotion } from '../gfx/motion';
 import { homeStart } from '../gfx/home-ui';
 import { drawArtIcon } from '../gfx/art/icons';
 import { drawTitleWordmark } from '../gfx/title-wordmark';
@@ -22,7 +24,7 @@ export function drawTitle(openSettings: () => void, openPack?: () => void) {
   if (save) {
     homeStart(cx, 348, '继续这一局', resumeRun,
       `${save.stageName} · 第 ${save.floor} 层 · ${save.hp}/${save.maxHp} 生命`);
-    drawNewRunLink(cx, 450, startNew);
+    action(cx - 106, 456, 212, 42, '开始新的一局', startNew, 'ghost', { size: 18 });
   } else {
     homeStart(cx, 348, '开始游戏', startNew);
   }
@@ -30,61 +32,50 @@ export function drawTitle(openSettings: () => void, openPack?: () => void) {
   drawArchive(cx, 528, openPack);
   const right = viewport.x + viewport.w;
   iconAction(right - 72, viewport.y + 22, 48, 44, 'settings', '设置', openSettings);
-  text('v0.4.0 · MIT License', right - 40, viewport.y + viewport.h - 28, { size: 12, color: C.faint, align: 'right' });
 }
 
-function drawNewRunLink(cx: number, y: number, run: () => void) {
-  const w = 168, h = 40;
-  const x = cx - w / 2;
-  const lit = hover(x, y, w, h);
-  if (lit) paperFace(x, y, w, h, ARCHIVE.hover, ARCHIVE.edge);
-  text('开始新的一局', cx, y + h / 2, {
-    size: 19, weight: 600, family: FONT_TITLE, align: 'center', color: lit ? C.ink : C.ink2,
-  });
-  onClick(x, y, w, h, run, '开始新的一局');
-}
 
 function drawArchive(cx: number, y: number, openPack?: () => void) {
-  const w = 720, h = 172;
-  const x = cx - w / 2;
-  const bankW = 430;
-  const gap = 20;
-  const growthX = x + bankW + gap;
-  const growthW = w - bankW - gap;
-  const left = x + 24;
-  const right = x + w - 24;
-  const bankEnd = x + bankW - 24;
+  const bankW = 466, growthW = 336, gap = 28, h = 190;
+  const x = cx - (bankW + growthW + gap) / 2;
+  const gx = x + bankW + gap;
   const bank = sourceBank();
   const progress = bankProgress(bank);
   const level = growthLevel();
   const bankLit = !!openPack && hover(x, y, bankW, h);
-  const growthLit = hover(growthX, y, growthW, h);
-  paperSurface(x, y, bankW, h, bankLit ? ARCHIVE.hover : ARCHIVE.panel);
-  paperSurface(growthX, y, growthW, h, growthLit ? ARCHIVE.hover : ARCHIVE.panel);
+  const growthLit = hover(gx, y, growthW, h);
+  const lift = (lit: boolean) => lit && !reduceMotion() ? holding(lit) ? 1 : 5 : 0;
+  const by = y - lift(bankLit);
+  const gy = y - lift(growthLit);
+  archiveCover(x, by, true, bankLit);
+  archiveCover(gx, gy, false, growthLit);
 
-  paperLabel('题库', left, y + 36, 21, bankW - 80, bankLit);
-  text(bank.name, left, y + 76, { size: 19, color: C.ink2, maxW: bankEnd - left });
-  text('已掌握', left, y + 110, { size: 17, color: C.dim });
-  text(`${progress.mastered} / ${progress.total}`, bankEnd, y + 110, {
-    size: 20, weight: 600, family: FONT_NUM, color: C.gold, align: 'right',
+  const left = x + 202, right = x + bankW - 42;
+  const bw = right - left;
+  const heading = { size: 25, weight: 700, family: FONT_TITLE, color: '#ffebbf' };
+  const small = { size: 16, color: '#e1d5be' };
+  text('题库', left, by + 38, heading);
+  text(bank.name, left, by + 73, { size: 20, color: '#f2e9ce', maxW: bw });
+  text('已掌握', left, by + 107, small);
+  text(`${progress.mastered} / ${progress.total}`, right, by + 106, {
+    size: 20, weight: 600, family: FONT_NUM, color: C.numRule, align: 'right', maxW: bw - 58,
   });
-  const bw = bankEnd - left;
   const pct = progress.total ? progress.mastered / progress.total : 0;
-  bar(left, y + 128, bw, 7, pct > 0 ? Math.max(6 / bw, pct) : 0, C.gold);
+  bar(left, by + 124, bw, 7, pct > 0 ? Math.max(6 / bw, pct) : 0, C.gold);
   if (progress.answers > 0) {
-    text(`累计作答 ${progress.answers} 次`, left, y + 148, { size: 16, color: C.dim, maxW: bw - 112 });
-    text(`正确率 ${Math.round(progress.ok / progress.answers * 100)}%`, bankEnd, y + 148,
-      { size: 16, color: C.dim, align: 'right' });
+    text(`作答 ${progress.answers} 次`, left, by + 147, { ...small, maxW: bw - 101 });
+    text(`正确率 ${Math.round(progress.ok / progress.answers * 100)}%`, right, by + 147,
+      { ...small, align: 'right' });
   }
   if (openPack) {
-    drawArtIcon('forward', bankEnd - 8, y + 36, 22, bankLit ? C.gold : C.dim);
+    drawArtIcon('forward', right - 6, by + 38, 25, bankLit ? C.numRule : PRINT.parchment);
     onClick(x, y, bankW, h, openPack, '题库');
   }
 
-  const gx = growthX + 24;
-  paperLabel('成长档案', gx, y + 36, 21, growthW - 80, growthLit);
-  drawArtIcon('forward', right - 8, y + 36, 22, growthLit ? C.gold : C.dim);
-  text(`Lv. ${level.level}`, gx, y + 92, { size: 30, family: FONT_NUM, weight: 600, color: C.gold });
-  text(`${level.xp} XP`, gx, y + 128, { size: 18, family: FONT_NUM, color: C.ink2 });
-  onClick(growthX, y, growthW, h, () => { G.panel = { k: 'growth' }; }, '成长档案');
+  text('成长档案', gx + 112, gy + 62, heading);
+  drawArtIcon('forward', gx + 288, gy + 62, 25, growthLit ? C.numRule : PRINT.parchment);
+  text(`Lv. ${level.level}`, gx + 112, gy + 110, { size: 28, family: FONT_NUM, weight: 700, color: C.numRule });
+  text(level.next ? `${level.xp} / ${level.next.xp} XP` : `${level.xp} XP`, gx + 112, gy + 145,
+    { size: 19, family: FONT_NUM, color: '#f2e9ce', maxW: 185 });
+  onClick(gx, y, growthW, h, () => { G.panel = { k: 'growth' }; }, '成长档案');
 }

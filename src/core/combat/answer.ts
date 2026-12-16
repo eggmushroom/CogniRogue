@@ -17,7 +17,7 @@ import {
 import type { Settlement, StrikeView } from './settlement';
 
 /**
- * 答题只记答案；整批答完才按顺序构造并执行计划，后一张读前一张结算后的实时状态。
+ * 每题立即判定并扣除失误体力；整组结束才按原顺序发动牌效。
  */
 
 /** 一次答题的全部中间结果；唯一的结算真值是 `s`，其余是答题自己的身份信息。 */
@@ -128,12 +128,12 @@ function feedbackOf(ctx: AnswerCtx): Feedback {
   };
 }
 
-export function answer(choice: number) {
+export function judgeAnswer(choice: number) {
   if (G.panel.k !== 'question' || G.busy || G.combo?.phase !== 'answer') return;
   const { idx, qid, q, view } = G.panel;
   const line = G.combo;
   const card = line.cards[line.at];
-  if (!card || line.slots[line.at] !== idx || G.hand[idx] !== card.id) return;
+  if (card?.result !== 'pending' || line.slots[line.at] !== idx || G.hand[idx] !== card.id) return;
   if (!Number.isInteger(choice) || choice < 0 || choice >= view.options.length) return;
   const right = choice === view.answer;
   const attempt = { qid, right, choice: view.originalIndices[choice] + 1, optionOrder: view.originalIndices.slice() };
@@ -148,7 +148,7 @@ export function answer(choice: number) {
     G.qSolved[qid] = true;
   } else {
     G.runBad += 1;
-    line.misses += 1;
+    loseStamina();
   }
   // 题库可能回退到其他主题；按原题主题和洗牌前的选项序号记账。
   if (G.endless && !firstAttempt) {
@@ -162,24 +162,39 @@ export function answer(choice: number) {
       refreshStudyTurnAvailability();
     }
   }
+  return card.result;
+}
+
+/** 错题允许停在原题面复核；推进只消费一次已判定的答题记录。 */
+export function advanceAnswer() {
+  const line = G.combo;
+  if (G.panel.k !== 'question' || G.busy || line?.phase !== 'answer') return;
+  if (line.slots[line.at] !== G.panel.idx || !line.cards[line.at]?.response) return;
   line.at += 1;
   G.panel = { k: 'none' };
   nextComboQuestion();
+}
+
+/** 无交互的模拟和规则检查直接推进。 */
+export function answer(choice: number) {
+  if (judgeAnswer(choice)) advanceAnswer();
 }
 
 /** 最近一张实际结算牌的结果，供模拟和调试读取，不作为战斗面板。 */
 let lastFb: Feedback | null = null;
 export function lastFeedback() { return lastFb; }
 
-export const COMBO_STAMP_MS = 220;
-export const COMBO_SWEEP_MS = 360;
-export const CARD_DRAW_MS = 380;
+export const COMBO_STAMP_MS = 185;
+export const COMBO_SWEEP_MS = 320;
+export const CARD_DRAW_MS = 350;
 export const comboSweepGap = (count: number) => Math.min(48, 190 / Math.max(1, count - 1));
-export const cardDrawGap = (count: number) => Math.min(66, 220 / Math.max(1, count - 1));
-const CARD_LEAD_MS = 135;
+export const cardDrawGap = (count: number) => Math.min(54, 180 / Math.max(1, count - 1));
+const CARD_LEAD_MS = 115;
 const sweepWait = (count: number) => 40 + (count ? COMBO_SWEEP_MS + comboSweepGap(count) * (count - 1) : 0);
 
 function cardRecovery(s: Settlement) {
+  // 制胜一击不用为下一张牌留起手间隔；有抽牌时仍等牌落手。
+  if ((G.pending === 'clear' || G.pending === 'win') && s.hits.length && !s.budget.draw) return 150;
   const recover = s.budget.blk + s.budget.blkEarly > 0 ? 390 : s.hits.length ? 305 : 230;
   const draw = s.budget.draw;
   return draw ? Math.max(recover, CARD_DRAW_MS + cardDrawGap(draw) * (draw - 1)) : recover;
@@ -216,8 +231,7 @@ export function replayCombo(line: Combo) {
     const playable = keepsComboCard(card);
     line.phase = 'effect';
     line.at = playable && !G.pending ? order : -1;
-    // 失误代价仍按原顺序结算，但错牌不属于行动队列。已分出胜负时不再触发牌效或失误反应。
-    if (card.result === 'wrong') loseStamina();
+    // 失误触发的宝物和敌人反应保留原顺序；体力在作答时已经扣除。
     if (G.pending || card.result === 'skipped') return advance();
     if (playable) later(CARD_LEAD_MS, () => commit(card, line.slots[order], advance));
     else commit(card, line.slots[order], advance);

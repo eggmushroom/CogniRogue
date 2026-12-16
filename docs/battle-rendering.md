@@ -34,9 +34,9 @@
 
 ## 营地、商店和事件
 
-三个场景使用各自的背景，并延续战斗立绘的纸片轮廓和排线。营地左侧是面向火炉的机器人背面立绘，右侧是三个竖排选项。商店先播放商人入场，点击商人后货架滑入，关闭货架回到商人。事件的插画随事件变化，选项与插画分区显示。
+营地左侧是面向火炉的机器人背面立绘，右侧是三个竖排选项。商店先播放商人入场，点击商人后货架滑入，关闭货架回到商人。事件书册外为纯黑，左页是故事插画，右页为正文和选项。
 
-对应实现：[场景背景](../src/gfx/interlude-backdrop.ts) · [场景插画](../src/scenes/interlude-illustration.ts) · [营地选项](../src/scenes/rest.ts) · [商店场景与货架](../src/scenes/overlay/shop.ts)。
+对应实现：[场景背景](../src/gfx/interlude-backdrop.ts) · [事件插画](../src/gfx/art/event-plates.ts) · [营地选项](../src/scenes/rest.ts) · [商店场景与货架](../src/scenes/overlay/shop.ts)。
 
 ## 牌堆与首手
 

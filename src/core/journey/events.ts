@@ -212,8 +212,7 @@ export function upgradeCard(i: number) {
   if (isUpgraded(id)) return;
   // 换 id 就是精炼：base:strike → base:strike+
   G.deck[i] = upgradedId(id);
-  // 代价在选完牌时才收；收完那一句提示要发给玩家，不能算了就扔。
-  notePending(settlePendingCost());
+  settlePendingCost();
   finishNode();
 }
 
@@ -223,7 +222,7 @@ export function forgetCard(i: number): boolean {
   // 少于 5 张时每回合重复抽同一批牌
   if (G.deck.length <= 4) { finishNode(); return false; }
   G.deck.splice(i, 1);
-  notePending(settlePendingCost());
+  settlePendingCost();
   finishNode();
   return true;
 }
@@ -246,13 +245,16 @@ function sectionOption(t: string, label: string, match: (card: CardDef) => boole
 const unrefinedBasics = () => cardPickSlots('up').filter(i => defOf(G.deck[i]).kind === 'basic');
 const unrefinedKnowledge = () => cardPickSlots('up').filter(i => defOf(G.deck[i]).kind === 'knowledge');
 
+function cannotRemove() { return cardPickSlots('rm').length ? null : '至少保留四张牌'; }
+function cannotRefine() { return cardPickSlots('up').length ? null : '没有可精炼的卡牌'; }
+
 export const EVENTS: EventDef[] = [
   {
-    id: 'index-cards', title: '散落的索引卡',
-    text: '地上一摊被别人拆散的知识卡。墨迹还新，边缘被人反复捏过：这个人大概也在这里卡住过。',
+    id: 'index-cards', title: '风把归途吹散了',
+    text: '东窗被风撞开，一叠索引卡卷出塔楼。小信使抱紧线轴。细线就快放尽了，系在末端的地图正从你的钳口滑脱。',
     opts: [
       {
-        t: '拾起来，收进自己的牌组',
+        t: '探身夹住地图',
         sub: () => `获得一张随机知识卡（已精炼），失去 ${FX.indexCardCost} 点生命`,
         payHp: FX.indexCardCost,
         run: () => {
@@ -260,27 +262,28 @@ export const EVENTS: EventDef[] = [
           const c = grantCard(true);
           if (!c) return '每种卡你都收齐了上限：这一次你只是把它们理了一遍。';
           const lost = hurtBy(FX.indexCardCost);
-          return `你把「${c.name}」那张卡收进了牌组（已精炼），代价是 ${lost} 点生命。`;
+          return `钳口咔哒一合。「${c.name}」的烫金线在钳尖留下一道印记。失去 ${lost} 点生命。`;
         },
       },
       {
-        t: '按顺序重新排好',
+        t: '帮它把线收回来',
         sub: () => `回复 ${FX.indexSortHeal} 点生命`,
         run: () => {
           const got = healBy(FX.indexSortHeal);
           return got ? `你按顺序排好了它们，回了 ${got} 点生命。` : '你按顺序排好了它们：你已经满血，不需要再回。';
         },
       },
-      { t: '绕过去', sub: () => '什么也不发生', run: () => '你没有碰它。' },
+      { t: '松手，让它飞', sub: () => '', run: () => '你没有碰它。' },
     ],
   },
   {
-    id: 'notebook', title: '旧笔记本',
-    text: '一本写着你名字的笔记本，翻开全是错的题。每一道旁边都标了当时的想法：大部分标错了。',
+    id: 'notebook', title: '明天的笔迹',
+    text: '你在旧笔记本上写下日期。对页立刻浮出一行歪字：「明天别走西楼梯。」落款是你的编号。笔尖还在等你回信。',
     opts: [
       {
-        t: '把错题重抄一遍',
-        sub: () => `精炼一张你选择的牌，失去 ${FX.notebookCost} 点生命`,
+        t: '把绕行的路线画给它',
+        blocked: cannotRefine,
+        sub: () => `精炼一张自选卡，失去 ${FX.notebookCost} 点生命`,
         payHp: FX.notebookCost,
         run: () => {
           // 有牌可精炼才开面板，血在挑完之后扣
@@ -290,8 +293,9 @@ export const EVENTS: EventDef[] = [
         },
       },
       {
-        t: '把错得最多的那几页撕掉',
-        sub: () => `永久移除一张你选择的牌，回复 ${FX.notebookSweepHeal} 点生命`,
+        t: '撕下那页警告',
+        blocked: cannotRemove,
+        sub: () => `永久移除一张自选卡，回复 ${FX.notebookSweepHeal} 点生命`,
         run: () => {
           if (!openCardPick('rm')) return null;
           // 回血要等真的删掉一张后才结算；先记在 pendingHeal 上，取消时清掉。
@@ -299,116 +303,118 @@ export const EVENTS: EventDef[] = [
           return `你撕掉一页；选一张要移除的牌（选完才回 ${FX.notebookSweepHeal} 点生命）。`;
         },
       },
-      { t: '合上，放回原处', sub: () => '什么也不发生', run: () => '你把它放了回去。' },
+      { t: '合上本子，记住西楼梯', sub: () => '', run: () => '你把它放了回去。' },
     ],
   },
   {
-    id: 'keeper', title: '守夜人',
-    text: '一个坐在灯下的人抬起头："想过去，留一样东西。"他没有说是什么东西。',
+    id: 'keeper', title: '等在桥头的人',
+    text: '小信使停在桥那头，不敢走进暗处。守夜人提起快熄的灯。「借我一页做灯芯吧。要是肯借点蒸汽，我还能替你压一次金印。」',
     opts: [
       {
-        t: '把一张卡留下来', sub: () => '永久移除一张你选择的牌',
+        t: '折一页给他做灯芯', sub: () => '永久移除一张自选卡',
+        blocked: cannotRemove,
         run: () => {
           if (!openCardPick('rm')) return null;
           return '你把一张卡留在了灯下；选一张要留下的牌。';
         },
       },
       {
-        t: `给他 ${FX.keeperCost} 点生命`, sub: () => '他替你精炼一张你选择的牌',
+        t: '接上背后的排汽管', sub: () => '精炼一张自选卡',
+        blocked: cannotRefine,
         payHp: FX.keeperCost,
         run: () => {
           if (!openCardPick('up')) return null;
           G.pendingCost = FX.keeperCost;
-          return `你把手按在钱袋上；选一张要精炼的牌（选完才付 ${FX.keeperCost} 点生命）。`;
+          return `守夜人把铜印架上火苗，等你递给他一页。`;
         },
       },
-      { t: '什么也不留，转身离开', sub: () => '什么也不发生', run: () => '他没有拦你。' },
+      { t: '过桥去接小信使', sub: () => '', run: () => '他没有拦你。' },
     ],
   },
   {
-    id: 'lamp-hall', title: '长明灯廊',
-    text: '一整条廊道的灯都亮着，只有尽头那盏是灭的。你可以在这里坐一会儿，也可以去把那盏灯点上。',
+    id: 'lamp-hall', title: '替谁留的灯',
+    text: '闭馆钟响了，长廊里的灯依次熄灭。一只衔着信的纸鸟从灯罩里钻出来。你拧亮手边的灯，它便朝你飞了一段。',
     opts: [
       {
-        t: '坐一会儿', sub: () => `回复 ${FX.lampRestHeal} 点生命`,
+        t: '留一盏灯，等它飞来', sub: () => `回复 ${FX.lampRestHeal} 点生命`,
         run: () => {
           const got = healBy(FX.lampRestHeal);
           return got ? `你在灯下坐了一会儿，回了 ${got} 点生命。` : '你在灯下坐了一会儿：你已经满血，不需要再回。';
         },
       },
       {
-        t: '去点那盏灭的灯',
-        sub: () => `获得一张随机知识卡，但会掉 ${FX.lampLightCost} 点生命`,
+        t: '跑在前面，替它点灯',
+        sub: () => `获得一张随机知识卡，失去 ${FX.lampLightCost} 点生命`,
         payHp: FX.lampLightCost,
         run: () => {
           const c = grantCard(false);
           if (!c) return '灯亮起来，照见的还是同一批卡：没有新的可抄。';
           const lost = hurtBy(FX.lampLightCost);
-          return `灯亮了，你借着光抄下「${c.name}」那张卡，代价是 ${lost} 点生命。`;
+          return `纸鸟把「${c.name}」塞进你的钳口，折起翅膀睡着了。失去 ${lost} 点生命。`;
         },
       },
-      { t: '转身离开', sub: () => '什么也不发生', run: () => '你沿着廊道走过去了。' },
+      { t: '沿着月光离开', sub: () => '', run: () => '你沿着廊道走过去了。' },
     ],
   },
   {
-    id: 'book-lift', title: '书梯',
-    text: '一把带轮子的书梯停在最顶层，上面那本书正一点一点往外滑。你够不到，除非爬上去。',
+    id: 'book-lift', title: '别往下看',
+    text: '书梯突然滑向断轨。右钳刚扣住横档，头顶就传来一声「接住！」一本书从顶层滑落，红书签在你目镜前一晃。',
     opts: [
       {
-        t: '爬上去接住它',
+        t: '伸出左钳接书',
         sub: () => `获得一张随机知识卡（已精炼），失去 ${FX.liftCost} 点生命`,
         payHp: FX.liftCost,
         run: () => {
           const c = grantCard(true);
           if (!c) return '接住了，但这一种你已经收得够多：这一趟只换来手上的一道木刺。';
           const lost = hurtBy(FX.liftCost);
-          return `你接住了「${c.name}」那张卡（已精炼），代价是 ${lost} 点生命。`;
+          return `书签缠住了腕轴。翻开的那页写着「${c.name}」。失去 ${lost} 点生命。`;
         },
       },
       {
-        t: '把梯子扶稳，靠着歇一会儿',
+        t: '踩住刹车，扣紧横档',
         sub: () => `回复 ${FX.liftRest} 点生命`,
         run: () => {
           const got = healBy(FX.liftRest);
           return got ? `你靠着梯子坐了一会儿，回了 ${got} 点生命。` : '你靠着梯子坐了一会儿：已经不需要再回了。';
         },
       },
-      { t: '让它滑下去', sub: () => '什么也不发生', run: () => '书掉在地上，你没有捡。' },
+      { t: '跳回平台', sub: () => '', run: () => '书掉在地上，你没有捡。' },
     ],
   },
   {
-    id: 'copier', title: '复印机',
-    text: '角落里有一台还在通电的复印机，绿灯一闪一闪。玻璃板上没有落灰，像是一直有人在用。',
+    id: 'copier', title: '另一只手',
+    text: '你从玻璃上抬起机械臂，倒影却没动。咔哒，咔哒。玻璃下的钳爪在讨一张牌，出纸口已经吐出了它的拓印。',
     opts: [
       {
-        t: '把手里的一张放上玻璃板',
+        t: '让它抽一张试印',
         sub: () => `随机复制一张你的牌，失去 ${FX.copyCost} 点生命`,
         payHp: FX.copyCost,
         run: () => {
           const c = copyCard();
           if (!c) return '机器吐出一张白纸：你带的每一种都已经够多了。';
           const lost = hurtBy(FX.copyCost);
-          return `机器完整地印出了「${c.name}」，代价是 ${lost} 点生命。`;
+          return `两张「${c.name}」严丝合缝，只有一张还留着余温。失去 ${lost} 点生命。`;
         },
       },
       {
-        t: '躺在出纸口上睡一会儿',
+        t: '把腕轴贴在温热的玻璃上',
         sub: () => `回复 ${FX.copyRest} 点生命`,
         run: () => {
           const got = healBy(FX.copyRest);
           return got ? `出纸口还是温的，你睡了十分钟，回了 ${got} 点生命。` : '出纸口还是温的，你躺了一会儿：已经睡够了。';
         },
       },
-      { t: '拔掉电源', sub: () => '什么也不发生', run: () => '绿灯熄了。你听见一个很小的声音跟着停了。' },
+      { t: '拔掉插头', sub: () => '', run: () => '绿灯熄了。你听见一个很小的声音跟着停了。' },
     ],
   },
   {
-    id: 'wrong-page', title: '错页',
-    text: '一页纸夹在完全不该出现的地方。字是对的，但讲的不是这本书的事。',
+    id: 'wrong-page', title: '门里也在下雨',
+    text: '雨水顺着错装的书页淌到桌上。你推开纸门，门后也有一个你，正把钳爪伸向你。水越涨越高，脚下的踏板只站得下一台机器。',
     opts: [
       {
-        t: '顺着读下去',
-        sub: () => `一半概率得到一张（已精炼）知识卡，一半概率失去 ${FX.wrongPageCost} 点生命`,
+        t: '扣住它的腕轴',
+        sub: () => `50% 获得精炼知识卡，50% 失去 ${FX.wrongPageCost} 点生命`,
         // 赌输的那一半是要付血的：付不起就不让赌，否则「一半概率失去 10 点」
         // 在低血时会静默变成「一半概率失去 0 点」。
         payHp: FX.wrongPageCost,
@@ -416,82 +422,83 @@ export const EVENTS: EventDef[] = [
           if (roll() <= 50) {
             const c = grantCard(true);
             return c
-              ? `这一页正好接得上：你抄下了「${c.name}」（已精炼）。`
+              ? `它把你拉上踏板，自己化成了一张精炼过的「${c.name}」。`
               : '这一页的内容你已经收得够多，抄了也没地方放。';
           }
           const lost = hurtBy(FX.wrongPageCost);
-          return `读下去才发现是另一本书，而且写得比你记得的更清楚：你头疼得厉害，失去 ${lost} 点生命。`;
+          return `踏板翻了个面。你从书里摔回桌上，失去 ${lost} 点生命。`;
         },
       },
       {
-        t: '把它还回原处',
+        t: '合上门，擦干书页',
         sub: () => `回复 ${FX.wrongPageRest} 点生命`,
         run: () => {
           const got = healBy(FX.wrongPageRest);
           return got ? `你把它插回了该在的位置，回了 ${got} 点生命。` : '你把它插回了该在的位置：已经满血了。';
         },
       },
-      { t: '不去管它', sub: () => '什么也不发生', run: () => '你绕开了那一页。' },
+      { t: '翻过这一页', sub: () => '', run: () => '你绕开了那一页。' },
     ],
   },
   {
-    id: 'drawer', title: '卡片抽屉',
-    text: '一整屉的知识卡，只按年份排过，没有别的顺序。每张边角都被人翻得起了毛。',
+    id: 'drawer', title: '抽屉里的夜班',
+    text: '末班钟响过，黄铜抽屉还在进进出出。小工正伸长吊臂往里塞卡，脚下那摞眼看就要倒了。',
     opts: [
       {
-        t: '抓一把塞进牌组',
+        t: '迎着弹簧抢救最上面一张',
         sub: () => `获得一张随机知识卡，失去 ${FX.drawerCost} 点生命`,
         payHp: FX.drawerCost,
         run: () => {
           const c = grantCard(false);
           if (!c) return '抽屉里全是你已经收满的那些：抓起来又放下了。';
           const lost = hurtBy(FX.drawerCost);
-          return `你抓到了「${c.name}」那张卡，代价是 ${lost} 点生命。`;
+          return `小工冲你脱帽致谢，帽子底下还顶着「${c.name}」。失去 ${lost} 点生命。`;
         },
       },
       {
-        t: '按顺序重新排一遍',
+        t: '托住它，帮忙归档',
         sub: () => `回复 ${FX.drawerSort} 点生命`,
         run: () => {
           const got = healBy(FX.drawerSort);
           return got ? `你把一整屉按顺序排好了，回了 ${got} 点生命。` : '你排好了整屉卡片：已经满血了。';
         },
       },
-      { t: '关上抽屉', sub: () => '什么也不发生', run: () => '抽屉滑回去，发出一声很闷的响。' },
+      { t: '把抽屉推稳', sub: () => '', run: () => '抽屉滑回去，发出一声很闷的响。' },
     ],
   },
   {
-    id: 'lamp-oil', title: '灯油',
-    text: '一小罐灯油挂在墙上，旁边贴着字条："只给还在这里的人"。你自己的灯芯已经烧得很短了。',
+    id: 'lamp-oil', title: '少了一拍的引擎',
+    text: '中间那根活塞又卡住了。修灯匠提着油壶，凑到你背后。「趁热换个大缸套？头几下会很疼。也可以只给你上点油。」',
     opts: [
       {
-        t: '添满自己的灯芯',
-        sub: () => `生命上限 +${FX.maxHpGain}（当前生命不变），失去 ${FX.maxHpCost} 点生命`,
+        t: '换上大缸套',
+        sub: () => `生命上限 +${FX.maxHpGain}，失去 ${FX.maxHpCost} 点生命`,
         payHp: FX.maxHpCost,
         run: () => {
           const lost = hurtBy(FX.maxHpCost);
           const grown = raiseMaxHp(FX.maxHpGain);
-          return `灯芯续长了一截：生命上限 +${grown}（现在 ${G.maxHp}），代价是 ${lost} 点生命。`;
+          return `新缸套稳稳扣住活塞：生命上限 +${grown}（现在 ${G.maxHp}），代价是 ${lost} 点生命。`;
         },
       },
       {
-        t: '借这盏灯读一会儿',
+        t: '给三个活塞都上点油',
         sub: () => `回复 ${FX.oilHeal} 点生命`,
         run: () => {
           const got = healBy(FX.oilHeal);
-          return got ? `你借着这盏灯读了一会儿，回了 ${got} 点生命。` : '你借着这盏灯读了一会儿：已经满血了。';
+          return got ? `活塞重新动了起来，回了 ${got} 点生命。` : '活塞重新动了起来：已经满血了。';
         },
       },
-      { t: '把油罐放回原处', sub: () => '什么也不发生', run: () => '你没有动那罐油。' },
+      { t: '谢过她，继续赶路', sub: () => '', run: () => '你没有动那罐油。' },
     ],
   },
   {
-    id: 'book-cart', title: '还书车',
-    text: '一辆装满书的推车横在过道里，最上面那本还夹着借阅条。没有人在管它。',
+    id: 'book-cart', title: '末班还书车',
+    text: '还书车冲下陡坡，车尾的小工拼命摇铃。你看见自己的借阅条还钉在车上。过了这道弯，它要到明年才回来。',
     opts: [
       {
-        t: '把自己的一张牌放上去',
-        sub: () => `永久移除一张你选择的牌，回复 ${FX.cartHeal} 点生命`,
+        t: '追上去，把欠的那页还掉',
+        blocked: cannotRemove,
+        sub: () => `永久移除一张自选卡，回复 ${FX.cartHeal} 点生命`,
         run: () => {
           if (!openCardPick('rm')) return null;
           G.pendingHeal = FX.cartHeal;
@@ -499,26 +506,27 @@ export const EVENTS: EventDef[] = [
         },
       },
       {
-        t: '从车上拿一本',
+        t: '攀上车，再借一本',
         sub: () => `获得一张随机知识卡，失去 ${FX.cartCost} 点生命`,
         payHp: FX.cartCost,
         run: () => {
           const c = grantCard(false);
           if (!c) return '车上全是你已经收满的那些：你把手收了回来。';
           const lost = hurtBy(FX.cartCost);
-          return `你从车上抽走了「${c.name}」那张卡，代价是 ${lost} 点生命。`;
+          return `铃声渐远。你攥着「${c.name}」，借阅条上又多了一年。失去 ${lost} 点生命。`;
         },
       },
-      { t: '绕过去', sub: () => '什么也不发生', run: () => '你侧身从推车旁边挤了过去。' },
+      { t: '闪到廊柱后面', sub: () => '', run: () => '你侧身从推车旁边挤了过去。' },
     ],
   },
   {
-    id: 'bindery', title: '装订台',
-    text: '胶锅还温着，线轴整整齐齐。上一个用这里的人把工具收拾得比自己的笔记仔细。',
+    id: 'bindery', title: '缝进书里的线',
+    text: '装订师刚一收针，你的机械臂就跟着抬了起来。红线穿过书脊，另一头竟缠在你的腕轴上。「要缝牢，还是拆掉这一页？」',
     opts: [
       {
-        t: '把自己的笔记重新装订一遍',
-        sub: () => `精炼一张你选择的牌，失去 ${FX.bindCost} 点生命`,
+        t: '忍着拉扯，再缝一针',
+        blocked: cannotRefine,
+        sub: () => `精炼一张自选卡，失去 ${FX.bindCost} 点生命`,
         payHp: FX.bindCost,
         run: () => {
           if (!openCardPick('up')) return null;
@@ -527,113 +535,114 @@ export const EVENTS: EventDef[] = [
         },
       },
       {
-        t: '拆掉一页',
-        sub: () => `永久移除一张你选择的牌，回复 ${FX.bindHeal} 点生命`,
+        t: '剪断红线，拆去一页',
+        blocked: cannotRemove,
+        sub: () => `永久移除一张自选卡，回复 ${FX.bindHeal} 点生命`,
         run: () => {
           if (!openCardPick('rm')) return null;
           G.pendingHeal = FX.bindHeal;
           return `你从线里抽出一页；选一张要拆掉的牌（选完才回 ${FX.bindHeal} 点生命）。`;
         },
       },
-      { t: '不碰别人的工具', sub: () => '什么也不发生', run: () => '你把工具摆回原样，走了。' },
+      { t: '请他先解开腕轴上的线', sub: () => '', run: () => '你把工具摆回原样，走了。' },
     ],
   },
   {
-    id: 'shelf-gap', title: '书架缝',
-    text: '两排书架之间有一道缝，里面卡着东西。你伸手够得到，只是木板边缘全是毛刺。',
+    id: 'shelf-gap', title: '夹缝里的来信',
+    text: '两排书架正缓缓合拢。缝里探出一只铜钳，把一封信使劲往外递。灯光一晃，你才看清它的钳尖卡在木刺里。',
     opts: [
       {
-        t: '伸手去摸',
+        t: '趁书架合拢前抽出信',
         sub: () => `获得一张随机知识卡（已精炼），失去 ${FX.shelfCost} 点生命`,
         payHp: FX.shelfCost,
         run: () => {
           const c = grantCard(true);
           if (!c) return '摸出来的是空的：缝里那点东西早被翻走了。';
           const lost = hurtBy(FX.shelfCost);
-          return `你从缝里抽出「${c.name}」那张卡（已精炼），代价是 ${lost} 点生命。`;
+          return `信封刚滑出缝隙，书架就合上了。里面是「${c.name}」。失去 ${lost} 点生命。`;
         },
       },
       {
-        t: '用手电照一照',
+        t: '举灯替它挑掉木刺',
         sub: () => `回复 ${FX.shelfHeal} 点生命`,
         run: () => {
           const got = healBy(FX.shelfHeal);
           return got ? `你照着看清楚了，顺手把毛刺磨平，回了 ${got} 点生命。` : '你照着看清楚了：已经不需要再歇了。';
         },
       },
-      { t: '算了', sub: () => '什么也不发生', run: () => '你把手缩了回来。' },
+      { t: '收手避开书架', sub: () => '', run: () => '你把手缩了回来。' },
     ],
   },
   {
-    id: 'damp', title: '受潮的纸箱',
-    text: '一箱泡过水的资料，纸板已经软了。有些页还粘在一起，有些已经烂成浆。',
+    id: 'damp', title: '纸船靠岸',
+    text: '漏雨的书库里，一只纸船碰了碰你的钢靴。船上拴着根细线，顺着线摸过去，是一箱泡烂的信。最上面那封还没拆。',
     opts: [
       {
-        t: '一张张揭开',
-        sub: () => '一半概率得到一张随机知识卡，一半概率什么也没有',
+        t: '小心揭开粘住的信',
+        sub: () => '50% 获得一张随机知识卡',
         run: () => {
           if (roll() <= 50) {
             const c = grantCard(false);
             return c
-              ? `最底下那张还是干的：你收下了「${c.name}」。`
+              ? `信封里是「${c.name}」。纸船打了个转，又漂走了。`
               : '最底下那张你也已经有了，而且它一碰就散。';
           }
           return '你揭了十几张，没有一张能读的。手上全是水。';
         },
       },
       {
-        t: '把箱子搬到干燥的地方',
+        t: '把它们搬到炉边晾干',
         sub: () => `回复 ${FX.dampHeal} 点生命`,
         run: () => {
           const got = healBy(FX.dampHeal);
           return got ? `你把它挪到了通风口，回了 ${got} 点生命。` : '你把它挪到了通风口：已经不需要再回血了。';
         },
       },
-      { t: '不去碰它', sub: () => '什么也不发生', run: () => '你没有碰那个箱子。' },
+      { t: '把纸船放回水里', sub: () => '', run: () => '你没有碰那个箱子。' },
     ],
   },
   {
-    id: 'lost-found', title: '失物招领',
-    text: '一个木架，上面摆着别人丢下的东西：雨伞、围巾、一摞没有名字的卡。',
+    id: 'lost-found', title: '伞下的失主',
+    text: '你刚走到失物处，一把绿伞就向你倾过来。伞下的小家伙裹着红围巾。「这叠卡是你掉的吗？得对上编号才能领。」它翻开了登记簿。',
     opts: [
       {
-        t: '认领那摞没有名字的卡',
+        t: '烙下机身编号认领',
         sub: () => `获得一张随机知识卡，失去 ${FX.lostCost} 点生命`,
         payHp: FX.lostCost,
         run: () => {
           const c = grantCard(false);
           if (!c) return '你翻了翻那摞卡：每一张你都认得出。';
           const lost = hurtBy(FX.lostCost);
-          return `你认领了「${c.name}」那张卡，代价是 ${lost} 点生命。`;
+          return `小家伙在「${c.name}」上盖好章，又把伞往你这边挪了一点。失去 ${lost} 点生命。`;
         },
       },
       {
-        t: '把它们交给管理员',
+        t: '陪它把卡交回柜台',
         sub: () => `回复 ${FX.lostRest} 点生命`,
         run: () => {
           const got = healBy(FX.lostRest);
           return got ? `管理员向你道了谢，回了 ${got} 点生命。` : '管理员向你道了谢：你已经满血了。';
         },
       },
-      { t: '什么也不拿', sub: () => '什么也不发生', run: () => '你看了一眼，把手插回了口袋。' },
+      { t: '摇摇头，走进雨里', sub: () => '', run: () => '它收好卡片，继续等下一位过客。' },
     ],
   },
   {
-    id: 'section-index', title: '分卷索引',
-    text: '一册索引被分成红、蓝两卷。红卷的页边划着刀痕，蓝卷的每一页都压了一片薄铜。',
+    id: 'section-index', title: '桥只能落下一座',
+    text: '两座吊桥悬在书井上。红卷和蓝卷的锁链绷在同一根轴上，扳下任一边，另一边就会坠入井底。铜柄已经烧红了。',
     opts: [
-      sectionOption('翻红卷', '攻击类', c => !!c.effects.attack),
-      sectionOption('翻蓝卷', '纯防御类', c => !c.effects.attack &&
+      sectionOption('扳向红卷，取进攻篇', '攻击类', c => !!c.effects.attack),
+      sectionOption('扳向蓝卷，取守御篇', '纯防御类', c => !c.effects.attack &&
         (c.effects.block !== undefined || (c.effects.prepare?.blockMultiplier ?? 1) > 1)),
-      { t: '把索引合上', sub: () => '什么也不发生', run: () => '你把两卷并在一起，放回架上。' },
+      { t: '沿井壁绕行', sub: () => '', run: () => '你把两卷并在一起，放回架上。' },
     ],
   },
   {
-    id: 'tracing-table', title: '描影台', minStage: 2,
-    text: '灯从磨砂玻璃下面透上来。台角还剩一片描图纸，只够复刻一张卡。旁边的裁纸刀也还锋利。',
+    id: 'tracing-table', title: '影子先落了笔', minStage: 2,
+    text: '描影台亮起来时，你还没动，影子已经替你画完了半张牌。它把笔递给你，自己却把另一页推到了裁刀下。',
     opts: [
       {
-        t: '描下一张',
+        t: '和影子画完同一张牌',
         sub: () => `复制一张自选知识卡，保留精炼状态；失去 ${FX.tracingCost} 点生命`,
         payHp: FX.tracingCost,
         blocked: () => cardPickSlots('copy').length ? null : '没有未达副本上限的知识卡',
@@ -644,7 +653,7 @@ export const EVENTS: EventDef[] = [
         },
       },
       {
-        t: '裁去一张',
+        t: '按住纸，让影子裁掉一页',
         sub: () => `永久移除一张自选卡，失去 ${FX.tracingRemoveCost} 点生命`,
         payHp: FX.tracingRemoveCost,
         blocked: () => cardPickSlots('rm').length ? null : '牌组只剩四张，不能再移除',
@@ -654,15 +663,15 @@ export const EVENTS: EventDef[] = [
           return '挑一张要留在裁纸刀下的卡。';
         },
       },
-      { t: '熄灯离开', sub: () => '什么也不发生', run: () => '玻璃台慢慢暗了下去。' },
+      { t: '关灯，等影子回来', sub: () => '', run: () => '玻璃台慢慢暗了下去。' },
     ],
   },
   {
-    id: 'palimpsest', title: '重写的旧稿', minStage: 2,
-    text: '旧稿刮去表层后，底下浮出半行陌生字迹。再刮一层，就能把那行字完整地抄下来。',
+    id: 'palimpsest', title: '墨里有金子', minStage: 2,
+    text: '你刮掉旧稿上的一粒墨斑，一只金鸟从纸里挣出半边翅膀。它每扑一下，开头那几行字就淡一点。',
     opts: [
       {
-        t: '刮掉底稿，抄下新页',
+        t: '再刮一刀，放它出来',
         sub: () => `随机将一张未精炼的初始牌换成一张奖励牌，失去 ${FX.rewriteCost} 点生命`,
         payHp: FX.rewriteCost,
         blocked: () => !unrefinedBasics().length ? '没有未精炼的初始牌'
@@ -677,18 +686,18 @@ export const EVENTS: EventDef[] = [
           G.deck[i] = next.id;
           const lost = hurtBy(FX.rewriteCost);
           G.panel = { k: 'cardget', ids: [next.id], title: '旧稿换成新页' };
-          return `「${before}」换成了「${next.name}」，付出 ${lost} 点生命。`;
+          return `金鸟衔走了「${before}」，纸上留下「${next.name}」。失去 ${lost} 点生命。`;
         },
       },
-      { t: '留下底稿', sub: () => '什么也不发生', run: () => '你没有抹去纸上原来的字。' },
+      { t: '按住书页，留住原文', sub: () => '', run: () => '你没有抹去纸上原来的字。' },
     ],
   },
   {
-    id: 'proof-sheets', title: '夜班校样', minStage: 3,
-    text: '排字工把红笔推过来。「可以校两页，我从稿堆里抽。只校一页的话，你自己挑。」',
+    id: 'proof-sheets', title: '付印前一分钟', minStage: 3,
+    text: '钟针差一格就到午夜。排字工用肩膀抵住滚筒，把红笔塞给你。「我随手抽两页，来得及。你要自己找，就只够改一页了。」',
     opts: [
       {
-        t: '整批校对',
+        t: '接住他抽出的两页',
         sub: () => `随机精炼 ${FX.proofCount} 张知识卡，失去 ${FX.proofBatchCost} 点生命`,
         payHp: FX.proofBatchCost,
         blocked: () => unrefinedKnowledge().length < FX.proofCount ? '未精炼的知识卡不够' : null,
@@ -698,11 +707,11 @@ export const EVENTS: EventDef[] = [
           const ids = shuffle(slots).slice(0, FX.proofCount).map(i => (G.deck[i] = upgradedId(G.deck[i])));
           const lost = hurtBy(FX.proofBatchCost);
           G.panel = { k: 'cardget', ids, title: '校样精炼完成' };
-          return `排字工校完了 ${ids.length} 页。你付出 ${lost} 点生命。`;
+          return `最后一笔刚干，滚筒便卷走了 ${ids.length} 页校样。失去 ${lost} 点生命。`;
         },
       },
       {
-        t: '只校最重要的一页',
+        t: '自己挑出最要紧的一页',
         sub: () => `精炼一张自选卡，失去 ${FX.proofSingleCost} 点生命`,
         payHp: FX.proofSingleCost,
         blocked: () => cardPickSlots('up').length ? null : '没有未精炼的牌',
@@ -712,15 +721,15 @@ export const EVENTS: EventDef[] = [
           return '挑一张要交给排字工的卡。';
         },
       },
-      { t: '把红笔推回去', sub: () => '什么也不发生', run: () => '排字工点点头，把校样摞整齐。' },
+      { t: '还笔，让滚筒转起来', sub: () => '', run: () => '排字工点点头，把校样摞整齐。' },
     ],
   },
   {
-    id: 'margin-scale', title: '页边秤', minStage: 4,
-    text: '旧秤一端放着浸药的纸，另一端空着。底座刻着字：想拿纸，留下几页自己的余量。',
+    id: 'margin-scale', title: '最后一寸空白', minStage: 4,
+    text: '药师把最后一包药放上秤盘。你刚推过去一枚金币，他却指向书页的白边。「从那里剪一寸就够了。剪掉的地方，以后可写不了字了。」',
     opts: [
       {
-        t: '割下一截装订边',
+        t: '剪下白边，换药止血',
         sub: () => `本局生命上限 −${FX.marginMaxHpCost}，最多回复 ${FX.marginHeal} 点生命`,
         blocked: () => G.hp >= G.maxHp - FX.marginMaxHpCost ? '降低上限后，现在回不了血' : null,
         run: () => {
@@ -729,7 +738,7 @@ export const EVENTS: EventDef[] = [
           return `你用药纸止了血：回复 ${got} 点生命，本局生命上限降低 ${lost} 点。`;
         },
       },
-      { t: '不动这杆秤', sub: () => '什么也不发生', run: () => '你从秤边走开，秤盘没有晃。' },
+      { t: '把剪刀放回柜台', sub: () => '', run: () => '你从秤边走开，秤盘没有晃。' },
     ],
   },
 ];
@@ -771,12 +780,8 @@ export function chooseEventOption(i: number) {
   if (after.k === 'cardpick') after.from = { k: 'event', ev };
   // null 表示选项没被消费，面板留在原地
   if (msg === null) return;
-  // 选完就把这一句送到玩家眼前。早先 `run()` 的返回值只被拿去判 `null`，
-  // 42 个选项写的「你付出了 8 点生命」「你抄下了某某」全部没人读 ——
-  // 界面只剩血条自己在动，玩家不知道刚才发生了什么。
-  // 拿到卡的那一屏自己会摆出牌面，这句话挂在面板里，别飘在卡上面盖住它。
+  // 获卡页展示结果；生命变化由顶栏反馈，其他选项不再发场景飘字。
   if (after.k === 'cardget') after.note = msg;
-  else if (msg) emit({ t: 'note', text: msg });
   // 选项可能把面板交给 cardpick / cardget，收尾由那个面板自己做
   if (panelNow().k === 'event') finishNode();
 }
@@ -809,16 +814,4 @@ export function settlePendingCost(): string {
     note += `你撕掉一页，回了 ${got} 点生命。`;
   }
   return note;
-}
-
-/**
- * 把一句结算提示送到玩家眼前。
- *
- * `chooseEventOption()` 里发的是选项自己那句；这里发的是**选完牌才收的代价**——
- * 它发生在 `upgradeCard()` / `forgetCard()` 里，走的不是同一条路径。
- * 两条都从 `note` 事件出去，表现层只有一处要维护。
- */
-function notePending(note: string) {
-  if (!note) return;
-  emit({ t: 'note', text: note });
 }

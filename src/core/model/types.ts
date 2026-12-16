@@ -449,7 +449,6 @@ export interface Combo {
   /** 原始连招索引；没有当前展示或执行的牌时为 -1。 */
   at: number;
   phase: 'answer' | 'stamp' | 'filter' | 'effect' | 'discard';
-  misses: number;
 }
 
 export type ShopOffer = ({ k: 'card'; id: CardId } | { k: 'relic'; id: PowerId }) & {
@@ -465,6 +464,7 @@ interface ShopPanel {
 }
 
 type QuestionPanel = { k: 'question'; idx: number; qid: string; topic: string; q: Question; view: QView };
+export type StopPanel = ShopPanel | CardPickFrom;
 export type HomeReturnPanel = QuestionPanel | ShopPanel | { k: 'none' | 'rest' } | { k: 'event'; ev: EventDef };
 
 export interface RunAnswer {
@@ -491,16 +491,16 @@ export type Panel =
    * 开局选主题。`picks` 是**勾选顺序**，不是集合：先勾的先出题，
    * 所以顺序有语义，别改成排序后存。
    */
-  | { k: 'topic'; mode: 'review' | 'test'; picks: string[]; msg?: string }
-  | { k: 'test-deck'; picks: string[]; deck: CardId[]; msg?: string }
+  | { k: 'topic'; mode: 'review' | 'test'; picks: string[]; draft?: CardId[]; undo?: CardId[][]; msg?: string }
+  | { k: 'test-deck'; picks: string[]; deck: CardId[]; undo?: CardId[][]; msg?: string }
   | { k: 'test-end'; from: QuestionPanel | { k: 'none' } }
   | { k: 'run-home'; from: HomeReturnPanel }
   /** `q` 是点开那一刻抽到的题目快照，答题期间不随题库变。 */
   | QuestionPanel
-  | { k: 'answer-review'; groups: ReviewGroups<RunAnswer>; index: number; attempt: number; filter: 'right' | 'wrong' }
+  | { k: 'answer-review'; resume?: StopPanel; groups: ReviewGroups<RunAnswer>; index: number; attempt: number; filter: 'right' | 'wrong' }
   | { k: 'reward'; cards: CardDef[]; ledger?: boolean; gold?: number }
   | ShopPanel
-  | { k: 'relics'; from?: ReportData; focus?: { id: PowerId; viaList?: boolean } }
+  | { k: 'relics'; resume?: StopPanel; from?: ReportData; focus?: { id: PowerId; viaList?: boolean } }
   /**
    * 精英 / Boss 掉落；只有一个 id，没有"要不要拿"。
    *
@@ -518,14 +518,14 @@ export type Panel =
   | { k: 'rest' }
   | { k: 'cardpick'; mode: CardPickMode; from?: CardPickFrom; pick?: number }
   | { k: 'event'; ev: EventDef }
-  | { k: 'deck' }
+  | { k: 'deck'; resume?: StopPanel }
   | { k: 'pile'; kind: 'draw' | 'discard' }
   | { k: 'help'; fromSettings?: { msg: string; ok: boolean } }
   | { k: 'growth'; from?: ReportData; level?: number }
   | { k: 'pack'; msg: string; ok: boolean; loading?: boolean;
     page?: BankPage;
     deletion?: { id: string; name: string; fromDocument: boolean; pending: boolean } }
-  | { k: 'settings'; msg: string; ok: boolean; display?: true; form?: ModelForm }
+  | { k: 'settings'; msg: string; ok: boolean; display?: true; shortcuts?: { editing?: string; note?: string }; form?: ModelForm }
   | { k: 'plan'; data: PlanView; returnPage?: BankPage }
   | { k: 'report'; data: ReportData };
 
