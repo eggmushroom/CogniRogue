@@ -632,7 +632,7 @@ class DocumentPersistenceTests(unittest.TestCase):
 
         offload = AsyncMock(side_effect=extract)
         with patch.object(service, "run_in_threadpool", offload):
-            result = asyncio.run(service.upload_doc(Request({"type": "http"}, receive), "book.pdf"))
+            result = asyncio.run(service.upload_doc(Request({"type": "http", "headers": [(b"x-pdf-import", b"text")]}, receive), "book.pdf"))
 
         self.assertEqual(result["kind"], "pdf")
         offload.assert_awaited_once()

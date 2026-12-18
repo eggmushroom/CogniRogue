@@ -642,7 +642,7 @@ function drawBoon(msg?: string) {
     // 这个 label 是冒烟测试点开局的入口：坐标可以改，名字不能改。
     onClick(cx, cy, cw, ch, () => {
       if (m.id === 'study') {
-        if (!startStudy()) G.panel = { k: 'boon', msg: '当前题库没有可学习的题目，请切换或导入题库。' };
+        if (!startStudy()) G.panel = { k: 'boon', msg: '当前题库没有可学习的题目，请切换题库或从文档建题库。' };
       } else G.panel = { k: 'topic', mode: m.id, picks: [] };
     }, `mode:${m.id}`);
   });

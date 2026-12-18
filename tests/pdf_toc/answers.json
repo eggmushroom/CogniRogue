@@ -1,0 +1,2091 @@
+{
+  "learn-go-with-tests": {
+    "sha256": "d9a1f5f88df620cf3f046fc162d708300735687e7446c6b95b3c0856cfdfa25e",
+    "tocPages": [
+      2,
+      3
+    ],
+    "pages": 424,
+    "level": 1,
+    "scope": "chapters",
+    "note": "按目录平铺，含书名页条目。",
+    "chapters": [
+      {
+        "title": "Learn Go with Tests",
+        "printed": 3,
+        "pdf": 3
+      },
+      {
+        "title": "Why unit tests and how to make them work for you",
+        "printed": 5,
+        "pdf": 5
+      },
+      {
+        "title": "Hello, World",
+        "printed": 12,
+        "pdf": 12
+      },
+      {
+        "title": "Integers",
+        "printed": 22,
+        "pdf": 22
+      },
+      {
+        "title": "Iteration",
+        "printed": 25,
+        "pdf": 25
+      },
+      {
+        "title": "Arrays and slices",
+        "printed": 28,
+        "pdf": 28
+      },
+      {
+        "title": "Structs, methods & interfaces",
+        "printed": 37,
+        "pdf": 37
+      },
+      {
+        "title": "Pointers & errors",
+        "printed": 47,
+        "pdf": 47
+      },
+      {
+        "title": "Maps",
+        "printed": 59,
+        "pdf": 59
+      },
+      {
+        "title": "Dependency Injection",
+        "printed": 71,
+        "pdf": 71
+      },
+      {
+        "title": "Mocking",
+        "printed": 75,
+        "pdf": 75
+      },
+      {
+        "title": "Concurrency",
+        "printed": 86,
+        "pdf": 86
+      },
+      {
+        "title": "Select",
+        "printed": 93,
+        "pdf": 93
+      },
+      {
+        "title": "Reflection",
+        "printed": 101,
+        "pdf": 101
+      },
+      {
+        "title": "Sync",
+        "printed": 116,
+        "pdf": 116
+      },
+      {
+        "title": "Context",
+        "printed": 122,
+        "pdf": 122
+      },
+      {
+        "title": "Roman Numerals",
+        "printed": 131,
+        "pdf": 131
+      },
+      {
+        "title": "Maths",
+        "printed": 146,
+        "pdf": 146
+      },
+      {
+        "title": "Reading files",
+        "printed": 185,
+        "pdf": 185
+      },
+      {
+        "title": "HTML Templates",
+        "printed": 201,
+        "pdf": 201
+      },
+      {
+        "title": "Generics",
+        "printed": 220,
+        "pdf": 220
+      },
+      {
+        "title": "Revisiting arrays and slices with generics",
+        "printed": 231,
+        "pdf": 231
+      },
+      {
+        "title": "Introduction to acceptance testing",
+        "printed": 239,
+        "pdf": 239
+      },
+      {
+        "title": "Learn Go with Tests - Scaling Acceptance Tests (and light intro to gRPC)",
+        "printed": 247,
+        "pdf": 247
+      },
+      {
+        "title": "Working without mocks, stubs and spies",
+        "printed": 277,
+        "pdf": 277
+      },
+      {
+        "title": "Refactoring step, starting checklist",
+        "printed": 291,
+        "pdf": 291
+      },
+      {
+        "title": "Build an application",
+        "printed": 299,
+        "pdf": 299
+      },
+      {
+        "title": "HTTP Server",
+        "printed": 300,
+        "pdf": 300
+      },
+      {
+        "title": "JSON, routing & embedding",
+        "printed": 318,
+        "pdf": 318
+      },
+      {
+        "title": "IO and sorting",
+        "printed": 331,
+        "pdf": 331
+      },
+      {
+        "title": "Command line and project structure",
+        "printed": 353,
+        "pdf": 353
+      },
+      {
+        "title": "Time",
+        "printed": 365,
+        "pdf": 365
+      },
+      {
+        "title": "WebSockets",
+        "printed": 384,
+        "pdf": 384
+      },
+      {
+        "title": "OS Exec",
+        "printed": 402,
+        "pdf": 402
+      },
+      {
+        "title": "Error types",
+        "printed": 404,
+        "pdf": 404
+      },
+      {
+        "title": "Context-aware readers",
+        "printed": 408,
+        "pdf": 408
+      },
+      {
+        "title": "Revisiting HTTP Handlers",
+        "printed": 412,
+        "pdf": 412
+      },
+      {
+        "title": "TDD Anti-patterns",
+        "printed": 420,
+        "pdf": 420
+      }
+    ],
+    "expected": "locate"
+  },
+  "financial": {
+    "sha256": "876548797a3959d351c9188bc7997160cc245093d9276d79fb7407cd76b73bee",
+    "tocPages": [
+      3,
+      10
+    ],
+    "pages": 1251,
+    "level": 2,
+    "scope": "chapters",
+    "note": "正文按第 2 级的 34 章评测；第 1 级为篇。",
+    "chapters": [
+      {
+        "title": "金融数据分析中的R 软件介绍",
+        "printed": 15,
+        "pdf": 15,
+        "part": 1
+      },
+      {
+        "title": "金融数据及其特征",
+        "printed": 77,
+        "pdf": 77,
+        "part": 1
+      },
+      {
+        "title": "线性时间序列模型",
+        "printed": 143,
+        "pdf": 143,
+        "part": 2
+      },
+      {
+        "title": "自回归模型",
+        "printed": 167,
+        "pdf": 167,
+        "part": 2
+      },
+      {
+        "title": "移动平均模型",
+        "printed": 201,
+        "pdf": 201,
+        "part": 2
+      },
+      {
+        "title": "ARMA 模型",
+        "printed": 213,
+        "pdf": 213,
+        "part": 2
+      },
+      {
+        "title": "单位根过程",
+        "printed": 223,
+        "pdf": 223,
+        "part": 2
+      },
+      {
+        "title": "季节模型",
+        "printed": 245,
+        "pdf": 245,
+        "part": 2
+      },
+      {
+        "title": "长记忆模型",
+        "printed": 267,
+        "pdf": 267,
+        "part": 2
+      },
+      {
+        "title": "时间序列预测",
+        "printed": 273,
+        "pdf": 273,
+        "part": 2
+      },
+      {
+        "title": "指数平滑和时间序列分解",
+        "printed": 337,
+        "pdf": 337,
+        "part": 2
+      },
+      {
+        "title": "用arima 模型建模预测",
+        "printed": 375,
+        "pdf": 375,
+        "part": 2
+      },
+      {
+        "title": "带时间序列误差的回归模型",
+        "printed": 419,
+        "pdf": 419,
+        "part": 2
+      },
+      {
+        "title": "其它建模预测问题",
+        "printed": 467,
+        "pdf": 467,
+        "part": 2
+      },
+      {
+        "title": "线性时间序列案例学习—汽油价格",
+        "printed": 499,
+        "pdf": 499,
+        "part": 2
+      },
+      {
+        "title": "线性时间序列案例学习—全球温度异常值",
+        "printed": 539,
+        "pdf": 539,
+        "part": 2
+      },
+      {
+        "title": "线性时间序列案例学习—美国月失业率",
+        "printed": 589,
+        "pdf": 589,
+        "part": 2
+      },
+      {
+        "title": "资产波动率模型特征",
+        "printed": 631,
+        "pdf": 631,
+        "part": 3
+      },
+      {
+        "title": "ARCH 模型",
+        "printed": 649,
+        "pdf": 649,
+        "part": 3
+      },
+      {
+        "title": "GARCH 模型",
+        "printed": 681,
+        "pdf": 681,
+        "part": 3
+      },
+      {
+        "title": "改进的GARCH 模型",
+        "printed": 721,
+        "pdf": 721,
+        "part": 3
+      },
+      {
+        "title": "随机波动率模型",
+        "printed": 753,
+        "pdf": 753,
+        "part": 3
+      },
+      {
+        "title": "其它的波动率计算方法",
+        "printed": 757,
+        "pdf": 757,
+        "part": 3
+      },
+      {
+        "title": "波动率模型的应用",
+        "printed": 779,
+        "pdf": 779,
+        "part": 3
+      },
+      {
+        "title": "多元时间序列基本概念",
+        "printed": 841,
+        "pdf": 841,
+        "part": 4
+      },
+      {
+        "title": "向量自回归模型",
+        "printed": 867,
+        "pdf": 867,
+        "part": 4
+      },
+      {
+        "title": "协整分析与向量误差修正模型",
+        "printed": 915,
+        "pdf": 915,
+        "part": 4
+      },
+      {
+        "title": "格兰格因果性",
+        "printed": 949,
+        "pdf": 949,
+        "part": 4
+      },
+      {
+        "title": "多元波动率模型",
+        "printed": 973,
+        "pdf": 973,
+        "part": 4
+      },
+      {
+        "title": "局部水平模型",
+        "printed": 987,
+        "pdf": 987,
+        "part": 5
+      },
+      {
+        "title": "状态空间模型",
+        "printed": 1013,
+        "pdf": 1013,
+        "part": 5
+      },
+      {
+        "title": "线性高斯状态空间模型",
+        "printed": 1141,
+        "pdf": 1141,
+        "part": 5
+      },
+      {
+        "title": "非线性、非高斯状态空间模型",
+        "printed": 1183,
+        "pdf": 1183,
+        "part": 5
+      },
+      {
+        "title": "隐马氏模型",
+        "printed": 1185,
+        "pdf": 1185,
+        "part": 5
+      }
+    ],
+    "parts": [
+      {
+        "title": "R 软件与金融数据",
+        "pdf": 13
+      },
+      {
+        "title": "一元线性时间序列模型",
+        "pdf": 141
+      },
+      {
+        "title": "资产波动率模型",
+        "pdf": 629
+      },
+      {
+        "title": "多元时间序列模型",
+        "pdf": 839
+      },
+      {
+        "title": "状态空间模型",
+        "pdf": 985
+      }
+    ],
+    "expected": "locate"
+  },
+  "psbp": {
+    "sha256": "d6a07eb949135dafff4218d73110d1eecd88137beb23272e1e584e4a3ffc2730",
+    "tocPages": [
+      3,
+      7
+    ],
+    "pages": 357,
+    "level": 1,
+    "scope": "chapters",
+    "note": "",
+    "chapters": [
+      {
+        "title": "随机事件与概率",
+        "printed": 1,
+        "pdf": 11
+      },
+      {
+        "title": "随机变量与概率分布",
+        "printed": 37,
+        "pdf": 47
+      },
+      {
+        "title": "随机变量的数字特征",
+        "printed": 67,
+        "pdf": 77
+      },
+      {
+        "title": "随机向量",
+        "printed": 91,
+        "pdf": 101
+      },
+      {
+        "title": "统计估值",
+        "printed": 159,
+        "pdf": 169
+      },
+      {
+        "title": "假设检验",
+        "printed": 201,
+        "pdf": 211
+      },
+      {
+        "title": "回归分析方法",
+        "printed": 277,
+        "pdf": 287
+      },
+      {
+        "title": "正交试验法",
+        "printed": 315,
+        "pdf": 325
+      },
+      {
+        "title": "统计决策与贝叶斯统计大意",
+        "printed": 333,
+        "pdf": 343
+      },
+      {
+        "title": "随机过程初步",
+        "printed": 337,
+        "pdf": 347
+      }
+    ],
+    "expected": "locate"
+  },
+  "statcomp": {
+    "sha256": "6ec22560873b11b778502fc7087e84ff7769a2ac055ce7df07724f8cc07de0a2",
+    "tocPages": [
+      2,
+      6
+    ],
+    "pages": 298,
+    "level": 1,
+    "scope": "chapters",
+    "note": "",
+    "chapters": [
+      {
+        "title": "绪论",
+        "printed": 1,
+        "pdf": 8
+      },
+      {
+        "title": "随机数",
+        "printed": 53,
+        "pdf": 60
+      },
+      {
+        "title": "随机模拟",
+        "printed": 97,
+        "pdf": 104
+      },
+      {
+        "title": "近似计算",
+        "printed": 165,
+        "pdf": 172
+      },
+      {
+        "title": "矩阵计算",
+        "printed": 197,
+        "pdf": 204
+      },
+      {
+        "title": "最优化与方程求根",
+        "printed": 233,
+        "pdf": 240
+      }
+    ],
+    "expected": "locate"
+  },
+  "stats": {
+    "sha256": "4d0a4ed64112b2f86044d2248c219750483de2577f5c726e4fa6bd394adf0f1d",
+    "tocPages": [
+      3,
+      6
+    ],
+    "pages": 261,
+    "level": 1,
+    "scope": "chapters",
+    "note": "",
+    "chapters": [
+      {
+        "title": "古典概型和概率空间",
+        "printed": 3,
+        "pdf": 9
+      },
+      {
+        "title": "随机变量和概率分布",
+        "printed": 33,
+        "pdf": 39
+      },
+      {
+        "title": "随机向量及其分布",
+        "printed": 63,
+        "pdf": 69
+      },
+      {
+        "title": "数学期望和方差",
+        "printed": 91,
+        "pdf": 97
+      },
+      {
+        "title": "多元正态分布和极限定理",
+        "printed": 119,
+        "pdf": 125
+      },
+      {
+        "title": "描述性统计",
+        "printed": 131,
+        "pdf": 137
+      },
+      {
+        "title": "参数估计",
+        "printed": 159,
+        "pdf": 165
+      },
+      {
+        "title": "假设检验",
+        "printed": 197,
+        "pdf": 203
+      },
+      {
+        "title": "线性回归分析",
+        "printed": 233,
+        "pdf": 239
+      }
+    ],
+    "expected": "locate"
+  },
+  "lshort": {
+    "sha256": "ecef13f225de55549ee5214f70cca30998f3251dee65c6b00931aae18b7736c2",
+    "tocPages": [
+      7,
+      10
+    ],
+    "pages": 153,
+    "level": 1,
+    "scope": "chapters",
+    "note": "",
+    "chapters": [
+      {
+        "title": "Things You Need to Know",
+        "printed": 1,
+        "pdf": 15
+      },
+      {
+        "title": "Typesetting Text",
+        "printed": 15,
+        "pdf": 29
+      },
+      {
+        "title": "Typesetting Mathematical Formulae",
+        "printed": 43,
+        "pdf": 57
+      },
+      {
+        "title": "Specialities",
+        "printed": 73,
+        "pdf": 87
+      },
+      {
+        "title": "Producing Mathematical Graphics",
+        "printed": 89,
+        "pdf": 103
+      },
+      {
+        "title": "Customising LATEX",
+        "printed": 103,
+        "pdf": 117
+      }
+    ],
+    "expected": "locate"
+  },
+  "os": {
+    "sha256": "07c2268a592efdd069ed85ffa2e56df058185787a3fff3c7b32c8e13433eff61",
+    "tocPages": [
+      3,
+      5
+    ],
+    "pages": 114,
+    "level": 1,
+    "scope": "chapters",
+    "note": "",
+    "chapters": [
+      {
+        "title": "Operating system interfaces",
+        "printed": 9,
+        "pdf": 9
+      },
+      {
+        "title": "Operating system organization",
+        "printed": 21,
+        "pdf": 21
+      },
+      {
+        "title": "Page tables",
+        "printed": 31,
+        "pdf": 31
+      },
+      {
+        "title": "Traps and system calls",
+        "printed": 43,
+        "pdf": 43
+      },
+      {
+        "title": "Interrupts and device drivers",
+        "printed": 53,
+        "pdf": 53
+      },
+      {
+        "title": "Locking",
+        "printed": 59,
+        "pdf": 59
+      },
+      {
+        "title": "Scheduling",
+        "printed": 71,
+        "pdf": 71
+      },
+      {
+        "title": "File system",
+        "printed": 85,
+        "pdf": 85
+      },
+      {
+        "title": "Concurrency revisited",
+        "printed": 103,
+        "pdf": 103
+      },
+      {
+        "title": "Summary",
+        "printed": 107,
+        "pdf": 107
+      }
+    ],
+    "expected": "locate"
+  },
+  "probability": {
+    "sha256": "763eab9894983ddfd6cd7f84685548d1515a9326a2d9fd015474534460551a5e",
+    "tocPages": [
+      3,
+      4
+    ],
+    "pages": 518,
+    "level": 1,
+    "scope": "chapters",
+    "note": "第7章印刷目录原文少 Independent，正文较长，以目录为准。",
+    "chapters": [
+      {
+        "title": "Discrete Probability Distributions",
+        "printed": 1,
+        "pdf": 9
+      },
+      {
+        "title": "Continuous Probability Densities",
+        "printed": 41,
+        "pdf": 49
+      },
+      {
+        "title": "Combinatorics",
+        "printed": 75,
+        "pdf": 83
+      },
+      {
+        "title": "Conditional Probability",
+        "printed": 133,
+        "pdf": 141
+      },
+      {
+        "title": "Distributions and Densities",
+        "printed": 183,
+        "pdf": 191
+      },
+      {
+        "title": "Expected Value and Variance",
+        "printed": 225,
+        "pdf": 233
+      },
+      {
+        "title": "Sums of Random Variables",
+        "printed": 285,
+        "pdf": 293
+      },
+      {
+        "title": "Law of Large Numbers",
+        "printed": 305,
+        "pdf": 313
+      },
+      {
+        "title": "Central Limit Theorem",
+        "printed": 325,
+        "pdf": 333
+      },
+      {
+        "title": "Generating Functions",
+        "printed": 365,
+        "pdf": 373
+      },
+      {
+        "title": "Markov Chains",
+        "printed": 405,
+        "pdf": 413
+      },
+      {
+        "title": "Random Walks",
+        "printed": 471,
+        "pdf": 479
+      }
+    ],
+    "manual": {
+      "printed": 1,
+      "pdf": 9,
+      "preface": 5
+    },
+    "expected": "locate"
+  },
+  "thinkbayes": {
+    "sha256": "e397a764badb0e3397331b545a0d0277c24e67719e66352ca4b7f4bd36f8d383",
+    "tocPages": [
+      11,
+      17
+    ],
+    "pages": 210,
+    "level": 1,
+    "scope": "chapters",
+    "note": "",
+    "chapters": [
+      {
+        "title": "Bayes's Theorem",
+        "printed": 1,
+        "pdf": 19
+      },
+      {
+        "title": "Computational Statistics",
+        "printed": 11,
+        "pdf": 29
+      },
+      {
+        "title": "Estimation",
+        "printed": 21,
+        "pdf": 39
+      },
+      {
+        "title": "More Estimation",
+        "printed": 33,
+        "pdf": 51
+      },
+      {
+        "title": "Odds and Addends",
+        "printed": 43,
+        "pdf": 61
+      },
+      {
+        "title": "Decision Analysis",
+        "printed": 55,
+        "pdf": 73
+      },
+      {
+        "title": "Prediction",
+        "printed": 69,
+        "pdf": 87
+      },
+      {
+        "title": "Observer Bias",
+        "printed": 79,
+        "pdf": 97
+      },
+      {
+        "title": "Two Dimensions",
+        "printed": 95,
+        "pdf": 113
+      },
+      {
+        "title": "Approximate Bayesian Computation",
+        "printed": 107,
+        "pdf": 125
+      },
+      {
+        "title": "Hypothesis Testing",
+        "printed": 123,
+        "pdf": 141
+      },
+      {
+        "title": "Evidence",
+        "printed": 129,
+        "pdf": 147
+      },
+      {
+        "title": "Simulation",
+        "printed": 143,
+        "pdf": 161
+      },
+      {
+        "title": "A Hierarchical Model",
+        "printed": 157,
+        "pdf": 175
+      },
+      {
+        "title": "Dealing with Dimensions",
+        "printed": 165,
+        "pdf": 183
+      }
+    ],
+    "expected": "locate"
+  },
+  "thinkc": {
+    "sha256": "bf03117eb8fa763358d3687954f1a594f95c57ea9f959c29870b6a7c356b8112",
+    "tocPages": [
+      3,
+      7
+    ],
+    "pages": 191,
+    "level": 1,
+    "scope": "chapters",
+    "note": "",
+    "chapters": [
+      {
+        "title": "The way of the program",
+        "printed": 1,
+        "pdf": 9
+      },
+      {
+        "title": "Variables and types",
+        "printed": 11,
+        "pdf": 19
+      },
+      {
+        "title": "Function",
+        "printed": 21,
+        "pdf": 29
+      },
+      {
+        "title": "Conditionals and recursion",
+        "printed": 33,
+        "pdf": 41
+      },
+      {
+        "title": "Fruitful functions",
+        "printed": 41,
+        "pdf": 49
+      },
+      {
+        "title": "Iteration",
+        "printed": 55,
+        "pdf": 63
+      },
+      {
+        "title": "Strings and things",
+        "printed": 67,
+        "pdf": 75
+      },
+      {
+        "title": "Structures",
+        "printed": 77,
+        "pdf": 85
+      },
+      {
+        "title": "More structures",
+        "printed": 89,
+        "pdf": 97
+      },
+      {
+        "title": "Vectors",
+        "printed": 99,
+        "pdf": 107
+      },
+      {
+        "title": "Member functions",
+        "printed": 111,
+        "pdf": 119
+      },
+      {
+        "title": "Vectors of Objects",
+        "printed": 123,
+        "pdf": 131
+      },
+      {
+        "title": "Objects of Vectors",
+        "printed": 137,
+        "pdf": 145
+      },
+      {
+        "title": "Classes and invariants",
+        "printed": 149,
+        "pdf": 157
+      },
+      {
+        "title": "File Input/Output and apmatrixes",
+        "printed": 161,
+        "pdf": 169
+      }
+    ],
+    "manual": {
+      "printed": 1,
+      "pdf": 9
+    },
+    "expected": "locate"
+  },
+  "thinkpython": {
+    "sha256": "6033000bac3f9268ad75ee041bf8e5d9a3bc8a33bb156399cbd014918cb59f94",
+    "tocPages": [
+      13,
+      21
+    ],
+    "pages": 244,
+    "level": 1,
+    "scope": "chapters",
+    "note": "",
+    "chapters": [
+      {
+        "title": "The way of the program",
+        "printed": 1,
+        "pdf": 23
+      },
+      {
+        "title": "Variables, expressions and statements",
+        "printed": 9,
+        "pdf": 31
+      },
+      {
+        "title": "Functions",
+        "printed": 17,
+        "pdf": 39
+      },
+      {
+        "title": "Case study: interface design",
+        "printed": 29,
+        "pdf": 51
+      },
+      {
+        "title": "Conditionals and recursion",
+        "printed": 39,
+        "pdf": 61
+      },
+      {
+        "title": "Fruitful functions",
+        "printed": 51,
+        "pdf": 73
+      },
+      {
+        "title": "Iteration",
+        "printed": 63,
+        "pdf": 85
+      },
+      {
+        "title": "Strings",
+        "printed": 71,
+        "pdf": 93
+      },
+      {
+        "title": "Case study: word play",
+        "printed": 83,
+        "pdf": 105
+      },
+      {
+        "title": "Lists",
+        "printed": 89,
+        "pdf": 111
+      },
+      {
+        "title": "Dictionaries",
+        "printed": 103,
+        "pdf": 125
+      },
+      {
+        "title": "Tuples",
+        "printed": 115,
+        "pdf": 137
+      },
+      {
+        "title": "Case study: data structure selection",
+        "printed": 125,
+        "pdf": 147
+      },
+      {
+        "title": "Files",
+        "printed": 137,
+        "pdf": 159
+      },
+      {
+        "title": "Classes and objects",
+        "printed": 147,
+        "pdf": 169
+      },
+      {
+        "title": "Classes and functions",
+        "printed": 155,
+        "pdf": 177
+      },
+      {
+        "title": "Classes and methods",
+        "printed": 161,
+        "pdf": 183
+      },
+      {
+        "title": "Inheritance",
+        "printed": 171,
+        "pdf": 193
+      },
+      {
+        "title": "The Goodies",
+        "printed": 183,
+        "pdf": 205
+      }
+    ],
+    "expected": "locate"
+  },
+  "thinkstats": {
+    "sha256": "5dbea9094f3606472087e16dc920ae6b87d680f5cff3f3142e6a58a78d9cf567",
+    "tocPages": [
+      13,
+      20
+    ],
+    "pages": 264,
+    "level": 1,
+    "scope": "chapters",
+    "note": "",
+    "chapters": [
+      {
+        "title": "Exploratory data analysis",
+        "printed": 1,
+        "pdf": 21
+      },
+      {
+        "title": "Distributions",
+        "printed": 17,
+        "pdf": 37
+      },
+      {
+        "title": "Probability mass functions",
+        "printed": 31,
+        "pdf": 51
+      },
+      {
+        "title": "Cumulative distribution functions",
+        "printed": 45,
+        "pdf": 65
+      },
+      {
+        "title": "Modeling distributions",
+        "printed": 57,
+        "pdf": 77
+      },
+      {
+        "title": "Probability density functions",
+        "printed": 75,
+        "pdf": 95
+      },
+      {
+        "title": "Relationships between variables",
+        "printed": 91,
+        "pdf": 111
+      },
+      {
+        "title": "Estimation",
+        "printed": 105,
+        "pdf": 125
+      },
+      {
+        "title": "Hypothesis testing",
+        "printed": 117,
+        "pdf": 137
+      },
+      {
+        "title": "Linear least squares",
+        "printed": 137,
+        "pdf": 157
+      },
+      {
+        "title": "Regression",
+        "printed": 153,
+        "pdf": 173
+      },
+      {
+        "title": "Time series analysis",
+        "printed": 173,
+        "pdf": 193
+      },
+      {
+        "title": "Survival analysis",
+        "printed": 195,
+        "pdf": 215
+      },
+      {
+        "title": "Analytic methods",
+        "printed": 217,
+        "pdf": 237
+      }
+    ],
+    "expected": "locate"
+  },
+  "openstax-calculus-volume-1": {
+    "sha256": "7303513c1927b9b6d04d150502e769cc1821638a24c774e2f6bba82bf9875990",
+    "tocPages": [
+      7,
+      8
+    ],
+    "pages": 769,
+    "level": 1,
+    "scope": "chapters",
+    "note": "",
+    "chapters": [
+      {
+        "title": "Functions and Graphs",
+        "printed": 7,
+        "pdf": 15
+      },
+      {
+        "title": "Limits",
+        "printed": 105,
+        "pdf": 113
+      },
+      {
+        "title": "Derivatives",
+        "printed": 187,
+        "pdf": 195
+      },
+      {
+        "title": "Applications of Derivatives",
+        "printed": 295,
+        "pdf": 303
+      },
+      {
+        "title": "Integration",
+        "printed": 437,
+        "pdf": 445
+      },
+      {
+        "title": "Applications of Integration",
+        "printed": 539,
+        "pdf": 547
+      }
+    ],
+    "expected": "locate"
+  },
+  "sas": {
+    "sha256": "6760cea57dee947e5dc99f64e4dec3207e493d63803688ebccef5bdc8e206c47",
+    "tocPages": [
+      1,
+      6
+    ],
+    "pages": 296,
+    "level": 1,
+    "scope": "chapters",
+    "note": "按图片核实章首页，非正文可提取性评价。",
+    "chapters": [
+      {
+        "title": "SAS初阶",
+        "printed": 1,
+        "pdf": 7
+      },
+      {
+        "title": "SAS语言与数据管理",
+        "printed": 35,
+        "pdf": 41
+      },
+      {
+        "title": "SAS功能基础",
+        "printed": 87,
+        "pdf": 93
+      },
+      {
+        "title": "SAS的基本统计分析功能",
+        "printed": 125,
+        "pdf": 131
+      },
+      {
+        "title": "SAS多元统计分析",
+        "printed": 173,
+        "pdf": 179
+      },
+      {
+        "title": "S语言介绍",
+        "printed": 207,
+        "pdf": 213
+      }
+    ],
+    "expected": "locate"
+  },
+  "series": {
+    "sha256": "319682627c0b40577a585e9adba8525a588a3ffed6f25a5a0fb8d40dbb6ffe11",
+    "tocPages": [
+      3,
+      6
+    ],
+    "pages": 193,
+    "level": 1,
+    "scope": "chapters",
+    "note": "",
+    "chapters": [
+      {
+        "title": "时间序列",
+        "printed": 1,
+        "pdf": 9
+      },
+      {
+        "title": "自回归模型",
+        "printed": 39,
+        "pdf": 47
+      },
+      {
+        "title": "滑动平均模型与自回归滑动平均模型",
+        "printed": 73,
+        "pdf": 81
+      },
+      {
+        "title": "均值和自协方差函数的估计",
+        "printed": 93,
+        "pdf": 101
+      },
+      {
+        "title": "时间序列的预报",
+        "printed": 109,
+        "pdf": 117
+      },
+      {
+        "title": "ARMA模型的参数估计",
+        "printed": 155,
+        "pdf": 163
+      }
+    ],
+    "expected": "locate"
+  },
+  "latex": {
+    "sha256": "d4ddfad4f296168c9ac18270afa2838bdde088fe04c7d2da35a97c77b529ca05",
+    "tocPages": [
+      9,
+      11
+    ],
+    "pages": 139,
+    "level": 1,
+    "scope": "chapters",
+    "note": "",
+    "chapters": [
+      {
+        "title": "LATEX的基本概念",
+        "printed": 1,
+        "pdf": 13
+      },
+      {
+        "title": "用LATEX排版文字",
+        "printed": 11,
+        "pdf": 23
+      },
+      {
+        "title": "文档元素",
+        "printed": 19,
+        "pdf": 31
+      },
+      {
+        "title": "排版数学公式",
+        "printed": 39,
+        "pdf": 51
+      },
+      {
+        "title": "排版样式设定",
+        "printed": 61,
+        "pdf": 73
+      },
+      {
+        "title": "特色工具和功能",
+        "printed": 75,
+        "pdf": 87
+      },
+      {
+        "title": "绘图功能",
+        "printed": 87,
+        "pdf": 99
+      },
+      {
+        "title": "自定义LATEX命令和功能",
+        "printed": 95,
+        "pdf": 107
+      }
+    ],
+    "expected": "locate"
+  },
+  "linear": {
+    "sha256": "7a8128ab17a8ac3275f6939bb587aca2131bb701a3a1731d952df03c1052db02",
+    "tocPages": [
+      2,
+      5
+    ],
+    "pages": 695,
+    "level": 1,
+    "scope": "chapters",
+    "note": "双语课件，逐张定位独立章标题页，对偶性为线性变换的子项。",
+    "chapters": [
+      {
+        "title": "线性代数课程介绍(Introduction to Linear Algebra)",
+        "printed": null,
+        "pdf": 6
+      },
+      {
+        "title": "向量(Vectors)",
+        "printed": null,
+        "pdf": 15
+      },
+      {
+        "title": "解线性方程组(I)(Solving Linear Equations(I))",
+        "printed": null,
+        "pdf": 52
+      },
+      {
+        "title": "矩阵(Matrices)",
+        "printed": null,
+        "pdf": 84
+      },
+      {
+        "title": "向量空间(Vector Space)",
+        "printed": null,
+        "pdf": 134
+      },
+      {
+        "title": "相关性、基和维度(Independence, Basis and Dimension)",
+        "printed": null,
+        "pdf": 166
+      },
+      {
+        "title": "矩阵的列秩与行秩(Column Rank and Row Rank of Matrices)",
+        "printed": null,
+        "pdf": 193
+      },
+      {
+        "title": "解线性方程组(II)(Solving Linear Equations(II))",
+        "printed": null,
+        "pdf": 229
+      },
+      {
+        "title": "正交和投影(Orthogonality and Projection)",
+        "printed": null,
+        "pdf": 281
+      },
+      {
+        "title": "最小二乘，标准正交基(Least Square Approximations, Orthonormal Bases)",
+        "printed": null,
+        "pdf": 322
+      },
+      {
+        "title": "行列式(Determinants)",
+        "printed": null,
+        "pdf": 355
+      },
+      {
+        "title": "特征值与特征向量(Eigenvalues and Eigenvectors)",
+        "printed": null,
+        "pdf": 446
+      },
+      {
+        "title": "对称矩阵和正定矩阵(Symmetric Matrices and Positive Definite Matrices)",
+        "printed": null,
+        "pdf": 490
+      },
+      {
+        "title": "线性变换(Linear Transformation)",
+        "printed": null,
+        "pdf": 550
+      },
+      {
+        "title": "奇异值分解(Singular Value Decomposition)",
+        "printed": null,
+        "pdf": 631
+      }
+    ],
+    "expected": "locate"
+  },
+  "rstat": {
+    "sha256": "88db79e6cf0b5b94a092cb9ee736ac1b9aa0c910ab6f545a0a2a3c7a7b717c4b",
+    "tocPages": [
+      3,
+      5
+    ],
+    "pages": 165,
+    "level": 1,
+    "scope": "chapters",
+    "note": "",
+    "chapters": [
+      {
+        "title": "R软件基础与概率论",
+        "printed": 1,
+        "pdf": 7
+      },
+      {
+        "title": "置信区间和假设检验",
+        "printed": 27,
+        "pdf": 33
+      },
+      {
+        "title": "方差分析",
+        "printed": 53,
+        "pdf": 59
+      },
+      {
+        "title": "统计模型",
+        "printed": 77,
+        "pdf": 83
+      },
+      {
+        "title": "质量管理",
+        "printed": 99,
+        "pdf": 105
+      }
+    ],
+    "expected": "locate"
+  },
+  "Psychology2e_WEB": {
+    "sha256": "2f08113c78127bc684922ad6a819db22bd4705ce9fcf28a07f36a2041b1474e2",
+    "tocPages": [
+      7,
+      11
+    ],
+    "pages": 755,
+    "level": 1,
+    "scope": "chapters",
+    "note": "",
+    "chapters": [
+      {
+        "title": "Introduction to Psychology",
+        "printed": 7,
+        "pdf": 19
+      },
+      {
+        "title": "Psychological Research",
+        "printed": 35,
+        "pdf": 47
+      },
+      {
+        "title": "Biopsychology",
+        "printed": 71,
+        "pdf": 83
+      },
+      {
+        "title": "States of Consciousness",
+        "printed": 109,
+        "pdf": 121
+      },
+      {
+        "title": "Sensation and Perception",
+        "printed": 145,
+        "pdf": 157
+      },
+      {
+        "title": "Learning",
+        "printed": 181,
+        "pdf": 193
+      },
+      {
+        "title": "Thinking and Intelligence",
+        "printed": 213,
+        "pdf": 225
+      },
+      {
+        "title": "Memory",
+        "printed": 247,
+        "pdf": 259
+      },
+      {
+        "title": "Lifespan Development",
+        "printed": 279,
+        "pdf": 291
+      },
+      {
+        "title": "Emotion and Motivation",
+        "printed": 321,
+        "pdf": 333
+      },
+      {
+        "title": "Personality",
+        "printed": 359,
+        "pdf": 371
+      },
+      {
+        "title": "Social Psychology",
+        "printed": 399,
+        "pdf": 411
+      },
+      {
+        "title": "Industrial-Organizational Psychology",
+        "printed": 445,
+        "pdf": 457
+      },
+      {
+        "title": "Stress, Lifestyle, and Health",
+        "printed": 483,
+        "pdf": 495
+      },
+      {
+        "title": "Psychological Disorders",
+        "printed": 535,
+        "pdf": 547
+      },
+      {
+        "title": "Therapy and Treatment",
+        "printed": 597,
+        "pdf": 609
+      }
+    ],
+    "expected": "locate"
+  },
+  "US_History_WEB": {
+    "sha256": "b1330275566d9847623394ad29173f9a6f1c9f9270279e00cd5da2ac366ea5c8",
+    "tocPages": [
+      7,
+      15
+    ],
+    "pages": 987,
+    "level": 1,
+    "scope": "chapters",
+    "note": "",
+    "chapters": [
+      {
+        "title": "The Americas, Europe, and Africa Before 1492",
+        "printed": 7,
+        "pdf": 23
+      },
+      {
+        "title": "Early Globalization: The Atlantic World, 1492–1650",
+        "printed": 31,
+        "pdf": 47
+      },
+      {
+        "title": "Creating New Social Orders: Colonial Societies, 1500–1700",
+        "printed": 57,
+        "pdf": 73
+      },
+      {
+        "title": "Rule Britannia! The English Empire, 1660–1763",
+        "printed": 85,
+        "pdf": 101
+      },
+      {
+        "title": "Imperial Reforms and Colonial Protests, 1763-1774",
+        "printed": 111,
+        "pdf": 127
+      },
+      {
+        "title": "America's War for Independence, 1775-1783",
+        "printed": 139,
+        "pdf": 155
+      },
+      {
+        "title": "Creating Republican Governments, 1776–1790",
+        "printed": 165,
+        "pdf": 181
+      },
+      {
+        "title": "Growing Pains: The New Republic, 1790–1820",
+        "printed": 193,
+        "pdf": 209
+      },
+      {
+        "title": "Industrial Transformation in the North, 1800–1850",
+        "printed": 221,
+        "pdf": 237
+      },
+      {
+        "title": "Jacksonian Democracy, 1820–1840",
+        "printed": 247,
+        "pdf": 263
+      },
+      {
+        "title": "A Nation on the Move: Westward Expansion, 1800–1860",
+        "printed": 275,
+        "pdf": 291
+      },
+      {
+        "title": "Cotton is King: The Antebellum South, 1800–1860",
+        "printed": 303,
+        "pdf": 319
+      },
+      {
+        "title": "Antebellum Idealism and Reform Impulses, 1820–1860",
+        "printed": 333,
+        "pdf": 349
+      },
+      {
+        "title": "Troubled Times: the Tumultuous 1850s",
+        "printed": 361,
+        "pdf": 377
+      },
+      {
+        "title": "The Civil War, 1860–1865",
+        "printed": 387,
+        "pdf": 403
+      },
+      {
+        "title": "The Era of Reconstruction, 1865–1877",
+        "printed": 415,
+        "pdf": 431
+      },
+      {
+        "title": "Go West Young Man! Westward Expansion, 1840-1900",
+        "printed": 443,
+        "pdf": 459
+      },
+      {
+        "title": "Industrialization and the Rise of Big Business, 1870-1900",
+        "printed": 471,
+        "pdf": 487
+      },
+      {
+        "title": "The Growing Pains of Urbanization, 1870-1900",
+        "printed": 499,
+        "pdf": 515
+      },
+      {
+        "title": "Politics in the Gilded Age, 1870-1900",
+        "printed": 529,
+        "pdf": 545
+      },
+      {
+        "title": "Leading the Way: The Progressive Movement, 1890-1920",
+        "printed": 557,
+        "pdf": 573
+      },
+      {
+        "title": "Age of Empire: American Foreign Policy, 1890-1914",
+        "printed": 587,
+        "pdf": 603
+      },
+      {
+        "title": "Americans and the Great War, 1914-1919",
+        "printed": 613,
+        "pdf": 629
+      },
+      {
+        "title": "The Jazz Age: Redefining the Nation, 1919-1929",
+        "printed": 645,
+        "pdf": 661
+      },
+      {
+        "title": "Brother, Can You Spare a Dime? The Great Depression, 1929-1932",
+        "printed": 673,
+        "pdf": 689
+      },
+      {
+        "title": "Franklin Roosevelt and the New Deal, 1932-1941",
+        "printed": 703,
+        "pdf": 719
+      },
+      {
+        "title": "Fighting the Good Fight in World War II, 1941-1945",
+        "printed": 731,
+        "pdf": 747
+      },
+      {
+        "title": "Post-War Prosperity and Cold War Fears, 1945-1960",
+        "printed": 761,
+        "pdf": 777
+      },
+      {
+        "title": "Contesting Futures: America in the 1960s",
+        "printed": 791,
+        "pdf": 807
+      },
+      {
+        "title": "Political Storms at Home and Abroad, 1968-1980",
+        "printed": 821,
+        "pdf": 837
+      },
+      {
+        "title": "From Cold War to Culture Wars, 1980-2000",
+        "printed": 853,
+        "pdf": 869
+      },
+      {
+        "title": "The Challenges of the Twenty-First Century",
+        "printed": 883,
+        "pdf": 899
+      }
+    ],
+    "expected": "locate"
+  },
+  "introduction-sociology-3e_WEB": {
+    "sha256": "e70f1afc8495f4a4b481f3570cf8fbc186cbd5417b3a91033d8d01d237c0c5bd",
+    "tocPages": [
+      7,
+      12
+    ],
+    "pages": 664,
+    "level": 1,
+    "scope": "chapters",
+    "note": "",
+    "chapters": [
+      {
+        "title": "An Introduction to Sociology",
+        "printed": 7,
+        "pdf": 19
+      },
+      {
+        "title": "Sociological Research",
+        "printed": 35,
+        "pdf": 47
+      },
+      {
+        "title": "Culture",
+        "printed": 65,
+        "pdf": 77
+      },
+      {
+        "title": "Society and Social Interaction",
+        "printed": 95,
+        "pdf": 107
+      },
+      {
+        "title": "Socialization",
+        "printed": 117,
+        "pdf": 129
+      },
+      {
+        "title": "Groups and Organization",
+        "printed": 143,
+        "pdf": 155
+      },
+      {
+        "title": "Deviance, Crime, and Social Control",
+        "printed": 169,
+        "pdf": 181
+      },
+      {
+        "title": "Media and Technology",
+        "printed": 197,
+        "pdf": 209
+      },
+      {
+        "title": "Social Stratification in the United States",
+        "printed": 231,
+        "pdf": 243
+      },
+      {
+        "title": "Global Inequality",
+        "printed": 259,
+        "pdf": 271
+      },
+      {
+        "title": "Race and Ethnicity",
+        "printed": 285,
+        "pdf": 297
+      },
+      {
+        "title": "Gender, Sex, and Sexuality",
+        "printed": 325,
+        "pdf": 337
+      },
+      {
+        "title": "Aging and the Elderly",
+        "printed": 363,
+        "pdf": 375
+      },
+      {
+        "title": "Relationships, Marriage, and Family",
+        "printed": 405,
+        "pdf": 417
+      },
+      {
+        "title": "Religion",
+        "printed": 437,
+        "pdf": 449
+      },
+      {
+        "title": "Education",
+        "printed": 463,
+        "pdf": 475
+      },
+      {
+        "title": "Government and Politics",
+        "printed": 491,
+        "pdf": 503
+      },
+      {
+        "title": "Work and the Economy",
+        "printed": 517,
+        "pdf": 529
+      },
+      {
+        "title": "Health and Medicine",
+        "printed": 553,
+        "pdf": 565
+      },
+      {
+        "title": "Population, Urbanization, and the Environment",
+        "printed": 583,
+        "pdf": 595
+      },
+      {
+        "title": "Social Movements and Social Change",
+        "printed": 619,
+        "pdf": 631
+      }
+    ],
+    "expected": "locate"
+  },
+  "mit-calculus-course-notes": {
+    "sha256": "311412028259892a7b4d8ff5801971bf918ac2590965858148629d5b6807081f",
+    "tocPages": [
+      1,
+      1
+    ],
+    "pages": 147,
+    "level": 1,
+    "scope": "chapters",
+    "note": "逐页读扫描图片右上 A.1–T.1，不是连续数字偏移。",
+    "chapters": [
+      {
+        "title": "Integers and exponents",
+        "printed": "A.1",
+        "pdf": 2,
+        "code": "A"
+      },
+      {
+        "title": "Square roots, and the existence of irrational numbers",
+        "printed": "B.1",
+        "pdf": 12,
+        "code": "B"
+      },
+      {
+        "title": "The Riemann condition",
+        "printed": "C.1",
+        "pdf": 16,
+        "code": "C"
+      },
+      {
+        "title": "Properties of integrals",
+        "printed": "D.1",
+        "pdf": 27,
+        "code": "D"
+      },
+      {
+        "title": "Integrability of bounded piecewise-monotonic functions",
+        "printed": "E.1",
+        "pdf": 37,
+        "code": "E"
+      },
+      {
+        "title": "Continuity of the square root function",
+        "printed": "F.1",
+        "pdf": 40,
+        "code": "F"
+      },
+      {
+        "title": "Rational exponents – an application of the intermediate-value theorem",
+        "printed": "G.1",
+        "pdf": 42,
+        "code": "G"
+      },
+      {
+        "title": "The small span theorem and the extreme-value theorem",
+        "printed": "H.1",
+        "pdf": 50,
+        "code": "H"
+      },
+      {
+        "title": "Theorem and proof",
+        "printed": "I.1",
+        "pdf": 60,
+        "code": "I"
+      },
+      {
+        "title": "Exercises on derivatives",
+        "printed": "J.1",
+        "pdf": 62,
+        "code": "J"
+      },
+      {
+        "title": "The fundamental theorems of calculus",
+        "printed": "K.1",
+        "pdf": 65,
+        "code": "K"
+      },
+      {
+        "title": "The trigonometric functions",
+        "printed": "L.1",
+        "pdf": 75,
+        "code": "L"
+      },
+      {
+        "title": "The exponential and logarithm functions",
+        "printed": "M.1",
+        "pdf": 83,
+        "code": "M"
+      },
+      {
+        "title": "Integration",
+        "printed": "N.1",
+        "pdf": 94,
+        "code": "N"
+      },
+      {
+        "title": "Taylor’s formula",
+        "printed": "O.1",
+        "pdf": 99,
+        "code": "O"
+      },
+      {
+        "title": "L’Hopital’s rule for 0/0",
+        "printed": "P.1",
+        "pdf": 111,
+        "code": "P"
+      },
+      {
+        "title": "Notes on error estimates",
+        "printed": "Q.1",
+        "pdf": 118,
+        "code": "Q"
+      },
+      {
+        "title": "The basic theorems on power series",
+        "printed": "R.1",
+        "pdf": 120,
+        "code": "R"
+      },
+      {
+        "title": "A family of non-analytic functions",
+        "printed": "S.1",
+        "pdf": 132,
+        "code": "S"
+      },
+      {
+        "title": "Fourier Series",
+        "printed": "T.1",
+        "pdf": 136,
+        "code": "T"
+      }
+    ],
+    "manual": {
+      "perChapter": true
+    },
+    "expected": "locate"
+  },
+  "mit-classical-mechanics-iii": {
+    "sha256": "1a73f422362017030b38337a5b53a07f4e89365798ae407d43cb732a2fb0887d",
+    "tocPages": [
+      2,
+      3
+    ],
+    "pages": 199,
+    "level": 1,
+    "scope": "chapters",
+    "note": "",
+    "chapters": [
+      {
+        "title": "A Review of Analytical Mechanics",
+        "printed": 1,
+        "pdf": 4
+      },
+      {
+        "title": "Rigid Body Dynamics",
+        "printed": 29,
+        "pdf": 32
+      },
+      {
+        "title": "Vibrations & Oscillations",
+        "printed": 52,
+        "pdf": 55
+      },
+      {
+        "title": "Canonical Transformations, Hamilton-Jacobi Equations, and Action-Angle Variables",
+        "printed": 60,
+        "pdf": 63
+      },
+      {
+        "title": "Perturbation Theory",
+        "printed": 92,
+        "pdf": 95
+      },
+      {
+        "title": "Fluid Mechanics",
+        "printed": 104,
+        "pdf": 107
+      },
+      {
+        "title": "Chaos and Non-Linear Dynamics",
+        "printed": 142,
+        "pdf": 145
+      }
+    ],
+    "expected": "locate"
+  },
+  "weber-algebra-volume-i": {
+    "sha256": "054fd7641e581e7e2507e9fca8a96923c6a313029a541d7335ddacbab4c66034",
+    "tocPages": [
+      9,
+      15
+    ],
+    "pages": 459,
+    "level": 1,
+    "scope": "chapters",
+    "note": "按正文 Book 标题所在页，第一卷标题在 PDF 26 页末，第一节在 27 页。",
+    "chapters": [
+      {
+        "title": "First Book. The Foundations.",
+        "printed": null,
+        "pdf": 26
+      },
+      {
+        "title": "Second Book. The Roots.",
+        "printed": null,
+        "pdf": 178
+      },
+      {
+        "title": "Third Book. Algebraic Quantities.",
+        "printed": null,
+        "pdf": 322
+      }
+    ],
+    "expected": "locate"
+  }
+}

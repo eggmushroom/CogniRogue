@@ -140,14 +140,15 @@ def main():
             request("/api/config", settings, {"Origin": "https://example.invalid"}, status=403)
             request("/api/health", headers={"Host": "example.invalid"}, status=400)
             assert request("/api/config", settings, {"Origin": URL})["canGenerate"]
-            doc = request("/api/docs", pdf_sample(), {"X-Doc-Name": quote("测试文档.pdf"),
-                                                       "Content-Type": "application/octet-stream"})
-            assert doc["pdfExtraction"]["pageCount"] == 1, doc
+            preview = request("/api/docs/parse-toc", pdf_sample(), {"X-Doc-Name": quote("测试文档.pdf"),
+                                                                   "Content-Type": "application/octet-stream"})
+            assert preview["pageCount"] == 1 and preview["source"] == "bookmark", preview
+            doc = request("/api/docs/confirm-pdf", {"previewId": preview["previewId"]})
             doc_id = doc["docId"]
-            plan = request("/api/plan", {"docId": doc_id, "mode": "auto", "summaries": False})
-            topic_id = job(plan["job"])["plan"]["topics"][0]["id"]
-            request(f"/api/docs/{doc_id}/topics", {"plan": plan["planId"]})
-            out = request("/api/generate", {"docId": doc_id, "plan": plan["planId"], "topics": [0], "per": 1})
+            topic_id = preview["topics"][0]["id"]
+            loaded = request(f"/api/docs/{doc_id}")["plan"]
+            assert loaded["pdf"]["structure"] == preview["structure"] and loaded["topics"] == preview["topics"]
+            out = request("/api/generate", {"docId": doc_id, "plan": doc["planId"], "topics": [topic_id], "per": 1})
             generated = job(out["jobs"][0]["id"])
             expected_stems = (STEM, RETIRED_STEM, RESERVE_STEM)
             assert generated["progress"]["written"] == len(expected_stems), generated
@@ -166,7 +167,7 @@ def main():
 
         with running(bundle, scratch, env):
             assert request(f"/api/banks/{doc_id}").decode("utf-8") == bank
-            assert request(f"/api/docs/{doc_id}")["kind"] == "pdf"
+            assert request(f"/api/docs/{doc_id}")["plan"] == loaded
             assert request("/api/health")["canGenerate"]
             rows = request(f"/api/answers/runs/{doc_id}/run-packagecheck")
             assert len(rows) == 1 and rows[0]["right"] is True, rows

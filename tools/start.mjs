@@ -4,7 +4,6 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { resolve } from 'node:path';
-import { setTimeout as sleep } from 'node:timers/promises';
 
 const root = resolve(import.meta.dirname, '..');
 const cache = resolve(root, '.cache', 'source-launch');
@@ -12,7 +11,6 @@ const projectEnv = resolve(root, process.env.UV_PROJECT_ENVIRONMENT || '.venv');
 const python = resolve(projectEnv, process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
 const port = process.env.PORT ?? '7777';
 const host = '127.0.0.1';
-const url = `http://${host}:${port}/`;
 const npm = process.env.npm_execpath;
 const args = process.argv.slice(2);
 const env = {
@@ -36,7 +34,7 @@ function stop() {
     // for the running Python command, then terminate it if it didn't receive it.
     const timer = setTimeout(() => {
       if (active === child && child.exitCode === null && child.signalCode === null) child.kill();
-    }, 2000);
+    }, 15000);
     timer.unref();
   }
 }
@@ -45,40 +43,38 @@ function launch(executable, commandArgs, childEnv = env) {
   if (requestedStop) throw new Error('Startup cancelled.');
   const child = spawn(executable, commandArgs, { cwd: root, env: childEnv, stdio: 'inherit' });
   active = child;
-  const state = { child, result: undefined };
-  const complete = (result) => {
-    state.result = result;
-    if (active === child) active = undefined;
-    return result;
-  };
-  state.exited = new Promise((done) => {
-    child.once('error', (error) => done(complete({ error })));
+  return new Promise((done, fail) => {
+    child.once('error', fail);
     child.once('close', (code, signal) => {
-      if (!state.result) done(complete({ code, signal }));
+      if (active === child) active = undefined;
+      done({ code, signal });
     });
   });
-  return state;
-}
-
-function ensureSuccess(result, name) {
-  if (result.error) throw new Error(`${name}: ${result.error.message}`, { cause: result.error });
-  if (result.code !== 0) throw new Error(`${name} exited with ${result.signal ?? result.code}.`);
 }
 
 async function run(name, executable, commandArgs, childEnv) {
-  ensureSuccess(await launch(executable, commandArgs, childEnv).exited, name);
+  const { code, signal } = await launch(executable, commandArgs, childEnv);
+  if (code !== 0) throw new Error(`${name} exited with ${signal ?? code}.`);
 }
 
-async function checkPort() {
+async function prepareOnce() {
+  // Reserve the port during cold installs too: concurrent npm ci would remove
+  // the first launcher's dependencies while it is building the game.
+  const reservation = createServer((socket) => socket.destroy());
   await new Promise((done, fail) => {
-    const probe = createServer().once('error', fail);
-    probe.listen({ host, port: Number(port), exclusive: true }, () => probe.close(done));
+    reservation.once('error', fail);
+    reservation.listen({ host, port: Number(port), exclusive: true }, done);
   }).catch((error) => {
     if (error.code === 'EADDRINUSE') {
-      throw new Error(`Port ${port} is already in use. Stop the other server, or set PORT to start on a different port.`);
+      throw new Error(`Port ${port} is already in use. If an earlier version of CogniRogue is running, stop it with Ctrl+C first.`);
     }
     throw error;
   });
+  try {
+    await prepare();
+  } finally {
+    await new Promise((done) => reservation.close(done));
+  }
 }
 
 async function preparePython() {
@@ -115,21 +111,6 @@ async function preparePython() {
   writeFileSync(marker, fingerprint);
 }
 
-function launchBrowser() {
-  const commands = {
-    win32: ['rundll32.exe', ['url.dll,FileProtocolHandler', url]],
-    darwin: ['open', [url]],
-    linux: ['xdg-open', [url]],
-  };
-  const command = commands[process.platform];
-  if (!command) return;
-  const child = spawn(...command, { stdio: 'ignore' });
-  const failed = () => console.warn(`Could not open the browser automatically. Visit ${url}`);
-  child.on('error', failed);
-  child.on('exit', (code) => { if (code !== 0) failed(); });
-  child.unref();
-}
-
 async function prepare() {
   mkdirSync(cache, { recursive: true });
   const marker = resolve(cache, 'npm-lock');
@@ -162,36 +143,15 @@ async function main() {
   }
   if (args.some((arg) => arg !== '--no-browser')) throw new Error('Usage: npm start [-- --no-browser]');
 
-  await checkPort();
-  await prepare();
-  const service = launch(python, ['-m', 'uvicorn', 'server.app:app', '--host', host, '--port', port]);
-  try {
-    const deadline = Date.now() + 45_000;
-    let ready = false;
-    while (!requestedStop && !service.result && Date.now() < deadline) {
-      try {
-        const response = await fetch(url + 'api/health', { signal: AbortSignal.timeout(750) });
-        if (response.ok && (await response.json()).apiVersion === 1) {
-          ready = true;
-          break;
-        }
-      } catch { /* Wait for the child to finish startup. */ }
-      await sleep(150);
-    }
-    if (requestedStop) return;
-    if (service.result) {
-      ensureSuccess(service.result, 'Local service');
-      throw new Error('The local service stopped before it became ready.');
-    }
-    if (!ready) throw new Error('The local service did not become ready. Check the output above.');
-
-    console.log(`CogniRogue: ${url}  (Ctrl+C to stop)`);
-    if (!args.includes('--no-browser')) launchBrowser();
-    const result = await service.exited;
-    if (!requestedStop) ensureSuccess(result, 'Local service');
-  } finally {
-    if (!service.result && !requestedStop) service.child.kill();
+  const desktop = ['-m', 'server.desktop', '--port', port];
+  // A second click must not rebuild the frontend or open another window.
+  const store = resolve(root, env.COG_SOURCE_DATA || 'data/service');
+  if (!args.includes('--no-browser') && existsSync(python) && existsSync(resolve(store, 'instance.lock'))) {
+    const result = await launch(python, [...desktop, '--check-running']);
+    if (result.code === 0) return;
   }
+  await prepareOnce();
+  await run('CogniRogue', python, [...desktop, ...args], { ...env, COG_DESKTOP: '0' });
 }
 
 process.on('SIGINT', stop);

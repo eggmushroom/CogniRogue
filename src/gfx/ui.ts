@@ -1,6 +1,6 @@
 import { g, roundRect, viewport, wrapText } from './canvas';
 import { onClick, hover, pointer } from '../input';
-import { ARCHIVE, C, CARD_PAPER, CONTROL, PRESS, PRINT, UI_EDGE, font, FONT_TITLE, FONT_UI, FONT_NUM, withAlpha } from './theme';
+import { ARCHIVE, C, CARD_PAPER, CONTROL, PRESS, PRINT, font, FONT_TITLE, FONT_UI, FONT_NUM, withAlpha } from './theme';
 import { paperFace, paperSurface } from './foreground';
 import { controlFace, routeButton, toolIcon } from './controls';
 import { effFace } from '../core/model';
@@ -37,24 +37,6 @@ export function squeeze(s: string, maxW: number): string {
     else hi = mid - 1;
   }
   return s.slice(0, lo) + '…';
-}
-
-/** 标题印在封面的裁纸签上，宽度跟随标题。dark=true 时改成暗签，用在纸面面板上。 */
-export function paperLabel(s: string, x: number, cy: number, size: number, maxW: number, lit = false, dark = false) {
-  const h = size + 14;
-  const pad = 14;
-  g.save();
-  g.font = font(size, 700, FONT_TITLE);
-  const w = Math.min(maxW, Math.ceil(g.measureText(s).width) + pad * 2 + 4);
-  g.restore();
-  if (dark) {
-    paperFace(x, cy - h / 2, w, h, C.panel, UI_EDGE.control, 0, false);
-    text(s, x + pad, cy, { size, family: FONT_TITLE, weight: 700, color: C.ink, maxW: w - pad * 2 });
-    return w;
-  }
-  paperFace(x, cy - h / 2, w, h, lit ? ARCHIVE.labelHover : ARCHIVE.label, ARCHIVE.labelEdge, 2, true);
-  text(s, x + pad, cy, { size, family: FONT_TITLE, weight: 700, color: CARD_PAPER.ink, maxW: w - pad * 2 });
-  return w;
 }
 
 /** 刻痕留在边缘，不穿过正文。装饰线一律走中性色，不占用强调色。 */

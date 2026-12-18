@@ -51,6 +51,22 @@ class PdfExtractionTests(unittest.TestCase):
         self.assertIn("# Starts on a scanned page", md)
         self.assertNotIn("Page 5", md)
 
+    def test_markdown_heading_syntax_in_pdf_body_is_escaped_but_bookmarks_remain_headings(self):
+        with pymupdf.open() as doc:
+            page = doc.new_page()
+            page.insert_text((45, 100), "Chapter")
+            page.insert_text((45, 150), "正文说明。")
+            page.insert_text((45, 190), "# Printing")
+            page.insert_text((45, 230), "#")
+            page.insert_text((45, 245), "github.com/example/package.test")
+            doc.set_toc([[1, "Chapter", 1]])
+            md, _ = convert_pdf(doc.tobytes())
+
+        self.assertIn("# Chapter", md)
+        self.assertIn(r"\# Printing", md)
+        self.assertIn(r"\#  github.com/example/package.test", md)
+        self.assertNotIn("\n# Printing", md)
+
     def test_scan_only_with_bookmark_or_header_is_rejected(self):
         for kind in ("scan", "scan-with-header"):
             with self.subTest(kind=kind), self.assertRaisesRegex(PdfImportError, "扫描或纯图片页"):
@@ -116,7 +132,7 @@ class PdfUploadTests(unittest.TestCase):
         async def request_body():
             return {"type": "http.request", "body": data, "more_body": False}
 
-        return asyncio.run(service.upload_doc(Request({"type": "http"}, request_body), "sample.PDF"))
+        return asyncio.run(service.upload_doc(Request({"type": "http", "headers": [(b"x-pdf-import", b"text")]}, request_body), "sample.PDF"))
 
     def test_real_worker_preserves_partial_report_and_does_not_leave_failed_uploads(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(service, "DOCS", Path(tmp)):

@@ -308,7 +308,7 @@ function frame(now: number) {
   const sheet = panel.k === 'none' ? ''
     : inspecting ? 'relics:focus'
     : panel.k === 'settings' && panel.shortcuts ? 'settings:shortcuts'
-    : panel.k === 'settings' ? (panel.display ? 'settings:display' : `settings:${!!panel.form}:${!!panel.form?.connection}`)
+    : panel.k === 'settings' ? (panel.display ? 'settings:display' : `settings:${!!panel.form}:${!!panel.form?.picking}`)
     : panel.k === 'pack' ? `pack:${panel.deletion ? 'delete' : panel.page?.topic ? 'questions' : panel.page ? 'topics' : 'list'}`
     : panel.k === 'cardpick' ? `cardpick:${panel.mode}:${panel.pick !== undefined}`
     : panel.k;

@@ -12,6 +12,11 @@ export interface SourceSection {
   title: string;
   summary?: string;
   parentId?: string;
+  directoryPath?: string[];
+  printedPage?: string | number | null;
+  rangeSource?: string;
+  endBeforeId?: string | null;
+  directoryRange?: { from: number; to: number };
   pageFrom?: number;
   pageTo?: number;
   hasBody?: boolean;
@@ -391,7 +396,21 @@ export function sourceTarget(chapterId: string, source: SourceSection, index: Re
 export function initialGenerationContext(mem: TopicMem): InitialGenerationContext {
   const index = new Map((mem.sections ?? []).map(section => [section.id, section]));
   const targets = new Map<string, PlannedTarget>();
-  const rows = ['目标 ID | 标题 | sectionId'];
+  const rows: string[] = [];
+  const root = mem.sections?.[0];
+  if (root?.directoryRange) {
+    rows.push(`原目录路径：${[...(root.directoryPath ?? []), root.title].join(' / ')}`,
+      '目录范围含交界页，按标题和上下文核对正文，不要使用相邻章节内容。');
+    for (const node of index.values()) {
+      if (!node.directoryRange) continue;
+      const { from, to } = node.directoryRange;
+      const printed = node.printedPage == null ? '' : ` | 印刷 ${node.printedPage} → PDF ${from}`;
+      const source = node.rangeSource ? ` | 定位 ${node.rangeSource}` : '';
+      const stop = node.endBeforeId ? ` | 截止于 ${node.endBeforeId} 之前` : '';
+      rows.push(`${node.id} | 上级 ${node.parentId ?? '无'} | ${node.title} | PDF ${from}–${to}${printed}${source}${stop}`);
+    }
+  }
+  rows.push('目标 ID | 标题 | sectionId');
   for (const section of index.values()) {
     if (section.hasBody === false) continue;
     const target = sourceTarget(mem.topicId, section, index);

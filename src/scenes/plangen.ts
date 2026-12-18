@@ -1,10 +1,11 @@
 import { G, panelOf } from '../core/infra';
-import type { PlanView } from '../core/model';
+import type { PdfEdits, PdfNode, PlanView } from '../core/model';
 import { AGENTIC_OVERLAP_CHARS, AGENTIC_WINDOW, MAX_AGENTIC_WINDOW, MIN_AGENTIC_WINDOW } from '../core/model/plan';
 import {
-  importDocumentTopics, readBank, refreshDocuments, refreshRemoteBanks, serviceInfo, remoteDocument, resetRemoteDocument, deleteRemoteDocument, startGenerate, startPlan, uploadDoc,
+  importDocumentTopics, readBank, refreshDocuments, refreshRemoteBanks, serviceInfo, remoteDocument, resetRemoteDocument, deleteRemoteDocument, startGenerate, startPlan, uploadDoc, previewPdf, previewPdfEdits, confirmPdf,
 } from '../core/library';
 import type { DocumentSnapshot, PdfExtraction } from '../core/library';
+import { dialog } from './questioneditor';
 import { pickFile } from './filepick';
 import { jobFailureReason, observeJob, refreshJobsSoon, registerJobs } from './jobstate';
 
@@ -144,7 +145,7 @@ export async function confirmDocumentAction() {
     Object.assign(view, fresh(view.docId, view.name), { confirmAction: undefined, busy: 'plan' });
     await refreshRemoteBanks();
     await loadDocument(view);
-    if (view.ok && !view.planId) view.msg = '已重置，可重新划分原文档';
+    if (view.ok) view.msg = view.pdfDirectory ? '已重置题库，PDF 目录保留' : '已重置，可重新划分原文档';
     return;
   }
   await Promise.all([refreshDocuments(), refreshRemoteBanks()]);
@@ -171,7 +172,7 @@ export async function generateSelectedTopics(v: PlanView, selected: number[]) {
   v.msg = `已提交 ${result.jobs.length} 个主题的出题任务`;
 }
 
-/** 入口：选一份文档，上传，然后自动跑一次「有目录按目录、没有按固定大小」。 */
+/** PDF 先预览目录，确认后复用服务端的同一份目录和原文件。 */
 export async function startDocFlow() {
   const f = await pickFile('.md,.markdown,.txt,.pdf');
   if (!f) return;
@@ -181,6 +182,235 @@ export async function startDocFlow() {
   v.msg = `上传「${f.name}」…`;
   show(v);
 
+  if (/\.pdf$/i.test(f.name)) {
+    v.msg = '读取 PDF 目录…';
+    const toc = await previewPdf(f);
+    if (panelOf('plan')?.data !== v) return;
+    if ('error' in toc) { fail(v, toc.error); return; }
+    if (!toc.previewId || !toc.topics?.length || !toc.levelOptions) {
+      fail(v, 'PDF 目录不完整，未导入该文件。');
+      return;
+    }
+    const source = toc.source === 'bookmark' ? 'PDF 书签' : '印刷目录';
+    v.pdfPreview = { previewId: toc.previewId, pageCount: toc.pageCount, source: toc.source, missingPages: toc.missingPages,
+      structure: toc.structure, offsetGroups: toc.offsetGroups, edits: { offsets: {}, overrides: {} },
+      pages: {}, level: 1, maxLevel: toc.maxLevel, levelOptions: toc.levelOptions,
+      label: `${source} · 原始结构 ${toc.structure.length} 个一级节点` };
+    v.topics = toc.levelOptions['1'] ?? toc.topics;
+    selectLearningUnits(v);
+    v.busy = '';
+    v.msg = toc.missingPages.length ? `${toc.missingPages.length} 个条目待定位，只需补齐所选单元及其边界。`
+      : '确认后保存原 PDF 和目录；选章出题时才提取正文。';
+    return;
+  }
+  await importFile(v, f);
+}
+
+
+function selectLearningUnits(v: PlanView) {
+  const units = v.topics.flatMap((topic, i) => topic.auxiliary ? [] : [i]);
+  v.selected = new Set(units.length ? units : v.topics.keys());
+}
+
+export function cyclePdfLevel(v: PlanView) {
+  const preview = v.pdfPreview;
+  if (!preview || v.busy || preview.maxLevel < 2) return;
+  preview.level = preview.level >= preview.maxLevel ? 1 : preview.level + 1;
+  v.topics = preview.levelOptions[String(preview.level)] ?? [];
+  selectLearningUnits(v);
+  preview.label = `PDF 目录 · 第 ${preview.level} 级划分 · ${v.topics.length} 个候选单元`;
+  v.msg = preview.missingPages.length ? `${preview.missingPages.length} 个条目待定位，只需补齐所选单元及其边界。`
+    : '勾选要学习的单元；保存时仍保留完整的原始目录。';
+}
+
+function selectedMissingPages(v: PlanView) {
+  const ids = new Set(v.topics.flatMap((topic, i) => v.selected.has(i) ? topic.missingPageIds ?? [] : []));
+  return v.pdfPreview?.missingPages.filter(page => ids.has(page.id)) ?? [];
+}
+
+/** Edits stay relative to the immutable upload preview, also when changing levels. */
+export function adjustPdfPages(v: PlanView) {
+  const preview = v.pdfPreview;
+  if (!preview || v.busy) return;
+  const { root, body } = dialog('调整页码');
+  const form = document.createElement('form');
+  const hint = document.createElement('p');
+  hint.textContent = `PDF 共 ${preview.pageCount} 页，封面算第 1 页。区间偏移相对于初始定位，正数往后移，负数往前移。单条指定的页码优先。`;
+  const select = document.createElement('select');
+  select.setAttribute('aria-label', '选择编号区间或目录条目');
+  select.style.maxWidth = '100%';
+  const value = document.createElement('input');
+  value.type = 'number'; value.required = true;
+  const field = document.createElement('label');
+  const report = document.createElement('p');
+  const error = document.createElement('p');
+  error.setAttribute('role', 'alert');
+  const submit = document.createElement('button');
+  submit.textContent = '应用到预览';
+  const reset = document.createElement('button');
+  reset.type = 'button'; reset.textContent = '还原全部定位';
+  const nodes = new Map<string, PdfNode>();
+  function visit(entries: PdfNode[]) {
+    for (const n of entries) {
+      if (n.pdfPage && n.rangeSource !== 'inherited') nodes.set(n.id, n);
+      visit(n.children);
+    }
+  }
+  visit(preview.structure);
+  if (!nodes.size) {
+    body.textContent = '尚无已定位的条目，请勾选学习单元后填写起始页。';
+    return;
+  }
+  const { offsets, overrides } = preview.edits;
+  const shifted = new Map<string, number>();
+  for (const [id, ids] of Object.entries(preview.offsetGroups)) {
+    const first = nodes.get(id)!;
+    const last = nodes.get(ids[ids.length - 1])!;
+    select.add(new Option(`连续区间 · 印刷 ${first.printedPage}–${last.printedPage} · ${ids.length} 项 · ${first.title}`, 'group:'+id));
+    for (const uid of ids) shifted.set(uid, offsets[id] ?? 0);
+  }
+  const base = (id: string) => nodes.get(id)!.pdfPage! + (shifted.get(id) ?? 0);
+  const current = (id: string) => overrides[id] ?? base(id);
+  for (const [id, n] of nodes) {
+    select.add(new Option(`第 ${n.level} 级 · PDF ${current(id)} · ${n.code ?? ''} ${n.title}`, id));
+  }
+  const group = () => select.value.startsWith('group:');
+  const key = () => select.value.replace(/^group:/, '');
+  function describe() {
+    if (!preview) return;
+    error.textContent = '';
+    const id = key();
+    const ids = group() ? preview.offsetGroups[id] : [id];
+    const next = (uid: string) => group() ? overrides[uid] ?? nodes.get(uid)!.pdfPage! + value.valueAsNumber : value.valueAsNumber;
+    const changes = ids.filter(uid => current(uid) !== next(uid));
+    const samples = changes.length > 2 ? [changes[0], changes[changes.length - 1]] : changes;
+    report.textContent = value.validity.valid ? `将调整 ${changes.length} 项。` + samples.map(uid =>
+      `${nodes.get(uid)!.title}：PDF ${current(uid)} → ${next(uid)}`).join('；') : '请输入有效的整数页码或偏移量。';
+  }
+  select.onchange = () => {
+    field.replaceChildren(group() ? '区间偏移量（页）' : '该条目的 PDF 实际起始页', value);
+    value.min = group() ? String(-preview.pageCount) : '1'; value.max = String(preview.pageCount);
+    value.value = String(group() ? offsets[key()] ?? 0 : current(key()));
+    describe();
+  };
+  value.oninput = describe;
+  async function apply(edits: PdfEdits) {
+    if (!preview || submit.disabled) return;
+    reset.disabled = submit.disabled = select.disabled = value.disabled = true;
+    const result = await previewPdfEdits(preview.previewId, edits);
+    if (!root.open || v.pdfPreview !== preview || panelOf('plan')?.data !== v) return;
+    if ('error' in result) {
+      error.textContent = result.error;
+      reset.disabled = submit.disabled = select.disabled = value.disabled = false;
+      return;
+    }
+    preview.edits = edits;
+    preview.levelOptions = result.levelOptions;
+    preview.missingPages = result.missingPages;
+    v.topics = preview.levelOptions[String(preview.level)];
+    v.msg = '已更新预览和章节范围，保存目录后生效。';
+    root.close();
+  }
+  form.onsubmit = event => {
+    event.preventDefault();
+    const edits = { offsets: { ...offsets }, overrides: { ...overrides } };
+    const target = group() ? edits.offsets : edits.overrides;
+    if (value.valueAsNumber === (group() ? 0 : base(key()))) delete target[key()];
+    else target[key()] = value.valueAsNumber;
+    void apply(edits);
+  };
+  reset.onclick = () => void apply({ offsets: {}, overrides: {} });
+  form.append(hint, select, field, report, error, submit, reset);
+  body.append(form);
+  select.dispatchEvent(new Event('change'));
+  select.focus();
+}
+
+export async function continuePdfImport(v: PlanView) {
+  if (!v.pdfPreview || v.busy || !v.selected.size) return;
+  const preview = v.pdfPreview;
+  const missing = selectedMissingPages(v);
+  if (!missing.length) return savePdf(v, preview);
+  const { root, body } = dialog('填写定位页码');
+  const form = document.createElement('form');
+  const hint = document.createElement('p');
+  const canMap = missing.some(page => page.canMap);
+  hint.textContent = canMap
+    ? `目录中的页码是书内印刷页码，不一定等于 PDF 页序。若 PDF 没有页码标签，可填写一组对应关系（例如印刷第 1 页对应 PDF 第 23 页），程序会推导其余连续页码。`
+    : `按 PDF 阅读器的实际页序填写起始页（封面算第 1 页，共 ${preview.pageCount} 页）。不确定时请勿保存。`;
+  form.append(hint);
+  let printedAnchor: HTMLInputElement | undefined;
+  let pdfAnchor: HTMLInputElement | undefined;
+  if (canMap) {
+    const anchor = document.createElement('p');
+    anchor.textContent = '印刷页码映射（可选）：';
+    printedAnchor = document.createElement('input');
+    printedAnchor.type = 'number'; printedAnchor.min = '1'; printedAnchor.placeholder = '印刷页';
+    pdfAnchor = document.createElement('input');
+    pdfAnchor.type = 'number'; pdfAnchor.min = '1'; pdfAnchor.max = String(preview.pageCount); pdfAnchor.placeholder = 'PDF 页';
+    anchor.append(printedAnchor, document.createTextNode('  →  '), pdfAnchor);
+    form.append(anchor);
+  }
+  for (const { id, title, printed, reason, canMap: acceptsAnchor } of missing) {
+    const label = document.createElement('label');
+    label.textContent = (printed ? `${title}（印刷页 ${printed}）` : title) + (reason ? ` · ${reason}` : '');
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.min = '1';
+    input.max = String(preview.pageCount);
+    input.required = !acceptsAnchor;
+    input.placeholder = 'PDF 起始页';
+    if (preview.pages[id]) input.value = String(preview.pages[id]);
+    input.oninput = () => {
+      if (Number.isFinite(input.valueAsNumber)) preview.pages[id] = input.valueAsNumber;
+      else delete preview.pages[id];
+    };
+    label.append(input);
+    form.append(label);
+  }
+  const submit = document.createElement('button');
+  submit.textContent = '保存目录并选章';
+  submit.type = 'submit';
+  const error = document.createElement('p');
+  error.setAttribute('role', 'alert');
+  form.append(error, submit);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (v.busy || panelOf('plan')?.data !== v) return;
+    submit.disabled = true;
+    const pageAnchor = printedAnchor && pdfAnchor && printedAnchor.valueAsNumber && pdfAnchor.valueAsNumber
+      ? { printed: printedAnchor.valueAsNumber, pdf: pdfAnchor.valueAsNumber } : undefined;
+    const message = await savePdf(v, preview, pageAnchor);
+    if (!message) root.close();
+    else {
+      error.textContent = message;
+      submit.disabled = false;
+      error.scrollIntoView({ block: 'nearest' });
+    }
+  };
+  body.append(form);
+  form.querySelector('input')?.focus();
+}
+
+async function savePdf(v: PlanView, preview: NonNullable<PlanView['pdfPreview']>,
+  pageAnchor?: { printed: number; pdf: number }) {
+  v.busy = 'plan';
+  v.msg = '正在保存原文件和目录…';
+  const selectedIds = v.topics.flatMap((t, i) => v.selected.has(i) && t.sourceNodeId ? [t.sourceNodeId] : []);
+  const pages = Object.fromEntries(selectedMissingPages(v).filter(p => p.id in preview.pages).map(p => [p.id, preview.pages[p.id]]));
+  const saved = await confirmPdf(preview.previewId, pages, preview.level, selectedIds, preview.edits, pageAnchor);
+  if (!saved.ok || !saved.docId) {
+    v.busy = '';
+    v.msg = saved.error ?? '保存失败';
+    return v.msg;
+  }
+  v.docId = saved.docId;
+  v.pdfPreview = undefined;
+  void refreshDocuments();
+  await loadDocument(v);
+}
+
+async function importFile(v: PlanView, f: File) {
   const up = await uploadDoc(f.name, await f.arrayBuffer());
   if (!up.ok || !up.docId) {
     fail(v, up.error ?? '上传失败。');
@@ -246,6 +476,7 @@ function applyDocument(v: PlanView, saved: DocumentSnapshot) {
   v.name = saved.name;
   v.chars = plan?.chars || saved.chars;
   v.pdfWarning = pdfWarning(saved.pdfExtraction);
+  v.pdfDirectory = saved.pdfDirectory;
   v.tier = plan?.tier ?? '';
   if (plan?.agenticWindow) v.agenticWindow = plan.agenticWindow;
   if (plan?.tier === 'agentic') {

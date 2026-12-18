@@ -1,39 +1,9 @@
 import { G, panelOf } from '../core/infra';
 import {
-  activeBankId, readBank, refreshRemoteBanks, removeServiceBank, useBank, type BankRow,
+  activeBankId, readBank, removeServiceBank, useBank, type BankRow,
 } from '../core/library';
-import { importRemoteBank, remoteQuestionSource, remoteSourceSection } from '../core/library/remote';
+import { remoteQuestionSource, remoteSourceSection } from '../core/library/remote';
 import type { BankPage, Question } from '../core/model';
-import { pickFile } from './filepick';
-
-/**
- * 题库面板的导入、切换与删除。
- *
- * 只有题目会变。卡面（101 张）在 `cards/catalog.ts` 里写死，导入和生成都碰不到。
- * 格式校验由服务端存储入口执行，解析规则只在 `parse.ts` 定义。
- *
- * 「从文档建题库」不在这儿：它要先让玩家确认划分计划，流程在 `plangen.ts`。
- * 这里接收已经整理好的题库文件。
- */
-
-export async function requestPackFile() {
-  const p = panelOf('pack');
-  if (!p || p.loading) return;
-  p.loading = true;
-  const file = await pickFile('.md,.markdown,.txt,.json');
-  if (G.panel !== p) return;
-  if (!file) { p.loading = false; return; }
-  const result = await importRemoteBank(await file.text());
-  if (!result.ok || !result.id) {
-    if (G.panel === p) G.panel = { k: 'pack', ok: false, msg: result.error || '题库保存失败。' };
-    return;
-  }
-  await refreshRemoteBanks();
-  if (G.panel === p) {
-    p.loading = false;
-    await openBank(result.id);
-  }
-}
 
 export async function openBank(id: string) {
   const p = panelOf('pack');

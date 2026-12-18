@@ -6,7 +6,7 @@
  * 玩家仍可用随程序的英语题库。所以这里的每个函数失败都返回空值，不抛。
  */
 import { AGENTIC_OVERLAP_CHARS, AGENTIC_WINDOW } from '../model/plan';
-import type { PlanTopicView, QuestionBank, QuestionSource, QuestionSourceSection } from '../model/types';
+import type { PdfNode, PdfEdits, PlanTopicView, QuestionBank, QuestionSource, QuestionSourceSection } from '../model/types';
 
 /**
  * 服务地址由 `main.ts` 按页面来源设置：
@@ -230,11 +230,6 @@ export async function remoteAnswerRun(bankId: string, runId: string): Promise<Re
   } catch { return null; }
 }
 
-export async function importRemoteBank(text: string): Promise<{ ok: boolean; id?: string; name?: string; error?: string }> {
-  return postJson('/api/banks/import', { text }, 20_000,
-    '题库没有保存，请先启动本机服务。');
-}
-
 export async function deleteRemoteBank(id: string): Promise<boolean> {
   const result = await postJson<{ ok: boolean }>('/api/banks/delete', { id }, 5000,
     '题库没有删除，请检查本机服务。');
@@ -289,6 +284,7 @@ export interface RemoteDocument {
   planId: string;
   importedPlanId?: string;
   pdfExtraction?: PdfExtraction;
+  pdfDirectory?: boolean;
 }
 
 export async function remoteDocuments(): Promise<RemoteDocument[]> {
@@ -336,12 +332,69 @@ export function deleteRemoteDocument(id: string): Promise<SubmitResult> {
   return mutateDocument(id, 'DELETE');
 }
 
-/** 上传一份文档。pdf 由服务端抽文字（pymupdf 在服务端，不在浏览器）。 */
-export async function uploadDoc(name: string, body: ArrayBuffer): Promise<DocUpload> {
+interface PdfDirectory {
+  pageCount: number;
+  missingPages: Array<{ id: string; title: string; printed: number | string | null; canMap: boolean; reason?: string }>;
+  previewId: string;
+  topics: PlanTopicView[];
+  maxLevel: number;
+  levelOptions: Record<string, PlanTopicView[]>;
+  structure: PdfNode[];
+  offsetGroups: Record<string, string[]>;
+  source: 'bookmark' | 'printed';
+  pageNumbering: 'pdf' | 'printed';
+
+}
+
+/** 临时读取目录，不创建文档、转换正文或提交划分任务。 */
+export async function previewPdf(file: File): Promise<PdfDirectory | { error: string }> {
+  try {
+    const r = await fetch(serviceBase() + '/api/docs/parse-toc', {
+      method: 'POST', headers: { 'x-doc-name': encodeURIComponent(file.name) },
+      body: file, signal: AbortSignal.timeout(60_000),
+    });
+    const data = await r.json();
+    return r.ok ? data : { error: data.detail ?? '无法读取 PDF 目录。' };
+  } catch {
+    return { error: '无法连接本机服务或目录读取超时。' };
+  }
+}
+
+export async function previewPdfEdits(previewId: string, edits: PdfEdits):
+  Promise<Pick<PdfDirectory, 'levelOptions' | 'missingPages'> | { error: string }> {
+  try {
+    const response = await fetch(serviceBase() + '/api/docs/adjust-pdf', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ previewId, ...edits }),
+    });
+    const result = await response.json();
+    return response.ok ? result : { error: result.detail ?? '无法调整页码。' };
+  } catch {
+    return { error: '无法连接本机服务。' };
+  }
+}
+
+export async function confirmPdf(previewId: string, pages: Record<string, number>, level: number,
+  selectedIds: string[], edits: PdfEdits, pageAnchor?: { printed: number; pdf: number }): Promise<DocUpload> {
+  try {
+    const response = await fetch(serviceBase() + '/api/docs/confirm-pdf', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ previewId, pages, pageAnchor, level, selectedIds, ...edits }),
+    });
+    const result = await response.json();
+    return response.ok ? result : { ok: false, error: result.detail ?? '保存目录失败。' };
+  } catch {
+    return { ok: false, error: '无法连接本机服务。' };
+  }
+}
+
+/** 上传 Markdown，或显式走 PDF 全文转换，不走目录导入。 */
+export async function uploadDoc(name: string, body: ArrayBuffer, pdfText = false): Promise<DocUpload> {
   try {
     const r = await fetch(serviceBase() + '/api/docs', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream', 'x-doc-name': encodeURIComponent(name) },
+      headers: { 'Content-Type': 'application/octet-stream', 'x-doc-name': encodeURIComponent(name),
+        ...(pdfText ? { 'x-pdf-import': 'text' } : {}) },
       body,
       // 大 PDF 抽文字要时间，给足 120 秒
       signal: AbortSignal.timeout(120_000),
@@ -518,6 +571,9 @@ export async function serviceJobs(ms = 3000): Promise<JobState[] | null> {
  * `key` 传空串表示**不改**：设置页的密钥框平时是空的 —— 服务从不下发 key，
  * 前端也就没有"把原来的 key 再提交一遍"的可能。
  */
-export async function setGenConfig(cfg: { baseUrl: string; key: string; model: string }): Promise<boolean> {
-  return !!(await post('/api/config', cfg, 5000));
+export type ModelConfig = { baseUrl: string; key: string; model: string };
+export function configureModel(action: 'models' | 'test' | 'save', cfg: ModelConfig) {
+  const path = action === 'save' ? '/api/config' : `/api/config/${action}`;
+  return postJson<SubmitResult & { models?: string[]; elapsedMs?: number }>(path, cfg, 16_000,
+    '本机服务没有响应，请确认已启动或稍后重试。');
 }

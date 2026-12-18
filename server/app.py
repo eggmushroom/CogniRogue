@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from copy import deepcopy
 import json
 import logging
 import os
@@ -11,6 +12,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import tomllib
@@ -25,7 +27,9 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Res
 from pydantic import BaseModel, Field, StrictBool, StrictInt, StrictStr, ValidationInfo, field_validator, model_validator
 from starlette.concurrency import run_in_threadpool
 
-from . import answer_store, job_failure, job_trace, question_source
+from tools.pdf_toc import DirectoryError, PdfTocError
+
+from . import answer_store, job_failure, job_trace, model_probe, pdf_document, question_source
 
 ROOT = Path(__file__).resolve().parent.parent
 PACKS, DIST = ROOT / "packs", ROOT / "dist"
@@ -52,11 +56,8 @@ MAX_FINISHED_JOBS = 30
 MAX_SEQ = (1 << 63) - 1
 STUDY_REFILL_RETRY_SEC = 10
 study_refill_wakeup = threading.Event()
-study_refill_stop = threading.Event()
-
-
-class ImportBankInput(BaseModel):
-    text: str = Field(min_length=1, max_length=1_500_000)
+service_stop = threading.Event()
+refill_thread: threading.Thread | None = None
 
 
 class BankIdInput(BaseModel):
@@ -176,13 +177,18 @@ class AnswersInput(BaseModel):
     events: list[AnswerEventInput] = Field(max_length=600)
 
 
-def config() -> dict[str, str]:
+def saved_config() -> dict[str, str]:
     try:
         saved = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         saved = {}
     if not isinstance(saved, dict):
         saved = {}
+    return saved
+
+
+def config() -> dict[str, str]:
+    saved = saved_config()
     return {"baseUrl": os.environ.get("GEN_BASE_URL") or saved.get("baseUrl", ""), "key": os.environ.get("GEN_API_KEY") or saved.get("key", ""), "model": os.environ.get("GEN_MODEL") or saved.get("model", "")}
 
 
@@ -390,7 +396,8 @@ def document_artifacts(doc_id: str, document_jobs: list[dict[str, Any]], *, dele
     paths = [bank, bank.with_suffix(".md.checkpoint.json"), GEN_BANKS / ".gen-transaction" / bank.name,
              STORE / "memory" / doc_id, STORE / "sections" / doc_id, DOCS / f"{doc_id}.tmp"]
     paths.extend(GEN_BANKS.glob(f"{doc_id}.md.*.tmp"))
-    paths.extend(PLANS.glob(f"{doc_id}-*.json"))
+    paths.extend(path for path in PLANS.glob(f"{doc_id}-*.json")
+                 if delete_source or path.name != f"{doc_id}-directory.json")
     paths.extend(PLANS.glob(f"{doc_id}-*.json.*.tmp"))
     paths.extend((PLANS / ".gen-transaction").glob(f"{doc_id}-*.json"))
     for job in document_jobs:
@@ -457,6 +464,8 @@ def make_job(task_type: str, args: list[str], output: Path, lock_doc: str, job_i
 
 def dispatch_jobs() -> None:
     # 调用者持有 job_lock。同一文档的任务共享题库、记忆与检查点，必须串行提交。
+    if service_stop.is_set():
+        return
     running_docs = {job["lock_doc"] for job in jobs.values() if job["state"] == "running"}
     for job in jobs.values():
         doc_id = job["lock_doc"]
@@ -496,6 +505,8 @@ def run_job(job: dict[str, Any]) -> None:
         with job_lock:
             if job.get("_cancel_requested"):
                 raise InterruptedError("文档任务已取消。")
+        if task_type == 'generate' and job.get('pdfDirectory'):
+            prepare_pdf_topic(job)
         if task_type == 'generate' and job.get('topicId'):
             started = job_trace.now_ms()
             span = secrets.token_hex(8)
@@ -522,7 +533,8 @@ def run_job(job: dict[str, Any]) -> None:
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                    encoding="utf-8", errors="replace",
                                    start_new_session=os.name != "nt" and not DEVELOPMENT,
-                                   creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0)
+                                   creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW)
+                                   if os.name == "nt" else 0)
         with job_lock:
             job["_process"] = process
             job["pid"] = process.pid
@@ -609,7 +621,8 @@ def finish_trace(job: dict[str, Any], outcome: str, *, finished: bool = True) ->
 
 @app.on_event("startup")
 def startup() -> None:
-    global study_refill_stop
+    global service_stop, refill_thread
+    service_stop = threading.Event()
     for directory in (GEN_BANKS, DOCS, PLANS, JOBS, ANSWERS):
         directory.mkdir(parents=True, exist_ok=True)
     with answer_store.connect(ANSWERS):
@@ -665,14 +678,33 @@ def startup() -> None:
                 continue
         dispatch_jobs()
     trim_jobs()
-    study_refill_stop = threading.Event()
-    threading.Thread(target=run_study_refill_recovery, args=(study_refill_stop,), daemon=True).start()
+    refill_thread = threading.Thread(target=run_study_refill_recovery, args=(service_stop,), daemon=True)
+    refill_thread.start()
 
 
 @app.on_event("shutdown")
-def stop_study_refill_recovery() -> None:
-    study_refill_stop.set()
-    study_refill_wakeup.set()
+def shutdown() -> None:
+    # Stop dispatch before waiting: a finishing worker must not start the next
+    # queued request after the last window was closed. Keep queued jobs on disk.
+    with job_lock:
+        service_stop.set()
+        study_refill_wakeup.set()
+        workers = [(job, job["_thread"]) for job in jobs.values() if "_thread" in job]
+    if refill_thread is not None:
+        refill_thread.join()
+    deadline = time.monotonic() + 3
+    for _, worker in workers:
+        worker.join(timeout=max(0, deadline - time.monotonic()))
+    for job, worker in workers:
+        with job_lock:
+            if "_thread" not in job:
+                continue
+            job["_cancel_requested"] = True
+            job["lines"].append("应用退出，未完成的任务已停止。")
+            process = job.get("_process")
+        if process is not None:
+            terminate_job_process(process)
+        worker.join()
 
 
 @app.get("/api/health")
@@ -784,31 +816,6 @@ def edit_question(bank_id: str, topic_id: str, qid: str, body: QuestionChange) -
     return {"ok": True, **edit}
 
 
-@app.post("/api/banks/import")
-def import_bank(body: ImportBankInput) -> dict[str, Any]:
-    text = body.text
-    if not text.strip():
-        raise HTTPException(400, "题库内容为空或超过 1.5 MB。")
-    try:
-        result = subprocess.run(
-            [node(), str(POOL_HELPER)], cwd=ROOT,
-            input=json.dumps({"action": "inspect", "text": text}),
-            capture_output=True, text=True, encoding="utf-8", timeout=20,
-        )
-        if result.returncode:
-            raise RuntimeError(result.stderr[-1200:])
-        parsed = json.loads(result.stdout)
-    except (OSError, subprocess.SubprocessError, json.JSONDecodeError, RuntimeError) as exc:
-        raise HTTPException(500, "题库校验失败：" + str(exc)) from exc
-    if parsed.get("issues") or not parsed.get("total"):
-        issues = parsed.get("issues") or ["没有解析出题目"]
-        raise HTTPException(400, "；".join(str(issue) for issue in issues[:3]))
-    bank_id = "import-" + hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
-    GEN_BANKS.mkdir(parents=True, exist_ok=True)
-    (GEN_BANKS / f"{bank_id}.md").write_text(text, encoding="utf-8")
-    return {"ok": True, "id": bank_id, "name": parsed.get("name", bank_id), "total": parsed["total"]}
-
-
 @app.post("/api/banks/delete")
 def delete_bank(body: BankIdInput) -> dict[str, Any]:
     bank_id = body.id
@@ -827,12 +834,43 @@ def delete_bank(body: BankIdInput) -> dict[str, Any]:
     return {"ok": True, "id": bank_id}
 
 
+def model_settings(body: ConfigInput) -> dict[str, str]:
+    old = config()
+    base = model_probe.endpoint(body.baseUrl)
+    key = body.key.strip()
+    model = body.model.strip()
+    if not key and old['key'] and base != old['baseUrl'].strip().rstrip('/'):
+        raise HTTPException(400, '更换接口地址后，请重新填写密钥。')
+    if (os.environ.get('GEN_BASE_URL') and base != old['baseUrl'].strip().rstrip('/')
+            or os.environ.get('GEN_MODEL') and model != old['model']
+            or os.environ.get('GEN_API_KEY') and (key or base != old['baseUrl'].strip().rstrip('/'))):
+        raise HTTPException(400, '当前配置由 GEN_* 环境变量指定，请先修改对应环境变量。')
+    if key and (not key.isascii() or not key.isprintable()):
+        raise HTTPException(400, '密钥中包含无效字符，请检查粘贴内容。')
+    return {'baseUrl': base, 'key': key or old['key'], 'model': model}
+
+
+@app.post('/api/config/models')
+def list_models(body: ConfigInput) -> dict:
+    return model_probe.probe(model_settings(body), listing=True)
+
+
+@app.post('/api/config/test')
+def test_connection(body: ConfigInput) -> dict:
+    return model_probe.probe(model_settings(body), listing=False)
+
+
 @app.post("/api/config")
 def save_config(body: ConfigInput) -> dict[str, Any]:
-    old = config()
-    saved = {"baseUrl": body.baseUrl.strip(), "key": body.key.strip() or old["key"], "model": body.model.strip()}
+    saved = model_settings(body)
+    if not saved['model']:
+        raise HTTPException(400, '请先选择或填写模型名称。')
+    if os.environ.get('GEN_API_KEY'):
+        previous = saved_config()
+        saved['key'] = previous.get('key', '') if previous.get('baseUrl') == saved['baseUrl'] else ''
     STORE.mkdir(parents=True, exist_ok=True)
     CONFIG_FILE.write_text(json.dumps(saved, ensure_ascii=False, indent=2), encoding="utf-8")
+    saved = config()
     if saved["key"]:
         study_refill_wakeup.set()
     return {"ok": True, "canGenerate": bool(saved["key"]), "model": saved["model"], "baseUrl": saved["baseUrl"]}
@@ -929,8 +967,9 @@ def change_document(doc_id: str, *, delete_source: bool) -> dict[str, Any]:
             try:
                 staged_manifest = root / "reset-manifest.json"
                 if not delete_source:
-                    saved["planId"] = ""
-                    saved["importedPlanId"] = ""
+                    if not saved.get("pdfDirectory"):
+                        saved["planId"] = ""
+                        saved["importedPlanId"] = ""
                     write_json_atomically(staged_manifest, saved)
                 apply_document_transaction(root, entries)
                 if not delete_source:
@@ -980,17 +1019,180 @@ def import_topics(doc_id: str, body: ImportTopicsInput) -> dict[str, Any]:
     return {"ok": True}
 
 
+# Staged previews are not documents. Confirmation consumes the exact bytes and
+# server-generated tree together; the client never supplies a plan or a file path.
+_previews: dict[str, tuple[float, tempfile.TemporaryDirectory, dict]] = {}
+_preview_lock = threading.Lock()
+
+
+def expire_preview(token: str) -> None:
+    with _preview_lock:
+        item = _previews.pop(token, None)
+    if item:
+        item[1].cleanup()
+
+
+@app.post("/api/docs/parse-toc")
+async def parse_document_toc(request: Request) -> dict[str, Any]:
+    name = unquote(request.headers.get("x-doc-name", "document.pdf"))
+    digest = hashlib.sha256()
+    temp = tempfile.TemporaryDirectory(prefix="cogni-toc-")
+    try:
+        incoming = Path(temp.name) / "source.pdf"
+        with incoming.open("wb") as target:
+            async for chunk in request.stream():
+                if target.tell() + len(chunk) > 160 * 1024 * 1024:
+                    raise HTTPException(413, "PDF 目录预览上限为 160 MB")
+                target.write(chunk)
+                digest.update(chunk)
+        toc = await run_in_threadpool(pdf_document.preview, incoming, name, digest.hexdigest())
+        plan = pdf_document.make_plan(toc, name)
+        token = secrets.token_hex(24)
+        with _preview_lock:
+            if len(_previews) >= 12:
+                _, old, _ = _previews.pop(next(iter(_previews)))
+                old.cleanup()
+            _previews[token] = (time.monotonic() + 900, temp, plan)
+        temp = None  # ownership passes to the preview cache
+        timer = threading.Timer(900, expire_preview, args=(token,))
+        timer.daemon = True
+        timer.start()
+        return {**toc, 'previewId': token, 'topics': plan['topics'], 'maxLevel': plan['maxLevel'],
+                'offsetGroups': pdf_document.offset_groups(plan['pdf']), **pdf_views(plan)}
+    except DirectoryError as exc:
+        raise HTTPException(422, f'{exc}未导入该文件。') from exc
+    except PdfTocError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    finally:
+        if temp:
+            temp.cleanup()
+
+
+def save_pdf_directory(path: Path, plan: dict) -> dict:
+    name = plan['name']
+    doc_id = f"{slug(name)}-{secrets.token_hex(6)}"
+    plan_id = f"{doc_id}-directory"
+    row = dict(docId=doc_id, name=name, kind='pdf', chars=0, pdfDirectory=True,
+               createdAt=datetime.now(timezone.utc).isoformat(), planId=plan_id, importedPlanId=plan_id)
+    DOCS.mkdir(parents=True, exist_ok=True)
+    pdf = DOCS / f'{doc_id}.pdf'
+    directory = PLANS / f'{plan_id}.json'
+    try:
+        shutil.copyfile(path, pdf)
+        write_json_atomically(directory, plan)
+        write_json_atomically(DOCS / f'{doc_id}.json', row)
+    except Exception:
+        pdf.unlink(missing_ok=True)
+        directory.unlink(missing_ok=True)
+        raise
+    return {'ok': True, **row}
+
+
+class PdfPageAnchor(BaseModel):
+    printed: StrictInt = Field(ge=1)
+    pdf: StrictInt = Field(ge=1)
+
+
+def pdf_views(plan):
+    structure = plan['pdf']['structure']
+    options = {str(level): pdf_document.topics_for_level(structure, level)
+               for level in range(1, plan['maxLevel'] + 1)}
+    return {'levelOptions': options, 'missingPages': pdf_document.missing_pages(plan)}
+
+
+class PdfAdjustments(BaseModel):
+    previewId: str
+    offsets: dict[str, StrictInt] = Field(default_factory=dict)
+    overrides: dict[str, StrictInt] = Field(default_factory=dict)
+
+
+def adjusted_preview(body: PdfAdjustments):
+    with _preview_lock:
+        item = _previews.get(body.previewId)
+        if not item or item[0] <= time.monotonic():
+            raise HTTPException(409, '目录预览已失效，请重新选择 PDF。')
+        plan = deepcopy(item[2])
+    try:
+        pdf_document.adjust_locations(plan, body.offsets, body.overrides)
+    except DirectoryError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return plan
+
+
+@app.post('/api/docs/adjust-pdf')
+def adjust_pdf(body: PdfAdjustments) -> dict:
+    return pdf_views(adjusted_preview(body))
+
+
+class PdfConfirmation(PdfAdjustments):
+    pages: dict[str, StrictInt] = Field(default_factory=dict)
+    pageAnchor: PdfPageAnchor | None = None
+    level: StrictInt = 1
+    selectedIds: list[StrictStr] | None = None
+
+
+@app.post('/api/docs/confirm-pdf')
+def confirm_pdf(body: PdfConfirmation) -> dict:
+    plan = adjusted_preview(body)
+    with _preview_lock:
+        item = _previews.get(body.previewId)
+        if item:
+            try:
+                pdf_document.apply_pages(
+                    plan, body.pages, body.level, body.selectedIds,
+                    body.pageAnchor.model_dump() if body.pageAnchor else None,
+                )
+            except DirectoryError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            _previews.pop(body.previewId)
+    if not item:
+        raise HTTPException(409, '目录预览已失效，请重新选择 PDF。')
+    expires, temp, _ = item
+    with temp as folder:
+        if time.monotonic() > expires:
+            raise HTTPException(409, '目录预览已过期，请重新选择 PDF。')
+        return save_pdf_directory(Path(folder) / 'source.pdf', plan)
+
+
+def prepare_pdf_topic(job: dict) -> None:
+    # One worker at a time per document. Publish the ready index last; a failed
+    # extraction never hands a partial set of sections to the generator.
+    doc_id = job['lock_doc']
+    folder = STORE / 'sections' / doc_id
+    ready = folder / (job['topicId'] + '.json')
+    index = question_source.read_object(ready) or {}
+    if index.get('directoryId') == job['planId']:
+        cached = index['topics'][0]
+        if cached['id'] == job['topicId'] and cached['sections'] and all(
+                (folder / (section['id'] + '.md')).is_file() for section in cached['sections']):
+            return
+    plan = json.loads((PLANS / (job['planId'] + '.json')).read_text(encoding='utf-8'))
+    topic = next(t for t in plan['topics'] if t['id'] == job['topicId'])
+    sections = pdf_document.extract_sections(DOCS / f'{doc_id}.pdf', plan, topic)
+    folder.mkdir(parents=True, exist_ok=True)
+    for meta, text in sections:
+        dest = folder / (meta['id'] + '.md')
+        draft = dest.with_suffix('.tmp')
+        draft.write_text(text, encoding='utf-8')
+        os.replace(draft, dest)
+    topic['sections'] = [meta for meta, _ in sections]
+    write_json_atomically(ready, dict(v=2, tier='toc', name=plan['name'], topics=[topic],
+                                      directoryId=job['planId'], notes=[]))
+
+
 @app.post("/api/docs")
 async def upload_doc(request: Request, x_doc_name: str = Header(default="doc.md")) -> dict[str, Any]:
+    name = unquote(x_doc_name)
+    kind = "pdf" if Path(name).suffix.lower() == ".pdf" else "md"
+    if kind == "pdf" and request.headers.get('x-pdf-import') != 'text':
+        raise HTTPException(400, '请先预览并确认 PDF 目录；全文转 Markdown 需显式选择。')
     raw = await request.body()
     if len(raw) > 32 * 1024 * 1024:
         raise HTTPException(413, "请求体太大（上限 32 MB）")
-    name = unquote(x_doc_name)
     doc_id = f"{slug(name)}-{secrets.token_hex(6)}"
     DOCS.mkdir(parents=True, exist_ok=True)
     md = DOCS / f"{doc_id}.md"
     manifest = DOCS / f"{doc_id}.json"
-    kind = "pdf" if Path(name).suffix.lower() == ".pdf" else "md"
     extraction = None
     pdf = DOCS / f"{doc_id}.pdf"
     if kind == "pdf":
@@ -1051,6 +1253,8 @@ def start_plan(body: PlanInput) -> dict[str, Any]:
     doc_id = body.docId
     with job_lock:
         saved = require_idle_document(doc_id)
+        if saved.get('pdfDirectory'):
+            raise HTTPException(409, 'PDF 使用已保存的原始目录，不重新划分。')
         source = DOCS / f"{doc_id}.md"
         if not source.exists():
             raise HTTPException(404, "没有这份文档，可能已经清理掉了。")
@@ -1084,7 +1288,7 @@ def read_plan(row: dict[str, Any], plan_id: str) -> tuple[Path, list[dict[str, A
     try:
         plan = json.loads(plan_file.read_text(encoding="utf-8"))
         topics = plan['topics']
-        if plan.get('v') != 2 or not isinstance(topics, list) or not topics or not all(
+        if plan.get('v') not in (2, 3) or not isinstance(topics, list) or not topics or not all(
             re.fullmatch(r't_[a-f0-9]{24}', t['id']) and isinstance(t['title'], str) for t in topics
         ):
             raise ValueError("missing topics")
@@ -1178,7 +1382,8 @@ def queue_generation(doc_id: str, requested: list[str | int], *, expected_plan: 
             raise HTTPException(409, "这个主题之后已经成功出题，无需重试旧任务。")
     if refill_seq is None and not config()["key"]:
         raise HTTPException(400, "服务还没有模型配置。请在设置中配置。")
-    source = DOCS / f"{doc_id}.md"
+    is_directory = row.get('pdfDirectory', False)
+    source = DOCS / (doc_id + ('.pdf' if is_directory else '.md'))
     if not source.is_file():
         raise HTTPException(404, "没有这份文档，可能已经清理掉了。")
     output = GEN_BANKS / f"{doc_id}.md"
@@ -1201,12 +1406,14 @@ def queue_generation(doc_id: str, requested: list[str | int], *, expected_plan: 
         job_id = f"job-{secrets.token_hex(6)}"
         complete_file = JOBS / f"{job_id}.complete"
         feedback = STORE / 'feedback' / f'{job_id}.json'
+        if is_directory:
+            plan_file = STORE / 'sections' / doc_id / (topic['id'] + '.json')
         args = [f"--src={source}", f"--out={output}", f"--memory={memory}",
                 f"--sections={STORE / 'sections' / doc_id}", f"--per={per}",
                 f"--complete={complete_file}", f"--plan={plan_file}", f"--topic-id={topic['id']}", f"--feedback={feedback}",
                 f"--batch={memory / (topic['id'] + '.batch.json')}"]
         job = make_job("generate", args, output, doc_id, job_id, complete_file, [feedback],
-                       planId=plan_id, topic=index, topicId=topic['id'],
+                       planId=plan_id, topic=index, topicId=topic['id'], pdfDirectory=is_directory,
                        title=topic['title'], name=row["name"], planTraceId=plan_trace_id, **retry, **auto)
         enqueue_job(job)
         accepted.append(job)
@@ -1322,7 +1529,7 @@ def start_candidate_review(job_id: str, candidate_id: str, body: CandidateReview
         complete = JOBS / f"{review_id}.complete"
         request.write_text(json.dumps({"bank": str(bank), "result": str(result), "report": str(report_path),
             "memory": str(STORE / "memory" / doc_id), "sections": str(STORE / "sections" / doc_id),
-            "source": str(DOCS / f"{doc_id}.md"), "name": doc["name"], "topicId": original["topicId"],
+            "source": str(DOCS / (doc_id + ('.pdf' if doc.get('pdfDirectory') else '.md'))), "name": doc["name"], "topicId": original["topicId"],
             "candidateId": candidate_id, "draft": draft, "feedback": str(feedback)}), encoding="utf-8")
         args = [f"--candidate={request}", f"--complete={complete}"]
         job = make_job("review", args, result, doc_id, review_id, complete, [request, feedback], reviewFeedback=True,

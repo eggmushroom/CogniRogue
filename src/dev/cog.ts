@@ -46,7 +46,7 @@ declare global {
       capture: typeof captureFrame;
       /** 演示/截图用：单独放一次打击动画，不改变任何数值 */
       strike: (kind?: FX.StrikeKind, target?: 'enemy' | 'hero') => void;
-      /** 调试用：内置卡牌库（恒定，导入题库不会变） */
+      /** 调试用：内置卡牌库（不随题库切换而变化） */
       readonly pack: typeof PACK;
       /** 调试用：当前题库（可换）。题目挂在 Panel 快照上，测试一般不用读这里 */
       readonly bank: typeof BANK;

@@ -175,7 +175,7 @@ canvas {
   border-bottom: 2px solid var(--editor-gold);
   transform: translateY(-2px) rotate(-45deg);
 }
-.question-editor textarea, .question-editor select, .question-editor button {
+.question-editor textarea, .question-editor select, .question-editor input[type=number], .question-editor button {
   --editor-k: 9.7px;
   box-sizing: border-box;
   min-height: 44px;

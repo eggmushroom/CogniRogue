@@ -1,7 +1,6 @@
 import { g } from './canvas';
 import { ARCHIVE, C, font, FONT_NUM, UI_EDGE } from './theme';
 import { icon, text, type IconName } from './ui';
-import { paperFace } from './foreground';
 
 /** 书库战斗的界面层；卡面和立绘继续使用自己的材质与语义色。 */
 export const BATTLE_UI = {
@@ -71,10 +70,6 @@ export function statusBadge(mark: StatusIcon, color: string, value: string, x: n
   g.fillStyle = '#fff2ce';
   g.fillText(value, right, baseline, width);
   g.restore();
-}
-
-export function choicePanel(x: number, y: number, w: number, h: number, lit: boolean) {
-  paperFace(x, y, w, h, lit ? BATTLE_UI.hover : BATTLE_UI.surface, lit ? ARCHIVE.edge : BATTLE_UI.edge);
 }
 
 export function battleFigure(

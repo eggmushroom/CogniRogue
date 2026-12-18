@@ -901,6 +901,19 @@ indexTopicMemory(pageMem, paged, { title: 'PDF 章节', from: 1, to: 6, chars: 1
 ok(pageMem.sections![0].pageFrom === 4 && pageMem.sections![0].pageTo === 5
   && initialGenerationContext(pageMem).text.includes('PDF 第 4-5 页'), '未出题的 PDF 主题记忆保存物理页表');
 
+const treeMem = newTopicMem('基础', 'book.pdf');
+useSourceSections(treeMem, [
+  { ...pageMem.sections![0], id: 'sec_0000000000000001', title: '基础', directoryPath: ['上册', '第一篇'],
+    directoryRange: { from: 4, to: 12 }, printedPage: 'iv', rangeSource: 'sampled_offset', hasBody: false },
+  { ...pageMem.sections![0], id: 'sec_0000000000000002', title: '概念', parentId: 'sec_0000000000000001',
+    directoryRange: { from: 4, to: 5 }, hasBody: true },
+], '');
+const treeContext = initialGenerationContext(treeMem);
+ok(treeContext.text.includes('上册 / 第一篇 / 基础') && treeContext.text.includes('基础 | PDF 4–12')
+  && treeContext.text.includes('上级 sec_0000000000000001 | 概念 | PDF 4–5') && treeContext.targets.size === 1
+  && treeContext.text.includes('印刷 iv → PDF 4 | 定位 sampled_offset'),
+  'PDF 保留目录祖先、父子关系与原始范围，只有正文节点成为出题目标');
+
 // 每个窗口按段落编号，模型只选择段落起点。
 const pad = '折半查找每次把区间减半，最坏比较次数随规模对数增长。'.repeat(14);
 const flatDoc = lines(

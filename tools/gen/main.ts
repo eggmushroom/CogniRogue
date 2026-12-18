@@ -254,7 +254,9 @@ async function main(): Promise<void> {
     const topic = section.title;
     const topicId = section.id ?? topicIdOf(srcLabel, planData || loadSource(), section);
     if (opts.dryRun) {
-      const text = planText(loadSource(), section);
+      const text = section.sections?.length
+        ? section.sections.map(({ id }) => readFileSync(resolve(opts.sections, `${id}.md`), 'utf8')).join('\n')
+        : planText(loadSource(), section);
       const parts = sectionParts(topic, text);
       console.log(`  ${topic}｜${text.trim().length} 字｜${parts.length} 块｜` +
         `最大 ${parts.length ? Math.max(...parts.map((p) => p.size)) : 0} 字`);

@@ -417,12 +417,6 @@ export interface EditField {
   value: string;
 }
 
-/**
- * 设置面板里的模型参数编辑器。
- *
- * 它住在面板上而不是某个模块的局部变量里：`G` 是唯一真相，输入中的半截值也是状态 ——
- * 否则重绘时要么丢字，要么得另开一处"第二份真相"。
- */
 export interface ModelForm {
   base: EditField;
   model: EditField;
@@ -430,6 +424,11 @@ export interface ModelForm {
   /** 密钥是否明文。 */
   reveal: boolean;
   connection: boolean;
+  ids: string[];
+  search: string;
+  page: number;
+  picking: boolean;
+  busy?: boolean;
 }
 
 export interface ComboCard {
@@ -556,6 +555,9 @@ export type QuestionSourceView = { qid: string } & (
 
 /** 划分计划里的一节：候选主题。 */
 export interface PlanTopicView {
+  sourceNodeId?: string;
+  missingPageIds?: string[];
+  auxiliary?: boolean;
   id: string;
   title: string;
   pageFrom?: number;
@@ -564,11 +566,30 @@ export interface PlanTopicView {
   subtopics?: Array<{ title: string; summary: string; pageFrom?: number; pageTo?: number }>;
 }
 
+export interface PdfNode {
+  id: string; title: string; level: number; children: PdfNode[]; code?: string;
+  printedPage?: string | number | null; pdfPage: number | null; rangeSource: string | null;
+}
+
+export interface PdfEdits {
+  offsets: Record<string, number>;
+  overrides: Record<string, number>;
+}
+
 /** 预览与题库复用同一份主题清单；只有已导入的计划可以提交出题。 */
 export interface PlanView {
   docId: string;
   name: string;
   pdfWarning?: string;
+  pdfDirectory?: boolean;
+  pdfPreview?: {
+    structure: PdfNode[]; offsetGroups: Record<string, string[]>; edits: PdfEdits;
+    label: string; previewId: string; pageCount: number; level: number; maxLevel: number;
+    source: 'bookmark' | 'printed';
+    levelOptions: Record<string, PlanTopicView[]>;
+    missingPages: Array<{ id: string; title: string; printed: number | string | null; canMap: boolean; reason?: string }>;
+    pages: Record<string, number>;
+  };
   /** 这一份计划是怎么切出来的：目录 / 模型 / 固定大小。 */
   tier: 'toc' | 'agentic' | 'fixed' | '';
   agenticWindow: number;

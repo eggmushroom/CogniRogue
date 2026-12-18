@@ -25,7 +25,7 @@ import { closesFence, codeFence } from './markdown';
  * 违规题进 `issues`，由 `loadQuestionBank` 整体拒绝。
  * 逐题作答记录按 `qid`，生成器按 `knowledgeId` 汇总复练记录。
  * `@ 卡名` / `% 攻 挡 效果` 是旧包遗留行，解析时忽略。
- * 卡面在 `cards/catalog.ts`，导入题库换不掉卡池。
+ * 卡面在 `cards/catalog.ts`，切换题库不会改变卡池。
  */
 
 export const MIN_OPTIONS = 2;

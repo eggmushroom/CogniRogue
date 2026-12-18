@@ -13,7 +13,7 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string) {
   return node;
 }
 
-function dialog(title: string) {
+export function dialog(title: string) {
   current?.close();
   const root = element('dialog');
   current = root;

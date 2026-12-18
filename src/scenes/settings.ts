@@ -1,5 +1,5 @@
 import { G } from '../core/infra';
-import { refreshServiceInfo, serviceModelBase, serviceModelName, serviceReady, setGenConfig } from '../core/library';
+import { refreshServiceInfo, serviceModelBase, serviceModelName, serviceReady, configureModel } from '../core/library';
 import type { ModelForm } from '../core/model';
 
 /**
@@ -43,7 +43,7 @@ export async function toggleFullscreen() {
 }
 
 /** 三个字段的长度上限：URL 和 key 够长，模型名短得多。 */
-export const MODEL_FIELD_LIMITS = [220, 80, 220] as const;
+export const MODEL_FIELD_LIMITS = [2048, 512, 4096] as const;
 export const modelFields = (f: ModelForm) => [f.base, f.model, f.key];
 
 export function openModelForm() {
@@ -56,6 +56,7 @@ export function openModelForm() {
     key: { value: '' },
     reveal: false,
     connection: false,
+    ids: [], search: '', page: 0, picking: false,
   };
   say('');
 }
@@ -63,35 +64,53 @@ export function openModelForm() {
 export function closeModelForm() {
   const p = pane();
   if (!p) return;
-  p.form = undefined;
+  if (p.form?.picking) { p.form.picking = false; p.form.search = ''; p.form.page = 0; }
+  else p.form = undefined;
   say('');
 }
 
-export function toggleReveal() {
-  const f = pane()?.form;
-  if (f) f.reveal = !f.reveal;
+export function editModel(f: ModelForm, index: number, value: string) {
+  modelFields(f)[index].value = value;
+  if (index !== 1) f.ids = [];
+  say('');
 }
 
-export async function saveModelForm() {
-  const p = pane();
-  const f = p?.form;
-  if (!p || !f) return;
-  const base = f.base.value.trim();
-  const model = f.model.value.trim();
-  const key = f.key.value.trim();
-  if (base && !/^https?:\/\//i.test(base)) {
-    say('接口地址要以 http:// 或 https:// 开头。', false);
+export function chooseModel(f: ModelForm, id: string) {
+  editModel(f, 1, id);
+  f.picking = false;
+}
+
+export async function requestModel(action: 'models' | 'test' | 'save', refresh = false) {
+  const p = pane(), f = p?.form;
+  if (!p || !f || f.busy) return;
+  if (action === 'models' && f.ids.length && !refresh) {
+    f.picking = true;
+    say('');
     return;
   }
-  say('正在保存 …');
-  if (!(await setGenConfig({ baseUrl: base, key, model }))) {
-    say('保存失败，请稍后重试', false);
-    return;
+  const baseUrl = f.base.value.trim(), model = f.model.value.trim(), key = f.key.value.trim();
+  if (!/^https?:\/\//i.test(baseUrl)) {
+    f.connection = true;
+    return say('请填写以 http:// 或 https:// 开头的接口地址。', false);
   }
-  await refreshServiceInfo();
-  p.form = undefined;
-  const ready = serviceReady();
-  say(ready
-    ? '已保存'
-    : '已保存，请填写模型密钥', ready);
+  if (action !== 'models' && !model) return say('请选择或填写模型名称。', false);
+  f.busy = true;
+  say(action === 'models' ? '正在获取模型…' : action === 'test' ? '正在等待模型回复…' : '正在保存…');
+  const result = await configureModel(action, { baseUrl, key, model });
+  if (action === 'save' && result.ok) await refreshServiceInfo();
+  f.busy = false;
+  if (pane() !== p || p.form !== f || (refresh && !f.picking)) return;
+  if (!result.ok) return say(result.error || '请求失败，请检查配置。', false);
+  if (action === 'models') {
+    f.ids = result.models ?? [];
+    f.page = 0;
+    f.search = '';
+    f.picking = true;
+    say('');
+  } else if (action === 'test') {
+    say(`连接成功 · ${model} 已回复 · ${result.elapsedMs} ms`);
+  } else {
+    p.form = undefined;
+    say(serviceReady() ? '已保存出题模型' : '已保存，请填写模型密钥', serviceReady());
+  }
 }

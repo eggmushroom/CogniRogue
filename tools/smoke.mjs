@@ -4216,8 +4216,18 @@ await step('结算按钮用原题库，存档失败在地图可见', async () =>
   const bankId = await evalJs(`(async () => {
     const bank = await import('/src/core/library/index.ts');
     const journey = await import('/src/core/journey/index.ts');
-    const imported = await bank.importRemoteBank('# A 库 ' + Date.now() + '\\n\\n## A 章\\n\\n### A 题\\nA) 正解\\nB) 错解\\n= A\\n');
-    if (!imported.ok || !(await bank.useBank(imported.id)).ok || !journey.startStudy()) throw new Error('无法建立 A 库学习档');
+    const id = 'smoke-study-' + Date.now();
+    const pack = '# A 库 ' + Date.now() + '\\n\\n## A 章\\n\\n### A 题\\nA) 正解\\nB) 错解\\n= A\\n';
+    const originalFetch = window.fetch;
+    window.fetch = (url, ...args) => {
+      const path = new URL(url, location.href).pathname;
+      if (path === '/api/banks/' + id) return Promise.resolve(new Response(pack));
+      if (path === '/api/banks') return Promise.resolve(Response.json([{ id, name: 'A 库', kind: 'generated' }]));
+      return originalFetch(url, ...args);
+    };
+    window.__restoreStudyFetch = () => { window.fetch = originalFetch; };
+    await bank.refreshRemoteBanks();
+    if (!(await bank.useBank(id)).ok || !journey.startStudy()) throw new Error('无法建立 A 库学习档');
     journey.backToTitle();
     await bank.useBank('words');
     if (!journey.resumeRun()) throw new Error('无法恢复 A 库学习档');
@@ -4234,7 +4244,7 @@ await step('结算按钮用原题库，存档失败在地图可见', async () =>
       return setItem.call(this, key, value);
     };
     window.__restoreRunStorage = () => { Storage.prototype.setItem = setItem; };
-    return imported.id;
+    return id;
   })()`);
   try {
     if (!await waitFor('导出错题')) throw new Error('结算按钮未就绪');
@@ -4255,10 +4265,7 @@ await step('结算按钮用原题库，存档失败在地图可见', async () =>
     })()`);
     if ((await readAnswerPaint(0, 1600)).some(row => row.value === warning)) throw new Error('成功保存后仍有失败提示');
   } finally {
-    await evalJs(`(async () => {
-      window.__restoreRunStorage?.();
-      await (await import('/src/core/library/bank.ts')).removeServiceBank(${JSON.stringify(bankId)});
-    })()`);
+    await evalJs('window.__restoreRunStorage?.(); window.__restoreStudyFetch?.();');
     await boot(URL_);
   }
 }, async () => true);

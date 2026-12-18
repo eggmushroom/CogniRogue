@@ -19,17 +19,6 @@ const tiers = GROWTH_TIERS.map(tier => ({
   })),
 }));
 
-export function drawGrowthMeter(x: number, y: number, w: number, progress: ReturnType<typeof growthLevel>) {
-  const { level, xp, next, fraction } = progress;
-  text(level ? `Lv. ${level}` : '初始', x, y, { size: 15, weight: 700, color: C.gold, family: level ? FONT_NUM : undefined });
-  const label = next ? `累计 ${xp} XP · 距 Lv. ${next.level} 还差 ${next.xp - xp} XP`
-    : `累计 ${xp} XP · 已解锁全部成长卡`;
-  text(label, x + w, y, {
-    size: 14, color: C.dim, align: 'right',
-  });
-  bar(x, y + 14, w, 8, fraction, C.gold);
-}
-
 export function drawGrowth(p: Extract<Panel, { k: 'growth' }>) {
   const x = MENU_X;
   const y = MENU_Y;

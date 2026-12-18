@@ -211,15 +211,6 @@ export const FONT_NUM = '"SF Mono",ui-monospace,"Cascadia Mono",Consolas,monospa
 export const font = (size: number, weight = 400, family = FONT_UI) =>
   `${weight} ${size}px ${family}`;
 
-/** 主题色：同一主题在牌、结算里颜色一致，形成视觉记忆。色相数量压到五个。 */
-const TOPIC_COLORS = [C.blue, C.green, C.gold, C.purple, C.red];
-
-export function topicColor(topic: string): string {
-  let h = 0;
-  for (let i = 0; i < topic.length; i++) h = (h * 31 + topic.charCodeAt(i)) >>> 0;
-  return TOPIC_COLORS[h % TOPIC_COLORS.length];
-}
-
 export function withAlpha(hex: string, a: number): string {
   const h = hex.replace('#', '');
   const n = parseInt(h.length === 3 ? h.split('').map((c) => c + c).join('') : h, 16);

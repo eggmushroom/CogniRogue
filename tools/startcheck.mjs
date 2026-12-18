@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
+import { request } from 'node:http';
 import { resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -48,13 +49,40 @@ try {
   const banks = await fetch(url + 'api/banks', { signal: AbortSignal.timeout(3000) });
   assert.ok((await banks.json()).some((bank) => bank.id === 'words'));
 
+  // Reproduce an SSH forward: the browser's Host and Origin use the client port.
+  function forwarded(host, origin) {
+    return new Promise((done, fail) => {
+      const req = request(url + (origin ? 'api/config/test' : ''), {
+        method: origin ? 'POST' : 'GET', headers: { Host: host, ...(origin ? { Origin: origin } : {}) },
+        signal: AbortSignal.timeout(3000),
+      }, (res) => { res.resume(); done(res.statusCode); });
+      req.on('error', fail);
+      req.end(); // Missing body: expect validation, never contact a model provider.
+    });
+  }
+  const local = 'localhost:51932';
+  assert.equal(await forwarded(local), 200);
+  assert.equal(await forwarded(local, `http://${local}`), 422);
+  assert.equal(await forwarded(local, 'http://localhost:51933'), 403);
+  assert.equal(await forwarded('example.invalid:51932'), 400);
+
+  // A second normal launch must see the same data lock even if PORT differs.
+  const duplicate = spawn(process.execPath, [resolve(root, 'tools/start.mjs')], {
+    cwd: root, env: { ...env, PORT: '1', COG_BROWSER: 'missing-test-browser' },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  let message = '';
+  duplicate.stdout.setEncoding('utf8').on('data', (chunk) => { message += chunk; });
+  assert.equal((await once(duplicate, 'close'))[0], 0);
+  assert.match(message, /已在运行/);
+
   const busy = spawn(...start, { cwd: root, env, stdio: ['ignore', 'ignore', 'pipe'] });
   let error = '';
   busy.stderr.setEncoding('utf8').on('data', (chunk) => { error += chunk; });
   const [code] = await once(busy, 'close');
   assert.equal(code, 1);
   assert.match(error, /already in use/);
-  console.log('Source launch verified: built game + local API, with a useful occupied-port error.');
+  console.log('Source launch verified: built game + local API, duplicate launch and occupied port.');
 } finally {
   if (app.pid && app.exitCode === null && app.signalCode === null) {
     if (process.platform === 'win32') {

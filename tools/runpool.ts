@@ -6,7 +6,7 @@ import { commitQuestionEdit, retryCandidate } from './gen/manage';
 
 interface Input {
   text: string;
-  action: 'inspect' | 'find-question' | 'edit-question';
+  action: 'find-question' | 'edit-question';
   topic?: string;
   qid?: string;
   disabled?: boolean;
@@ -26,9 +26,9 @@ if (reviewFile) {
     process.exitCode = 1;
   }
 }
-if (!reviewFile) inspect();
+if (!reviewFile) handleQuestion();
 
-function inspect() {
+function handleQuestion() {
   const input = JSON.parse(readFileSync(0, 'utf8')) as Input;
   if (input.action === 'edit-question') {
     let location: { q: Question; start: number; end: number } | undefined;
@@ -63,15 +63,10 @@ function inspect() {
     process.exit(0);
   }
   const bank = parseAnyQuestionBank(input.text);
-  if (input.action === 'inspect') {
-    const topics = Object.keys(bank.byTopic).map((title) => ({ title, count: bank.byTopic[title]?.length ?? 0 }));
-    process.stdout.write(JSON.stringify({ name: bank.name, topics, total: topics.reduce((n, row) => n + row.count, 0), issues: bank.issues }));
-    process.exit(0);
-  }
   if (input.action === 'find-question') {
     const q = (bank.byTopic[input.topic ?? ''] ?? []).find((row) => row.qid === input.qid);
     process.stdout.write(JSON.stringify({ question: q ? { stem: q.q, options: q.options, answer: q.answer } : null }));
     process.exit(0);
   }
-  throw new Error('Unknown question-bank inspection action');
+  throw new Error('Unknown question action');
 }

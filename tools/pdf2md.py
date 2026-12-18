@@ -1,5 +1,5 @@
 """
-PDF → Markdown（题库导入、开发期语料提取共用）。
+PDF → Markdown（文档正文转换和开发期语料提取共用）。
 
 为什么不是 npm 依赖：仓库的约定是运行时零依赖、devDependencies 只有 vite + typescript。
 使用 Python 的 PyMuPDF 提取文字层。图片区不做 OCR：
@@ -42,6 +42,9 @@ def page_blocks(page):
             continue
         lines = [re.sub(r"\s+", " ", "".join(s["text"] for s in line["spans"])).strip()
                  for line in b["lines"]]
+        # Body text is untrusted Markdown: a code/output line such as "# Printing"
+        # must not become a heading when the planner later scans this extraction.
+        lines = [re.sub(r"^(#{1,6})(?:\s+|$)", r"\\\1 ", line) for line in lines]
         lines = [line for line in lines if line]
         if lines:
             out.append({"text": " ".join(lines), "lines": lines, "y": b["bbox"][1], "bottom": b["bbox"][3]})
@@ -242,7 +245,7 @@ def convert_pdf(data: bytes, *, keep_front=False):
         for i, lines in index_lines.items():
             pages[i] = list(without_index_lines(pages[i], lines))
         toc = doc.get_toc(simple=True) or printed
-        marks = locate((row for row in toc if 1 <= row[2] <= doc.page_count), pages)
+        marks = locate((row for row in toc if row[2] is not None and 1 <= row[2] <= doc.page_count), pages)
         if not keep_front:
             marks = marks[body_start(marks):]
         md, has_body = to_markdown(marks, pages)

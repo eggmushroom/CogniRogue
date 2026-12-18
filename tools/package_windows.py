@@ -38,7 +38,7 @@ def stage_runtime(bundle: Path, scratch: Path) -> None:
     node.mkdir()
 
     interpreter = find_python()
-    for name in ("python.exe", "python3.dll", "python312.dll", "vcruntime140.dll", "vcruntime140_1.dll", "LICENSE.txt"):
+    for name in ("python.exe", "pythonw.exe", "python3.dll", "python312.dll", "vcruntime140.dll", "vcruntime140_1.dll", "LICENSE.txt"):
         shutil.copy2(interpreter.parent / name, python / name)
     # Optional authorized app-local CRT from Visual Studio's x64 Redist directory.
     # Don't copy arbitrary system DLLs from the build machine.
@@ -84,6 +84,8 @@ def stage_game(bundle: Path) -> None:
         "packs/words.md": "packs/words.md",
         "pyproject.toml": "pyproject.toml",
         "tools/pdf2md.py": "tools/pdf2md.py",
+        "tools/pdf_toc.py": "tools/pdf_toc.py",
+        "tools/pdf_pagination.py": "tools/pdf_pagination.py",
         **{f".cache/{name}.mjs": f"workers/{name}.mjs" for name in ("runpool", "gen", "plan")},
         **{f"packaging/windows/{name}": name for name in ("Start-CogniRogue.cmd", "launcher.py", "README.txt")},
         **{path.relative_to(ROOT).as_posix(): path.relative_to(ROOT).as_posix()

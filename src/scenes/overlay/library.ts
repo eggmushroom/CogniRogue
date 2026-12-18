@@ -19,11 +19,11 @@ import {
   MENU_BUTTON_H, MENU_GAP, MENU_H, MENU_PAD, MENU_ROW_RADIUS,
   MENU_W, MENU_X, MENU_Y,
 } from './common';
-import { openBank, openBankTopic, selectBank, askToDeleteBank, confirmBankDeletion, requestPackFile, openQuestionSource, closeQuestionSource, openSourceSection } from '../packio';
+import { openBank, openBankTopic, selectBank, askToDeleteBank, confirmBankDeletion, openQuestionSource, closeQuestionSource, openSourceSection } from '../packio';
 import { generationLabel, jobFailureReason, jobsSnapshot } from '../jobstate';
 import { openTaskDetail } from '../taskbar';
-import { startDocFlow, openSavedDocument, replan, adjustAgenticWindow, approvePlan, generateSelectedTopics, requestDocumentAction, cancelDocumentAction, confirmDocumentAction } from '../plangen';
-import { openDisplaySettings, openModelForm, toggleFullscreen, toggleReveal, saveModelForm, modelFields, MODEL_FIELD_LIMITS } from '../settings';
+import { startDocFlow, adjustPdfPages, continuePdfImport, cyclePdfLevel, openSavedDocument, replan, adjustAgenticWindow, approvePlan, generateSelectedTopics, requestDocumentAction, cancelDocumentAction, confirmDocumentAction } from '../plangen';
+import { openDisplaySettings, openModelForm, toggleFullscreen, modelFields, MODEL_FIELD_LIMITS, requestModel, editModel, chooseModel } from '../settings';
 import { drawShortcutSettings } from './shortcuts';
 import { panelExit } from '../navigation';
 import { drawField } from '../textfield';
@@ -146,7 +146,6 @@ function drawBankList(rows: BankRow[], loading: boolean) {
     text('正在读取题库…', listX, actionsY + 22, { size: 14, color: C.dim });
   } else {
     action(listX, actionsY, 184, MENU_BUTTON_H, '从文档建题库', () => void startDocFlow(), 'primary', { size: 18, mark: 'book' });
-    action(listX + 196, actionsY, 168, MENU_BUTTON_H, '导入题库文件', () => void requestPackFile(), 'ghost', { size: 16, mark: 'draw' });
   }
   return actionsY + 64;
 }
@@ -490,7 +489,7 @@ function layoutPlanRows(v: PlanView, width: number, jobs: ReturnType<typeof jobs
     } else if (job.planId === v.planId && !latest.has(job.topicId)) latest.set(job.topicId, job);
   }
   const available = new Set<number>();
-  const titleW = width - (v.imported ? 216 : 40);
+  const titleW = width - (v.imported ? 216 : v.pdfPreview ? 80 : 40);
   let height = 0;
   g.save();
   const rows = v.topics.map((topic, i) => {
@@ -505,7 +504,7 @@ function layoutPlanRows(v: PlanView, width: number, jobs: ReturnType<typeof jobs
     });
     const childrenH = children.reduce((sum, sub) => sum + 6 + (sub.title.length + sub.summary.length) * 20, 0);
     const job = latest.get(topic.id);
-    if (v.imported && !blocked && job?.state !== 'running' && job?.state !== 'queued') available.add(i);
+    if ((v.imported || v.pdfPreview) && !blocked && job?.state !== 'running' && job?.state !== 'queued') available.add(i);
     const failureLines = job?.state === 'fail'
       ? wrapText('原因：' + jobFailureReason(job), width - 40).slice(0, 2) : [];
     const h = 40 + title.length * 24 + (topic.pageFrom ? 24 : 0) + summary.length * 20 + childrenH + failureLines.length * 18;
@@ -535,6 +534,7 @@ export function drawPlanPanel(v: PlanView) {
     const dleft = dw - dpad * 2;
     g.font = font(15, 400, FONT_UI);
     const body = wrapText(deleting ? '原文件、主题划分、生成题目和出题记忆都会删除。'
+      : v.pdfDirectory ? '生成题目、出题记忆和正文缓存会清除；原 PDF 和目录保留。'
       : '生成题目、主题划分和出题记忆会清除；原文件保留，可重新划分和生成。', dleft);
     const noteY = 131 + (body.length - 1) * 22 + 25;
     const btnY = noteY + 37;
@@ -564,22 +564,25 @@ export function drawPlanPanel(v: PlanView) {
   }
   const { rows, available, blocked, height, titleW } = previousPlanRows;
   const selected = [...available].filter((i) => v.selected.has(i));
-  menuFrame(x, y, w, h, v.imported ? '选择出题主题' : '文档主题', { icon: 'tasks' });
+  menuFrame(x, y, w, h, v.pdfPreview ? 'PDF 目录预览' : v.imported ? '选择出题主题' : '文档主题', { icon: 'tasks' });
   menuFace(x + pad, y + 96, cw, 64);
 
   text(v.name, x + pad + 20, y + 120, { size: 16, weight: 600, color: C.ink, maxW: cw - 240 });
   const split = v.tier === 'toc' ? '按目录划分' : v.tier === 'agentic' ? '模型分章' : '按段落划分';
-  if (planned) text(`${v.topics.length} 个主题 · ${split}`, x + pad + 20, y + 146,
+  if (v.pdfPreview || planned) text(v.pdfPreview?.label ?? `${v.topics.length} 个主题 · ${split}`, x + pad + 20, y + 146,
     { size: 12, color: C.dim });
   if (v.pdfWarning) text(v.pdfWarning, x + pad + cw - 20, y + 146,
     { size: 12, color: C.orange, align: 'right', maxW: cw - 270 });
 
+  if (v.pdfPreview && v.pdfPreview.structure.some(n => n.pdfPage || n.children.length)) {
+    action(x + pad + cw - 152, y + 106, 132, BTN_H, '调整页码', () => adjustPdfPages(v), 'ghost', { size: 15 });
+  }
   const listTop = y + 184;
   const listH = 404;
-  const view = scrollArea(x + pad, listTop, cw, listH, height, v.docId + (v.imported ? ':topics' : ':preview'));
+  const view = scrollArea(x + pad, listTop, cw, listH, height, v.docId + (v.pdfPreview ? `${v.pdfPreview.previewId}:${v.pdfPreview.level}` : v.imported ? ':topics' : ':preview'));
 
   if (!v.topics.length && !v.busy) {
-    text('暂无主题', x + pad + cw / 2, listTop + 90,
+    text(!v.ok && !v.docId ? '文档未导入' : '暂无主题', x + pad + cw / 2, listTop + 90,
       { size: 14, color: C.dim, align: 'center' });
   }
   for (const [i, layout] of rows.entries()) {
@@ -618,7 +621,7 @@ export function drawPlanPanel(v: PlanView) {
     }
     layout.failureLines.forEach((line, j) => text(line, view.x + 20, detailY + j * 18,
       { size: 12, color: C.red, maxW: cw - 40 }));
-    if (v.imported) {
+    if (v.imported || v.pdfPreview) {
       const job = layout.job;
       const bx = view.x + cw - 54;
       const by = cy + 18;
@@ -647,6 +650,18 @@ export function drawPlanPanel(v: PlanView) {
   const mid = fy + BTN_H / 2;
   if (v.busy) {
     text(v.msg || '处理中…', x + pad, mid, { size: 14, color: C.ink2, maxW: cw });
+  } else if (!v.docId) {
+    action(x + pad, fy, 150, BTN_H, '更换文档', () => void startDocFlow(), 'ghost', { size: 15 });
+    if (v.pdfPreview) {
+      action(x + pad + 160, fy, 150, BTN_H, `第 ${v.pdfPreview.level} 级划分`, () => cyclePdfLevel(v), 'ghost', { disabled: v.pdfPreview.maxLevel < 2 });
+      const all = selected.length === available.size;
+      action(x + pad + 320, fy, 120, BTN_H, all ? '取消全选' : '全选', () => {
+        v.selected = new Set(all ? [] : available);
+      }, 'ghost', { size: 15 });
+      text(`已选 ${selected.length} / ${available.size} 个单元`, x + pad + 458, mid, { size: 14, color: C.dim });
+      action(x + w - pad - 176, fy, 176, BTN_H, selected.some(i => v.topics[i].missingPageIds?.length) ? '填写定位页码' : '保存目录并选章',
+        () => void continuePdfImport(v), 'primary', { disabled: !selected.length });
+    }
   } else if (v.imported) {
     if (available.size) {
       const allSelected = selected.length === available.size;
@@ -711,10 +726,7 @@ export function drawSettingsPanel(showLibraryTools: boolean) {
   if (p.k !== 'settings') return;
   if (p.shortcuts) return drawShortcutSettings(p.shortcuts);
   if (p.display) return drawDisplaySettings(p.msg);
-  if (showLibraryTools && p.form) {
-    drawModelForm(p.form, p.msg, p.ok);
-    return;
-  }
+  if (showLibraryTools && p.form) return drawModelForm(p.form, p.msg, p.ok);
   const w = 720;
   const rowH = 66;
   const rows = [
@@ -814,68 +826,61 @@ function drawDisplaySettings(msg: string) {
   if (msg) hint(msg, left, y + h - 44, false, width);
 }
 
-/**
- * 模型参数的编辑页：接口地址、模型、密钥。
- *
- * 地址和模型名带服务报上来的当前值；密钥永远是空框 —— 服务从不下发 key，
- * 所以这里能"改"不能"看"，留空就是不改。
- */
 function drawModelForm(f: ModelForm, msg: string, ok: boolean) {
-  const w = 720;
-  const h = f.connection ? 548 : 460;
-  const x = (VW - w) / 2;
-  const y = (VH - h) / 2;
-  workbench(x, y, w, h, '出题模型', 'settings');
-
-  const fx = x + 40;
-  const fw = w - 80;
-  const kinds = [
-    ['接口地址', 'https://api.deepseek.com/v1'],
-    ['模型名称', ''],
-    ['密钥', serviceReady() ? '留空保留原密钥' : ''],
-  ] as const;
-  const fields = modelFields(f);
-  const order = f.connection ? [1, 2, 0] : [1, 2];
-  order.forEach((i, row) => {
-    const field = fields[i];
-    const ry = y + 130 + row * 88;
-    text(kinds[i][0], fx, ry - 18, { size: 16, weight: 600, color: C.ink2 });
-    drawField(fx, ry, fw, BTN_H, field.value, {
-      label: kinds[i][0],
-      masked: i === 2 && !f.reveal,
-      placeholder: kinds[i][1],
-      rightGap: 36,
-      maxLength: MODEL_FIELD_LIMITS[i],
-      update: value => { field.value = value; },
-    });
-    if (field.value) {
-      const clearAt = fx + fw - 20;
-      const lit = hover(clearAt - 12, ry + 10, 28, 24);
-      drawArtIcon('close', clearAt, ry + 22, 18, lit ? C.ink : C.faint);
-      onClick(clearAt - 12, ry + 10, 28, 24, () => { field.value = ''; }, `清空${kinds[i][0]}`);
-    }
-    if (i === 2) {
-      // 明文开关做成文字链接：它属于这一格，不该长成第二颗按钮
-      const lit = hover(fx + fw - 56, ry - 40, 56, 32);
-      text(f.reveal ? '隐藏' : '显示', fx + fw, ry - 18, {
-        size: 14, color: lit ? C.ink : C.dim, align: 'right',
-      });
-      onClick(fx + fw - 56, ry - 40, 56, 32, toggleReveal, '显示密钥');
-    }
-  });
-
-  const connectionY = y + h - 158;
-  const connectionHover = hover(fx, connectionY - 16, 160, 32);
-  const connectionColor = connectionHover ? C.ink : C.dim;
-  drawArtIcon(f.connection ? 'collapse' : 'expand', fx + 10, connectionY, 20, connectionColor);
-  text('连接设置', fx + 28, connectionY, { size: 15, color: connectionColor });
-  onClick(fx, connectionY - 16, 160, 32, () => {
-    f.connection = !f.connection;
-  }, '连接设置');
-
+  const w = 720, h = f.picking ? 660 : f.connection ? 552 : 466;
+  const x = (VW - w) / 2, y = (VH - h) / 2;
+  const left = x + MENU_PAD, width = w - MENU_PAD * 2, right = left + width;
+  const bottom = y + h - 72;
+  workbench(x, y, w, h, f.picking ? '选择模型' : '出题模型', 'settings');
   g.fillStyle = UI_EDGE.divider;
-  g.fillRect(fx, y + h - 96, fw, 1);
-
-  if (msg) hint(msg, fx, y + h - 116, ok, fw);
-  action(x + w - 40 - 124, y + h - 72, 124, BTN_H, '保存', () => { void saveModelForm(); }, 'primary', { size: 15 });
+  g.fillRect(left, bottom - 22, width, 1);
+  if (msg) hint(msg, left, bottom - 44, ok, width);
+  const disabled = !!f.busy;
+  if (f.picking) {
+    const query = f.search.trim().toLowerCase();
+    const ids = query ? f.ids.filter(id => id.toLowerCase().includes(query)) : f.ids;
+    const pages = Math.max(1, Math.ceil(ids.length / 7));
+    drawField(left, y + 102, width - 128, BTN_H, f.search, {
+      label: '搜索模型', placeholder: '搜索模型名称', maxLength: 512,
+      update: value => { f.search = value; f.page = 0; },
+    });
+    action(right - 116, y + 102, 116, BTN_H, '刷新列表', () => void requestModel('models', true), 'ghost', { disabled });
+    ids.slice(f.page * 7, f.page * 7 + 7).forEach((id, i) => {
+      const active = id === f.model.value.trim();
+      action(left, y + 166 + i * 51, width, BTN_H, id, () => chooseModel(f, id), active ? 'primary' : 'ghost', { disabled, size: 15 });
+    });
+    if (!ids.length) text('没有匹配的模型，可返回手动填写', left + width / 2, y + 320, { align: 'center', color: C.dim, size: 16 });
+    text(`共 ${ids.length} 个模型`, left, bottom + BTN_H / 2, { size: 15, color: C.ink2 });
+    action(right - 310, bottom, 100, BTN_H, '上一页', () => { f.page--; }, 'ghost', { disabled: !f.page || disabled });
+    text(`${f.page + 1} / ${pages}`, right - 155, bottom + BTN_H / 2, { size: 15, align: 'center' });
+    action(right - 100, bottom, 100, BTN_H, '下一页', () => { f.page++; }, 'ghost', { disabled: f.page + 1 >= pages || disabled });
+    return;
+  }
+  const field = (index: number, top: number, label: string, placeholder: string, gap: number) => {
+    const value = modelFields(f)[index].value;
+    const fw = width - gap;
+    text(label, left, top - 18, { size: 16, weight: 600, color: C.ink2 });
+    drawField(left, top, fw, BTN_H, value, {
+      label, placeholder, masked: index === 2 && !f.reveal, rightGap: 36,
+      maxLength: MODEL_FIELD_LIMITS[index], update: disabled ? undefined : v => editModel(f, index, v),
+    });
+    if (value && !disabled) {
+      const cx = left + fw - 20;
+      text('×', cx, top + BTN_H / 2, { align: 'center', size: 19, color: hover(cx - 16, top, 32, BTN_H) ? C.gold : C.dim });
+      onClick(cx - 16, top, 32, BTN_H, () => editModel(f, index, ''), '清空' + label);
+    }
+  };
+  field(1, y + 122, '模型名称', '填写模型 ID，或从列表选择', 136);
+  action(right - 124, y + 122, 124, BTN_H, f.ids.length ? '选择模型' : '获取模型', () => void requestModel('models'), 'ghost', { disabled });
+  field(2, y + 208, '密钥', serviceReady() ? '地址不变时，留空沿用已保存密钥' : '输入 API 密钥', 136);
+  action(right - 124, y + 208, 124, BTN_H, f.reveal ? '隐藏密钥' : '显示密钥', () => { f.reveal = !f.reveal; }, 'ghost', { disabled });
+  const cy = y + 288;
+  text(f.connection ? '▾' : '▸', left + 8, cy, { size: 18, color: C.gold });
+  text('连接设置', left + 26, cy, { size: 16, color: hover(left, cy - 18, width, 36) ? C.gold : C.ink });
+  if (!f.connection) text(f.base.value || '填写接口地址', right, cy, { size: 14, color: C.dim, align: 'right', maxW: width - 144 });
+  onClick(left, cy - 18, width, 36, () => { f.connection = !f.connection; }, '连接设置');
+  if (f.connection) field(0, y + 346, '接口地址', 'https://api.deepseek.com/v1', 0);
+  if (!msg) text('测试会发送一条简短消息，可能产生少量费用。', left, bottom - 44, { size: 14, color: C.dim });
+  action(left, bottom, 132, BTN_H, '测试连接', () => void requestModel('test'), 'ghost', { disabled });
+  action(right - 124, bottom, 124, BTN_H, '保存', () => void requestModel('save'), 'primary', { disabled });
 }
