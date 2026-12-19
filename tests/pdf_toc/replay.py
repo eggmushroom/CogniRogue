@@ -6,7 +6,9 @@ from pathlib import Path
 from score import main, read
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from server.pdf_document import DirectoryError, apply_pages, make_plan, missing_pages, preview
+from server.pdf_document import preview
+from server.pdf_plan import apply_pages, make_plan, missing_pages
+from tools.pdf_toc import DirectoryError
 
 
 def replay(manifest, output):

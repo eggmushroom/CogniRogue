@@ -1,4 +1,6 @@
-import type { CardAmount, CardEffects, Eff } from './types';
+import type { CardAmount, CardDef, Eff } from './types';
+import { modified } from './modifiers';
+import type { StrikeModifier } from './modifiers';
 
 interface EffDef { key: Eff; name: string; color: string }
 
@@ -27,27 +29,32 @@ export interface EffOut {
   pierce: boolean;
 }
 
+/** 重复先扩展原生段数和格挡；整牌加成只算一次，自伤不随重复翻倍。 */
 export function resolveEff(
-  key: Eff, effects: CardEffects, damage: number, block: number, repeat: number,
+  { eff, effects }: Pick<CardDef, 'eff' | 'effects'>, live: { damage: number; block: number }, repeat: number,
+  ...changes: StrikeModifier[]
 ): EffOut {
+  const value = (key: keyof StrikeModifier, base: number) => modified(base, ...changes.map(c => c[key]));
   const attack = effects.attack;
+  // 零资源的动态牌不能凭加成凭空打出一段，非格挡牌也不能凭空生盾。
+  const count = attack && live.damage > 0 ? attack.count * repeat : 0;
+  const hits = count > 0 ? value('hits', count) : 0;
+  const damage = hits ? value('damage', live.damage) : 0;
+  const block = live.block * repeat;
   return {
-    key,
-    hits: attack && damage > 0
-      ? Array.from({ length: attack.count * repeat }, () => damage) : [],
-    blk: block * repeat,
+    key: eff,
+    hits: Array.from({ length: hits }, () => damage),
+    blk: block > 0 ? value('block', block) : 0,
     heal: (effects.heal ?? 0) * repeat,
     healPer: attack?.drain ?? 0,
     draw: (effects.draw ?? 0) * repeat,
-    selfHp: effects.selfHp ?? 0,
+    selfHp: value('selfHp', effects.selfHp ?? 0),
     pierce: !!attack?.pierce,
   };
 }
-/**
- * 一张牌卡面上要写的数字。卡面（ui.ts）和答题面板（effSummaryOf）都读它，
- * 免得"最多回复 / 最多抽"这类公式各算一份，改一处漏一处。
- */
-export interface EffFace {
+
+/** 卡面和帮助页共用的逐段伤害、回复及抽牌上限。 */
+interface EffFace {
   /** 每段伤害 */
   per: number;
   /** 段数 */
@@ -73,21 +80,4 @@ export function effFace(out: EffOut): EffFace {
     drawMax: out.draw,
     selfHp: out.selfHp,
   };
-}
-
-/**
- * 从 `planStrike` 给出的结果生成同一段文案。
- * 文案只认 EffOut，不接收 atk/blk：卡面写的数就是打出来的数。
- */
-export function effSummaryOf(o: EffOut, key: Eff): string {
-  const f = effFace(o);
-  const parts = [
-    f.per > 0 ? (f.hits > 1 ? `${f.per}×${f.hits} 伤害` : `${f.per} 伤害`) : '',
-    f.pierce && f.per > 0 ? '无视格挡' : '',
-    f.blk > 0 ? `${f.blk} 格挡` : '',
-    f.healMax > 0 ? `最多回血 ${f.healMax}` : '',
-    f.drawMax > 0 ? `最多抽 ${f.drawMax} 张` : '',
-    f.selfHp > 0 ? `失去 ${f.selfHp} 生命` : '',
-  ].filter(Boolean);
-  return parts.length ? `${EFFS[key].name}：${parts.join(' · ')}` : '';
 }

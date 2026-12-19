@@ -4,14 +4,14 @@ import { g } from '../canvas';
  * 卡牌、地图和界面共用的 24×24 图标。用切角、短直线与局部实心块呼应纸雕立绘。
  * 保持外轮廓清楚，负形和结构线在小尺寸也要能分开；颜色由使用场景提供。
  */
-export interface ArtIcon {
+interface ArtIcon {
   /** 描边路径 */
   s: string[];
   /** 实心路径，可用偶奇填充镂空 */
   f?: string[];
 }
 
-export const ART_ICONS = {
+const ART_ICONS = {
   keyboard: { s: ['M2 6H22V18H2Z M5 9H6 M9 9H10 M13 9H14 M17 9H18 M6 12H7 M10 12H11 M14 12H15 M18 12H19 M8 15H16'] },
   // 卡牌效果：活塞、瞄准镜、护板、回收电芯、连续脉冲、芯片。
   strike: {

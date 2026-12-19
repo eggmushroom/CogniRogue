@@ -72,9 +72,14 @@ export const lastClickInfo = () => lastClick;
 /** 演出期间锁住点击，避免玩家点到"还没轮到他"的东西。 */
 let locked = false;
 let wheelShielded = false;
-export function setInputLock(v: boolean) {
-  locked = v;
-  if (v) { downRect = null; downTarget = undefined; activeDrag = null; }
+export const inputLocked = () => locked;
+
+/** 操作改变界面后，旧热区在下一帧重建前不能再被点击或用快捷键触发。 */
+export function lockInput() {
+  locked = true;
+  downRect = null;
+  downTarget = undefined;
+  activeDrag = null;
 }
 
 export function setWheelShield(v: boolean) {
@@ -152,8 +157,10 @@ export const hitAt = (x: number, y: number) => {
   return h ? { label: h.label ?? '', idx: h.idx } : null;
 };
 
-export function beginInput() {
+export function beginInput(blocked: boolean) {
   building = [];
+  if (blocked) lockInput();
+  else locked = false;
 }
 
 export function endInput() {

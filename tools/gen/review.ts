@@ -12,6 +12,17 @@ export type ReviewResult = { qid: string } & (
   | { verdict: 'pending'; issue: 'request-failed'; attempts?: LlmRequestError['failures'] }
 );
 
+function pendingCode(result: Extract<ReviewResult, { verdict: 'pending' }>) {
+  const failure = result.issue === 'request-failed' ? result.attempts?.at(-1) : undefined;
+  return failure ? modelFailureCode(failure) : 'review-pending';
+}
+
+export function reviewSummary(reviewed: ReviewResult[]) {
+  const codes = new Set<string>();
+  for (const result of reviewed) if (result.verdict === 'pending') codes.add(pendingCode(result));
+  return { candidateCount: reviewed.length, failureCodes: [...codes] };
+}
+
 export type ReviewCandidate = Pick<GenQuestion, 'qid' | 'stem' | 'options' | 'answer' | 'explain'> & {
   sources: Array<{ sectionId: string; text: string }>;
   knowledge?: { label: string; level?: 'section' | 'knowledge'; previousStem?: string };
@@ -45,7 +56,8 @@ export async function reviewQuestion(llm: Llm, question: ReviewCandidate): Promi
     sourceSections: question.sources,
   });
   try {
-    return parseReviewReply(await llm.ask(SYSTEM, user), question.qid);
+    const reply = await llm.ask(SYSTEM, user, { format: 'text', timeoutMs: 45_000, retries: 1 });
+    return parseReviewReply(reply, question.qid);
   } catch (error) {
     return { qid: question.qid, verdict: 'pending', issue: 'request-failed',
       ...(error instanceof LlmRequestError ? { attempts: error.failures } : {}) };
@@ -71,10 +83,8 @@ export async function reviewQuestions(
       results[index] = await traced('question.review', { qid: question.qid, sectionIds: question.sources.map((source) => source.sectionId) },
         async (finish) => {
           const result = await reviewQuestion(llm, question);
-          const failure = result.verdict === 'pending' && result.issue === 'request-failed'
-            ? result.attempts?.at(-1) : undefined;
-          finish(result.verdict, 'issue' in result
-            ? { issue: result.issue, failureCode: failure ? modelFailureCode(failure) : 'review-pending' } : {});
+          finish(result.verdict, result.verdict === 'pending'
+            ? { issue: result.issue, failureCode: pendingCode(result) } : {});
           return result;
         });
       onProgress?.(++completed);

@@ -18,7 +18,7 @@ process.env.TEMP = TMP;
 export default defineConfig({
   base: './',
   plugins: [viteSingleFile()],
-  // 端口固定成 5178：tools/smoke.mjs 的默认目标就是它，两边对不上就跑不起来
+  // 仅供开发服务器使用；浏览器测试使用独立的临时端口。
   server: {
     port: Number(process.env.WEB_PORT ?? 5178),
     strictPort: true,

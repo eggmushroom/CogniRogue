@@ -2,88 +2,34 @@ import { beginFrame, captureFrame, g, toScreen, VH, VW } from '../gfx/canvas';
 import * as FX from '../gfx/fx';
 import { C } from '../gfx/theme';
 import { text } from '../gfx/ui';
-import { hitAt, hotRects, lastClickInfo } from '../input';
+import { hitAt, hotRects, inputLocked, lastClickInfo } from '../input';
 import { G } from '../core/infra';
-import { BANK, clearQuestionMemory, markAnswersUploaded, pendingAnswerEvents, recordAnswer,
+import { BANK, clearQuestionMemory, markAnswersUploaded, pendingAnswerEvents, recordAnswer, refreshBank, useBank,
   resetStageMemory, rightCount, stageMemOf, wrongCount } from '../core/library';
 import { PACK } from '../core/cards';
-import { answer, endTurn, lastFeedback } from '../core/combat';
-import { planStrike } from '../core/combat/strike';
-import { ackPower, saveRun } from '../core/journey';
+import { lastFeedback } from '../core/combat';
+import { saveRun } from '../core/journey';
 import { EFFS } from '../core/model';
-import type { Feedback, StrikeBoost } from '../core/model';
-import { battleLayout, discardTarget, enemyAttackStyle, enemyHand, enemyTarget, fxCount, handSettled, heroHand, heroHitTarget, heroTarget, heroWardTarget } from '../scenes/battle';
+import { battleLayout } from './battle-layout';
+import { arena, enemyAttackStyle, enemyHand, enemyTarget, heroHand, heroHitTarget, heroWardTarget } from '../scenes/battle/arena';
+import { fxCount, handSettled } from '../scenes/battle/hand-motion';
 import { mapCam } from '../scenes/map';
-import { quizFrame } from '../scenes/overlay';
-/* 这些是 main.ts 的时钟 / 锁状态，dev 模块只通过 hooks 读写，不反向依赖组合根。 */
-export interface CogHooks {
-  holdEnemy(sec: number): void;
-  locked(): boolean;
-  victoryProgress(): number | null;
-}
+import { quizFrame } from '../scenes/overlay/question';
+import { holdEnemy, victoryProgress } from '../scenes/battle/flow';
 
 const studyDebug = { clearQuestionMemory, markAnswersUploaded, pendingAnswerEvents,
-  recordAnswer, resetStageMemory, rightCount, stageMemOf, wrongCount };
+  recordAnswer, refreshBank, resetStageMemory, rightCount, stageMemOf, useBank, wrongCount };
 
 declare global {
-  interface Window {
-    cog: {
-      state: typeof G;
-      /** 在画面上叠一层 100px 坐标网格，手写布局时对位置用 */
-      grid: () => void;
-      hots: () => { x: number; y: number; w: number; h: number; label: string; idx?: number }[];
-      /** 这个点此刻会点到谁：冒烟测试用它确认选的位置真的属于那张牌 */
-      probe: (x: number, y: number) => { label: string; idx?: number } | null;
-      /** 手牌是不是全部落位并停稳：代替"睡一会儿再点" */
-      handReady: () => boolean;
-      battleLayout: typeof battleLayout;
-      /** 地图镜头：滚轮/拖动有没有真的生效（节点热区读不出这件事） */
-      mapCam: () => { cam: number; manual: boolean };
-      /** 最近一次真正被接受的点击，用来确认"这一下点的是谁" */
-      lastClick: () => { label: string; idx?: number } | null;
-      toScreen: (x: number, y: number) => { x: number; y: number };
-      /** Reuse the app's live frame compositor: a second Vite copy has no canvas to read. */
-      capture: typeof captureFrame;
-      /** 演示/截图用：单独放一次打击动画，不改变任何数值 */
-      strike: (kind?: FX.StrikeKind, target?: 'enemy' | 'hero') => void;
-      /** 调试用：内置卡牌库（不随题库切换而变化） */
-      readonly pack: typeof PACK;
-      /** 调试用：当前题库（可换）。题目挂在 Panel 快照上，测试一般不用读这里 */
-      readonly bank: typeof BANK;
-      /** Reuse the app's live study store instead of dynamically importing a second Vite module. */
-      readonly study: typeof studyDebug;
-      /** 调试/自动化用：直接答题，绕过点击 */
-      pick: (i: number) => void;
-      /** 调试/自动化用：关掉增益掉落面板（它只有一个出口） */
-      ackPower: () => void;
-      /** 调试/截图用：把当前这一局写成断点（首页「继续这一局」的那条存档） */
-      save: () => void;
-      /** 调试/自动化用：还在飞的单元数（抽牌 / 弃牌 / 敌人动作），用来盯"飞行单元漏清" */
-      fx: () => ReturnType<typeof fxCount> & { enemy: number };
-      guardPose: () => { hero: number; enemy: number };
-      wards: () => { hero: number; enemy: number };
-      /** 冒烟测试用：单独演一次敌人动作，不改任何数值。taken=0 演"被全挡下" */
-      enemyAct: (k?: FX.EnemyActKind, taken?: number) => void;
-      /** 演示/截图用：真的走一次敌人回合，血量 / 弃牌堆 / 意图都会跟着变 */
-      endTurn: () => void;
-      /** 输入是不是正被演出锁住：冒烟测试靠它等敌人这一下演完 */
-      locked: () => boolean;
-      victory: () => { striking: boolean; exit: number | null };
-      quiz: typeof quizFrame;
-      /** 最近一次判定的结果。答对不再弹面板，测试要验"打了几段"只能从这里读 */
-      lastAnswer: () => Feedback | null;
-      /** 联动的战场记账 + 四张联动卡此刻每段打出的伤害，给回归测试验因果 */
-      links: () => {
-        drawn: number; block: number; plays: Record<string, number>;
-        next: StrikeBoost | null;
-        live: Record<string, number>;
-      };
-    };
-  }
+  interface Window { cog: ReturnType<typeof createCog> }
 }
 
-export function installCog(hooks: CogHooks) {
-  window.cog = {
+export function installCog() {
+  window.cog = createCog();
+}
+
+function createCog() {
+  return {
     state: G,
     hots: hotRects,
     probe: hitAt,
@@ -93,7 +39,7 @@ export function installCog(hooks: CogHooks) {
     lastClick: lastClickInfo,
     toScreen,
     capture: captureFrame,
-    strike: (kind = 'strike', target: 'enemy' | 'hero' = 'enemy') => {
+    strike: (kind: FX.StrikeKind = 'strike', target: 'enemy' | 'hero' = 'enemy') => {
       const follow = target === 'enemy' ? heroHand : enemyHand;
       const hitTarget = target === 'enemy' ? enemyTarget : heroHitTarget;
       FX.attack({
@@ -107,43 +53,34 @@ export function installCog(hooks: CogHooks) {
     },
     get pack() { return PACK; },
     get bank() { return BANK; },
+    // 使用应用已加载的实例，避免动态导入得到另一份存档状态。
     study: studyDebug,
-    pick: (i: number) => answer(i),
-    ackPower: () => ackPower(),
     fx: () => ({ ...fxCount(), enemy: FX.enemyActCount() }),
     guardPose: () => ({ hero: FX.heroGuard(), enemy: FX.enemyGuard() }),
     wards: () => ({ hero: FX.wardPower('hero'), enemy: FX.wardPower('enemy') }),
     enemyAct: (k: FX.EnemyActKind = 'atk', taken = 9) => {
       const from = enemyTarget();
-      const to = heroTarget();
+      const to = arena.heroTarget;
       // 调试入口演的是「一段」：多段由真实敌人回合的执行器逐段发出。
       if (k === 'atk') {
         const absorbed = taken === 0 ? 12 : 0;
         const dur = FX.enemyStrike({
           n: taken, absorbed, seq: 0, style: enemyAttackStyle(), from, follow: enemyHand, hitTo: heroHitTarget, guardedTo: heroWardTarget,
         });
-        hooks.holdEnemy(dur);
+        holdEnemy(dur);
         return;
       }
-      const n = k === 'jam' ? 2 : k === 'def' ? 12 : k === 'buff' ? 2 : 12;
+      const n = k === 'jam' || k === 'buff' ? 2 : 12;
       const dur = FX.enemyAct({
-        k, n, from, to, discard: discardTarget(),
+        k, n, from, to, discard: arena.discardTarget,
       });
-      hooks.holdEnemy(dur);
+      holdEnemy(dur);
     },
-    endTurn: () => endTurn(),
-    locked: () => hooks.locked(),
-    victory: () => ({ striking: FX.playerStrikeActive(), exit: hooks.victoryProgress() }),
+    locked: inputLocked,
+    victory: () => ({ striking: FX.playerStrikeActive(), exit: victoryProgress() }),
     quiz: quizFrame,
-    lastAnswer: () => lastFeedback(),
-    links: () => ({
-      drawn: G.drawnThisTurn,
-      block: G.block,
-      plays: { ...G.cardPlays },
-      next: G.nextBoost ? { ...G.nextBoost } : null,
-      live: Object.fromEntries(['c83', 'c84', 'c85', 'c86'].map((k) => [k, planStrike(k).hits[0] ?? 0])),
-    }),
-    save: () => saveRun(),
+    lastAnswer: lastFeedback,
+    save: saveRun,
     grid: () => {
       beginFrame();
       g.strokeStyle = 'rgba(255,255,255,.06)';

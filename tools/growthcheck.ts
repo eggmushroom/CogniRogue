@@ -3,8 +3,8 @@ import { readFileSync } from 'node:fs';
 import {
   BAL, EVENTS, FLOOR_MAX, G, GROWTH_TIERS, PACK, SAVE_KEY, applyInstant, availableRewardCards,
   answer, answerHistory, askCard, chooseEventOption, confirmReturnHome, endRun, enterNode, growthLevel,
-  initStudyMemory, isGrowthCard, loadQuestionBank, mergePacks, openReward, openShop, panelOf, questionProgress,
-  recordAnswer, requestReturnHome, resetStageMemory, resumeRun, rulesStatic, saveRun, setScheduler,
+  initStudyMemory, isGrowthCard, loadQuestionBank, openReward, openShop, panelOf, questionProgress,
+  recordAnswer, requestReturnHome, resetStageMemory, resumeRun, resolveCard, rulesStatic, saveRun, setScheduler,
   startEndlessTest, startRun, startStudy, takeCard,
 } from '../src/core';
 import { EMPTY_LINK } from '../src/core/combat/link';
@@ -19,7 +19,7 @@ Object.defineProperty(globalThis, 'localStorage', { value: {
   removeItem: (key: string) => { store.delete(key); },
 } });
 setScheduler((_, fn) => fn());
-loadQuestionBank(mergePacks([readFileSync(new URL('../packs/words.md', import.meta.url), 'utf8')], '测试'));
+loadQuestionBank(readFileSync(new URL('../packs/words.md', import.meta.url), 'utf8'));
 const [first, second] = GROWTH_TIERS;
 const [firstId, ...firstOthers] = first.ids;
 const event = EVENTS.find(ev => ev.id === 'index-cards')!;
@@ -215,7 +215,7 @@ assert.equal(max.fraction, 1);
 // 同等铺垫下比较同一条构筑路线，避免后期解锁仅换名字、不提高上限。
 const rules = rulesStatic([]);
 const plan = (id: string, state: Partial<typeof EMPTY_LINK> = {}) =>
-  planCardStrike(id, {}, { ...EMPTY_LINK, ...state }, rules);
+  planCardStrike(resolveCard(id, 0), { ...EMPTY_LINK, ...state }, rules);
 const damage = ({ out }: ReturnType<typeof plan>) => out.hits.reduce((sum, n) => sum + n, 0);
 assert.deepEqual(['c102', 'c109', 'c111', 'c114'].map(id => damage(plan(id, { drawnThisBattle: 20 }))), [36, 45, 55, 66]);
 assert.deepEqual(['c103', 'c115'].map(id => damage(plan(id, { selfPaidThisBattle: 8 }))), [30, 54]);

@@ -1,7 +1,8 @@
-"""Read the evidence saved with approved questions, without calling a model."""
+"""Read the evidence saved with candidates and approved questions, without calling a model."""
 
 import json
 import re
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
@@ -16,29 +17,6 @@ def read_object(path: Path) -> dict[str, Any] | None:
     except (FileNotFoundError, UnicodeError, json.JSONDecodeError):
         return None
     return value if isinstance(value, dict) else None
-
-
-def topic_files(directory: Path, topic_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    def component(part: str, version: int) -> dict[str, Any]:
-        row = read_object(directory / f"{topic_id}{part}.json") or {}
-        return row if row.get("v") == version and row.get("topicId") == topic_id else {}
-
-    legacy = component("", 6)
-    # Do not restore an obsolete index if a newer component exists but is invalid.
-    def current(suffix: str) -> dict[str, Any]:
-        return component(suffix, 7) if (directory / f"{topic_id}{suffix}.json").is_file() else legacy
-
-    return current(".questions"), current(".source")
-
-
-def saved_question(catalog: dict[str, Any], qid: str) -> dict[str, Any]:
-    knowledge = catalog.get("knowledge")
-    if isinstance(knowledge, dict):
-        for entry in knowledge.values():
-            questions = entry.get("questions") if isinstance(entry, dict) else None
-            if isinstance(questions, dict) and isinstance(questions.get(qid), dict):
-                return questions[qid]
-    return {}
 
 
 def section_text(content: str, section: dict[str, Any], document: dict[str, Any], *,
@@ -100,30 +78,63 @@ def section_text(content: str, section: dict[str, Any], document: dict[str, Any]
     return "".join(parts), [] if unknown_page else sorted(pages)
 
 
-def sections_for(directory: Path, index: dict[str, Any], section_ids: list[Any],
-                 document: dict[str, Any], *, only: str | None = None) -> list[dict[str, Any]]:
-    sections = index.get("sections")
-    if not isinstance(sections, list):
-        return []
-    allowed = {section["id"]: section for section in sections if isinstance(section, dict)
-               and isinstance(section.get("id"), str)}
-    rows = []
-    seen = set()
-    for section_id in section_ids:
-        if only is not None and section_id != only:
-            continue
-        if not isinstance(section_id, str) or not re.fullmatch(r"sec_[a-f0-9]{16}", section_id):
-            continue
-        section = allowed.get(section_id)
-        if not section or section_id in seen or not isinstance(section.get("title"), str) or not section["title"].strip():
-            continue
-        seen.add(section_id)
-        try:
-            content = (directory / f"{section_id}.md").read_text(encoding="utf-8")
-        except (FileNotFoundError, UnicodeError):
-            continue
-        text, pages = section_text(content, section, document, full=only is not None)
-        if text:
-            rows.append({"id": section_id, "title": section["title"], "pages": pages,
-                         ("text" if only is not None else "excerpt"): text})
-    return rows
+class TopicSources:
+    """Load only the evidence needed for one request, sharing the index across candidates."""
+
+    def __init__(self, store: Path, doc_id: str, topic_id: str):
+        self.document = read_object(store / "docs" / f"{doc_id}.json") or {}
+        self._directory = store / "sections" / doc_id
+        self._memory = store / "memory" / doc_id
+        self._topic_id = topic_id
+
+    @cached_property
+    def _legacy(self) -> dict[str, Any]:
+        row = read_object(self._memory / f"{self._topic_id}.json") or {}
+        return row if row.get("v") == 6 and row.get("topicId") == self._topic_id else {}
+
+    def _component(self, part: str) -> dict[str, Any]:
+        path = self._memory / f"{self._topic_id}.{part}.json"
+        # Never substitute obsolete evidence for a corrupt newer component.
+        if not path.is_file():
+            return self._legacy
+        row = read_object(path) or {}
+        return row if row.get("v") == 7 and row.get("topicId") == self._topic_id else {}
+
+    def saved_question(self, qid: str) -> dict[str, Any]:
+        knowledge = self._component("questions").get("knowledge")
+        if isinstance(knowledge, dict):
+            for entry in knowledge.values():
+                questions = entry.get("questions") if isinstance(entry, dict) else None
+                if isinstance(questions, dict) and isinstance(questions.get(qid), dict):
+                    return questions[qid]
+        return {}
+
+    @cached_property
+    def _sections(self) -> dict[str, dict[str, Any]]:
+        sections = self._component("source").get("sections")
+        if not isinstance(sections, list):
+            return {}
+        return {section["id"]: section for section in sections if isinstance(section, dict)
+                and isinstance(section.get("id"), str)}
+
+    def sections_for(self, section_ids: list[Any], *, only: str | None = None) -> list[dict[str, Any]]:
+        rows = []
+        seen = set()
+        for section_id in section_ids:
+            if only is not None and section_id != only:
+                continue
+            if not isinstance(section_id, str) or not re.fullmatch(r"sec_[a-f0-9]{16}", section_id):
+                continue
+            section = self._sections.get(section_id)
+            if not section or section_id in seen or not isinstance(section.get("title"), str) or not section["title"].strip():
+                continue
+            seen.add(section_id)
+            try:
+                content = (self._directory / f"{section_id}.md").read_text(encoding="utf-8")
+            except (FileNotFoundError, UnicodeError):
+                continue
+            text, pages = section_text(content, section, self.document, full=only is not None)
+            if text:
+                rows.append({"id": section_id, "title": section["title"], "pages": pages,
+                             ("text" if only is not None else "excerpt"): text})
+        return rows

@@ -45,13 +45,13 @@ function bumpAmount(amount: CardAmount | undefined, delta: number): CardAmount |
 }
 
 /** 精炼只改指定轴；抛光布只抬已声明要升级的单次伤害或基础格挡。 */
-function applyUp(d: CardDef): CardDef {
+function applyUp(d: CardDef, upGrade: number): CardDef {
   const u = d.up;
   if (!u) return d;
   const e = d.effects;
   const attack = e.attack && {
     ...e.attack,
-    damage: bumpAmount(e.attack.damage, u.damage === undefined ? 0 : u.damage + G.upGrade)!,
+    damage: bumpAmount(e.attack.damage, u.damage === undefined ? 0 : u.damage + upGrade)!,
     count: e.attack.count + (u.count ?? 0),
     ...(u.drain !== undefined ? { drain: (e.attack.drain ?? 0) + u.drain } : {}),
   };
@@ -64,7 +64,7 @@ function applyUp(d: CardDef): CardDef {
     blockMultiplier: (p.blockMultiplier ?? 1) + (q.blockMultiplier ?? 0),
   } : p;
   return { ...d, effects: {
-    ...e, attack, block: bumpAmount(e.block, u.block === undefined ? 0 : u.block + G.upGrade),
+    ...e, attack, block: bumpAmount(e.block, u.block === undefined ? 0 : u.block + upGrade),
     draw: (e.draw ?? 0) + (u.draw ?? 0),
     heal: (e.heal ?? 0) + (u.heal ?? 0),
     selfHp: Math.max(0, (e.selfHp ?? 0) + (u.selfHp ?? 0)),
@@ -85,20 +85,23 @@ const UP_BY_ID = new Map<string, CardDef>();
  * `defOf` / `planStrike` / 卡面全都自动读到精炼后的数值，
  * 不需要每个调用点各自再问一次"这张精炼过没有"。
  */
-export const defOf = (id: CardId | null | undefined): CardDef => {
+export function resolveCard(id: CardId | null | undefined, upGrade: number): CardDef {
   if (!id) return JUNK;
   const base = baseIdOf(id);
   const raw = CARD_BY_ID.get(base);
   if (!raw) return JUNK;
   if (!isUpgraded(id)) return raw;
-  const key = `${base}|${G.upGrade}`;
+  const key = `${base}|${upGrade}`;
   let up = UP_BY_ID.get(key);
   if (!up) {
-    up = applyUp(raw);
+    up = applyUp(raw, upGrade);
     UP_BY_ID.set(key, up);
   }
   return up;
-};
+}
+
+/** 界面和本局查询的便利入口；规则预演显式传入精炼档位。 */
+export const defOf = (id: CardId | null | undefined) => resolveCard(id, G.upGrade);
 
 /**
  * 只看 id 能不能还原成牌。`defOf` 遇未知 id 回落杂念，不能用来校验。
@@ -121,15 +124,4 @@ export function deckCopies(): Record<string, number> {
   const out: Record<string, number> = {};
   for (const id of G.deck) out[baseIdOf(id)] = (out[baseIdOf(id)] || 0) + 1;
   return out;
-}
-
-/**
- * 这张牌此刻的攻 / 挡底数。
- *
- * 精炼（含抛光布那一档）已经折进 `defOf` 了，所以这里**只读定义**，
- * 不再自己算一遍 —— 早先这里加一次、`defOf` 不加，两个数字来源迟早对不上。
- */
-export function statOf(id: CardId) {
-  const d = defOf(id);
-  return { atk: baseAmount(d.effects.attack?.damage), blk: baseAmount(d.effects.block) };
 }

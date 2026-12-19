@@ -17,7 +17,6 @@ import {
 import { drawAnswerReview, resetAnswerReviewScroll, type AnswerReview } from './overlay/answer-review';
 
 let opened = false;
-let showProbes = false;
 let review: RunReview | undefined;
 const LIST = 'answers:pending';
 let remoteRecords: RemoteAnswerRun[] | null = null;
@@ -31,7 +30,6 @@ export const answerbarOpen = () => motion.visible(opened);
 export const answerbarReviewOpen = () => review !== undefined;
 export function closeAnswerbar(immediate = false) {
   opened = false;
-  showProbes = false;
   closeReview();
   resetScroll(LIST);
   remoteRecords = null;
@@ -42,9 +40,10 @@ export function closeAnswerbar(immediate = false) {
 function refreshRecords() {
   refreshAt = Date.now() + 2500;
   const id = ++request;
-  void remoteAnswerRuns(false).then((rows) => {
+  void remoteAnswerRuns().then((rows) => {
     if (opened && id === request && rows) {
-      remoteRecords = rows.filter((row) => !queuedArchives().has(runKey(row.bankId, row.runId)));
+      const archived = queuedArchives();
+      remoteRecords = rows.filter((row) => !archived.has(runKey(row.bankId, row.runId)));
     }
   });
 }
@@ -129,7 +128,7 @@ interface AnswerGroup {
   summary?: RemoteAnswerRun;
 }
 
-function groupRecords(records: RecordRow[]): AnswerGroup[] {
+function groupRecords(records: RecordRow[]) {
   const groups = new Map<string, AnswerGroup>();
   for (const record of records) {
     if (!record.runId) continue;
@@ -138,7 +137,7 @@ function groupRecords(records: RecordRow[]): AnswerGroup[] {
     group.records.push(record);
     groups.set(key, group);
   }
-  return [...groups.values()];
+  return groups;
 }
 
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
@@ -159,29 +158,18 @@ function drawPanel() {
   onBlock(x, y, w, h, '答题记录面板');
   const left = x + 24, width = w - 48;
   const pending = answerHistory().filter((record) => !record.archived).reverse();
-  const groupsByKey = new Map(groupRecords(pending).map((group) => [group.key, group]));
+  const groupsByKey = groupRecords(pending);
   for (const summary of remoteRecords ?? []) {
     const key = runKey(summary.bankId, summary.runId);
     const group = groupsByKey.get(key) ?? { key, records: [] };
     group.summary = summary;
     groupsByKey.set(key, group);
   }
-  const all = [...groupsByKey.values()].sort((a, b) => groupTime(b) - groupTime(a)).slice(0, ANSWER_RUN_LIMIT);
-  const probe = (group: AnswerGroup) => group.key.startsWith('review-probe-run-');
-  const probes = all.filter(probe);
-  const groups = showProbes ? all : all.filter(group => !probe(group));
+  const groups = [...groupsByKey.values()].sort((a, b) => groupTime(b) - groupTime(a)).slice(0, ANSWER_RUN_LIMIT);
   menuFrame(x, y, w, h, '答题记录', {
     icon: 'records', exit: answerbarExit(), pad: 24, compact: true,
   });
   const wheel = consumeModalWheel();
-  if (probes.length) {
-    const bx = x + w - 224;
-    const lit = hover(bx, y + 25, 146, 38);
-    text('测试记录 · ' + probes.length, bx + 116, y + 44,
-      { size: 16, align: 'right', color: lit || showProbes ? C.gold : C.ink2 });
-    drawArtIcon(showProbes ? 'collapse' : 'expand', bx + 132, y + 44, 18, C.ink2);
-    onClick(bx, y + 25, 146, 38, () => { showProbes = !showProbes; resetScroll(LIST); }, '测试记录');
-  }
   if (!groups.length) {
     badge('records', x + w / 2, y + h / 2 - 24, '#394d48', 48);
     text('答题后，记录会显示在这里', x + w / 2, y + h / 2 + 28, { size: 16, color: C.ink2, align: 'center' });
@@ -199,7 +187,7 @@ function drawPanel() {
     if (cy + rowH > top) {
       const record = group.records[0];
       const bankId = group.summary?.bankId ?? record?.bankId ?? '';
-      const label = probe(group) ? '测试记录' : banks.get(bankId) ?? bankId;
+      const label = banks.get(bankId) ?? bankId;
       const answers = group.records.filter(isAnswerRow);
       const total = group.summary?.total ?? answers.length;
       const correct = group.summary?.correct ?? answers.filter(item => item.right).length;

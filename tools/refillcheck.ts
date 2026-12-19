@@ -6,13 +6,15 @@ import { G } from '../src/core/infra/state';
 import { backToTitle, startStudy, syncStudyQuestions } from '../src/core/journey/run';
 import { endRun } from '../src/core/journey/report';
 import { resumeRun } from '../src/core/journey/save';
-import { activeBankId, initBank, refreshBank, refreshRemoteBanks, sourceBank, useBank } from '../src/core/library/bank';
+import { activeBankId, bankSnapshot, initBank, listDocuments, refreshBank, refreshLibrary, sourceBank, useBank } from '../src/core/library/bank';
 import { setServiceBase, type JobState } from '../src/core/library/remote';
 import { recordAnswer } from '../src/core/library/stagemem';
 import { FOES } from '../src/core/model/data';
-import { jobsSnapshot, queueBankRefresh, refreshJobsSoon, registerJobs, tickJobs } from '../src/scenes/jobstate';
+import { bankReadStatus, jobsSnapshot, queueBankRefresh, refreshJobsSoon, registerJobs, retryJob, tickJobs } from '../src/core/library/jobs';
+import { saveBankQuestion, studyRefillState, topicJobState } from '../src/core/library/generation';
 import { downloadStudySnapshot } from '../src/scenes/studyio';
-import { retryStudyRefill, studyRefillNotice } from '../src/scenes/study-refill';
+import { closePlan, confirmDocumentAction, openSavedDocument, requestDocumentAction } from '../src/scenes/plangen';
+import { studyRefillNotice } from '../src/scenes/study-refill';
 
 const saved = new Map<string, string>();
 Object.defineProperty(globalThis, 'localStorage', { value: {
@@ -28,16 +30,36 @@ const chapter = (name: string, topic: string) => `## ${name} <!-- topic: ${topic
 const seed = '# 题库 A\n\n' + chapter('第一章', a) + question(1) + chapter('第二章', b) + question(2);
 const other = '# 题库 B\n\n' + chapter('重名章节', a) + question(99);
 let bank = seed, bankReads = 0, failNextRead = false, model = false, jobPolls = 0;
+let holdNextPoll: Promise<void> | undefined;
 let jobStates = ['running'];
 let holdNextRead: Promise<void> | undefined;
-const retryCalls: string[] = [];
+let retryCalls = 0;
+let healthReads = 0, documentReads = 0;
+let deleted = false, releaseDelete: (() => void) | undefined;
 const task = (id: string, state: JobState['state'], topicId = a, owner = bankId): JobState => ({
   id, state, topicId, bankId: owner, taskType: 'generate', title: '本章', tail: '', ms: 0, trigger: 'study-refill',
+  canReview: state === 'fail' || state === 'done', canRetry: state === 'fail',
+  ...(state === 'done' ? { progress: { phase: 'complete', completed: 1, total: 1, written: 1 } } : {}),
 });
-globalThis.fetch = async (input) => {
+let edits = 0;
+const editId = 'original';
+globalThis.fetch = async (input, init) => {
+  if (init?.method === 'POST' && new URL(String(input)).pathname === `/api/banks/${bankId}/topics/${a}/questions/${editId}`) {
+    edits++;
+    return Response.json({ ok: true, qid: 'revision' });
+  }
   switch (new URL(String(input)).pathname) {
-    case '/api/health': return Response.json({ ok: true, apiVersion: 1, canGenerate: model });
-    case '/api/docs': return Response.json([{ docId: bankId }, { docId: otherId }]);
+    case '/api/health': healthReads++; return Response.json({ ok: true, apiVersion: 1, canGenerate: model });
+    case '/api/docs':
+      documentReads++;
+      return Response.json((deleted ? [otherId] : [bankId, otherId]).map(docId => ({ docId })));
+    case '/api/docs/' + bankId:
+      if (init?.method === 'DELETE') {
+        await new Promise<void>(resolve => { releaseDelete = resolve; });
+        deleted = true;
+        return Response.json({ ok: true });
+      }
+      return Response.json({ docId: bankId, name: '文档 A', chars: 100, planId: '', kind: 'md' });
     case '/api/banks': return Response.json([{ id: bankId, name: '题库 A' }, { id: otherId, name: '题库 B' }]);
     case '/api/banks/' + bankId: {
       bankReads++;
@@ -52,11 +74,17 @@ globalThis.fetch = async (input) => {
       return new Response(content);
     }
     case '/api/banks/' + otherId: return new Response(other);
-    case '/api/jobs':
+    case '/api/jobs': {
       jobPolls++;
-      return Response.json(jobStates.map((state, i) => task(`job-${i}`, state as JobState['state'])));
+      const rows = jobStates.map((state, i) => task(`job-${i}`, state as JobState['state']));
+      const hold = holdNextPoll;
+      holdNextPoll = undefined;
+      if (hold) await hold;
+      return Response.json(rows);
+    }
     case '/api/jobs/failed-c/retry':
-      retryCalls.push('failed-c');
+      retryCalls++;
+      if (retryCalls === 1) return Response.json({ detail: '文档正在重置' }, { status: 409 });
       return Response.json({ ok: true, job: task('retried-c', 'queued', outside) });
     default: throw new Error(`Unexpected request: ${input}`);
   }
@@ -64,7 +92,8 @@ globalThis.fetch = async (input) => {
 
 setServiceBase('http://refill.invalid');
 initBank('words', '# 内置\n\n## 词汇\n\n' + question(0));
-assert.equal(await refreshRemoteBanks(), 2);
+assert.equal(await refreshLibrary(), 2);
+assert.deepEqual([healthReads, documentReads], [1, 1]);
 assert((await useBank(bankId)).ok);
 assert(startStudy());
 const runId = G.runId;
@@ -86,9 +115,10 @@ assert.deepEqual(G.runQuestions.slice(0, 2).map(q => q.qid), seedIds);
 assert.equal(G.runQuestions.at(-1)?.q, '题 3');
 assert.equal(jobsSnapshot()[0]?.state, 'running');
 
-assert.equal(studyRefillNotice(bankId, [outside])?.label, '未配置出题模型');
+assert.equal(studyRefillNotice(bankId, [outside])?.label, '未配置全局模型');
 model = true;
-await refreshRemoteBanks();
+await refreshLibrary();
+assert.deepEqual([healthReads, documentReads], [2, 2]);
 
 // A finished job stays done; retrying the read must not send a new generation request.
 bank += question(4) + chapter('不属于本局的章节', outside) + question(5);
@@ -112,6 +142,23 @@ assert.deepEqual(G.runQuestions.map(q => q.q), ['题 1', '题 2', '题 3', '题 
 await tickJobs(7000);
 await settle();
 assert.equal(bankReads, before + 2, 'polling the same completed job must not keep rereading the bank');
+
+// Successful execution without a publication must not erase a failure or reload the bank.
+const failed = { ...task('failed', 'fail'), planId: 'p', canRetry: false };
+const published = (taskType: 'review' | 'generate', written: number): JobState => ({
+  ...task(`${taskType}-${written}`, 'done'), taskType, canReview: taskType === 'generate', planId: 'p',
+  progress: { phase: 'complete', completed: 1, total: 1, written },
+});
+const empty = [published('review', 0), published('generate', 0),
+  { ...task('no-count', 'done'), planId: 'p', progress: undefined }];
+registerJobs([failed, ...empty]);
+assert.equal(bankReadStatus(bankId), undefined);
+assert.equal(studyRefillNotice(bankId, [a])?.retryId, undefined);
+const latest = (rows: JobState[]) => topicJobState(bankId, rows, { planId: 'p' }).latest.get(a);
+assert.equal(latest([...empty, failed]), failed);
+const approved = published('review', 1);
+assert.equal(latest([approved, failed]), approved);
+assert.equal(latest([{ ...approved, planId: 'old' }, failed]), failed);
 
 // A second completion during an in-flight read must not be acknowledged with its old snapshot.
 let release!: () => void;
@@ -144,12 +191,47 @@ refreshJobsSoon();
 await tickJobs(20001, true);
 assert.equal(jobPolls, beforeIdle + 2, 'opening the drawer refreshes immediately');
 
+const plan = topicJobState(bankId, [
+  { ...task('other-plan', 'done'), planId: 'old' },
+  { ...task('current', 'running'), planId: 'active' },
+  { ...task('previous', 'fail'), planId: 'active' },
+  { ...task('plan', 'queued'), taskType: 'plan' },
+], { planId: 'active' });
+assert.equal(plan.latest.get(a)?.id, 'current');
+assert(plan.blocked, 'a pending document task blocks chapter selection');
+
+// A late response must not replace the task that was just accepted locally.
+let releasePoll!: () => void;
+holdNextPoll = new Promise<void>(resolve => { releasePoll = resolve; });
+refreshJobsSoon();
+const oldPoll = tickJobs(21000);
+await settle();
+assert.equal(jobPolls, beforeIdle + 3);
 registerJobs([task('other-bank-fail', 'fail', outside, otherId), task('failed-c', 'fail', outside)]);
+releasePoll();
+await oldPoll;
+assert.equal(jobsSnapshot()[0]?.id, 'failed-c');
 assert.equal(studyRefillNotice(bankId, [outside])?.retryId, 'failed-c');
-await retryStudyRefill('failed-c');
-assert.deepEqual(retryCalls, ['failed-c']);
+const pending = retryJob('failed-c');
+assert.equal(studyRefillNotice(bankId, [outside])?.retryId, undefined);
+await Promise.all([pending, retryJob('failed-c')]);
+assert.equal(retryCalls, 1, 'concurrent retries submit only once');
+assert.equal(studyRefillNotice(bankId, [outside])?.detail, '文档正在重置');
+assert.equal(studyRefillNotice(bankId, [outside])?.retryId, 'failed-c');
+await retryJob('failed-c');
+assert.equal(retryCalls, 2);
 assert.equal(studyRefillNotice(bankId, [outside])?.label, '补题 · 排队中');
 assert.equal(studyRefillNotice(bankId, [a]), undefined);
+
+// 最近失败或排队的其他章节不能盖过正在生成的章节。发布后优先提示读库。
+registerJobs([task('working', 'running', a), task('waiting', 'queued', outside)]);
+const active = studyRefillState(bankId, [a, outside]);
+assert(active?.kind === 'active' && active.job.id === 'working');
+registerJobs([task('published', 'done', outside)]);
+assert.equal(studyRefillState(bankId, [a, outside])?.kind, 'reading');
+assert.equal(studyRefillState(bankId, [a])?.kind, 'active');
+await tickJobs(22000);
+await settle();
 
 const original = G.runQuestions.find(q => q.topic === a)!;
 recordAnswer({ stageTopic: a, qid: original.qid, right: true, choice: 1 });
@@ -192,3 +274,37 @@ assert.equal(G.combo, null);
 assert(G.block > beforeBlock, '格挡牌直接结算');
 assert.deepEqual([G.runOk, G.runBad], [0, 0], '直接结算不记作答');
 console.log('✓ 学习局停用最后一道题后继续出牌');
+
+// An edit refreshes the shared bank once. A failed read retries without resubmitting the edit.
+bank = seed;
+const beforeEdit = bankReads;
+const edited = await saveBankQuestion(bankId, a, editId, { disabled: true });
+assert(edited.ok && edited.qid === 'revision');
+assert.equal(bankSnapshot(bankId)?.byTopic[a][0].q, '题 1');
+assert.equal(activeBankId(), otherId);
+assert.equal(bankReads, beforeEdit + 1);
+assert.equal(bankReadStatus(bankId), undefined);
+failNextRead = true;
+const delayed = await saveBankQuestion(bankId, a, editId, { disabled: false });
+assert(delayed.ok);
+assert.equal(bankReadStatus(bankId), 'reading');
+await tickJobs(60000);
+await settle();
+assert.equal(bankReads, beforeEdit + 3);
+assert.equal(bankReadStatus(bankId), undefined);
+assert.equal(edits, 2, '读取失败只重试读库，不重复提交修改');
+console.log('✓ 编辑后共享题库快照，读取失败只重试读库');
+
+// 删除成功仍要同步目录，但晚到的响应不能导航走用户后来打开的页面。
+await openSavedDocument(bankId);
+requestDocumentAction('delete');
+const deleting = confirmDocumentAction();
+await settle();
+assert(releaseDelete);
+closePlan();
+G.panel = { k: 'boon' };
+releaseDelete();
+await deleting;
+assert.equal(G.panel.k, 'boon');
+assert.deepEqual(listDocuments().map(doc => doc.docId), [otherId]);
+console.log('✓ 离开工作台后，迟到的删除响应只刷新目录，不切换当前面板');

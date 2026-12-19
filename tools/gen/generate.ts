@@ -10,10 +10,9 @@
  * 我们把那一节原文追加进去再问一轮。它决定"要读什么"，
  * 但"目录长什么样"由 `chunk.ts` 的确定性切分决定 —— 两边各做自己擅长的那半。
  */
-import type { Llm } from './llm';
 import { questionId } from '../../src/core/library/parse';
 import { traceSpan, traced } from './trace';
-import { parseJsonReply } from './llm';
+import { parseJsonReply, type Llm, type ToolCall, type ToolMessage } from './llm';
 import type { GenQuestion } from './emit';
 import type { InitialGenerationContext, KnowledgeTarget, PlannedTarget } from './memory';
 
@@ -72,8 +71,8 @@ function topicContext(job: TopicJob): string {
   return [`# 主题\n${job.topic}`, `# 本主题的原文索引\n${job.context.text}`].join('\n\n');
 }
 
-function readSource(job: TopicJob, round: number, sectionId: string, mode: 'native' | 'compatibility',
-  call?: { id: string; name: string }) {
+function readSource(job: TopicJob, round: number, sectionId: string, call?: ToolCall) {
+  const mode = call ? 'native' : 'compatibility';
   const span = traceSpan('tool.read_source', { round, mode });
   try {
     const text = !call || (call.name === 'read_source' && sectionId) ? job.read(sectionId) : null;
@@ -90,7 +89,7 @@ function readSource(job: TopicJob, round: number, sectionId: string, mode: 'nati
 }
 
 /**
- * 校验题库格式并解析要交给审核模型的章节。
+ * 校验题库格式并解析要审核所需的章节。
  *
  * 位置依赖的选项自动补 `noShuffle`：DSL 要作者**显式声明**，是因为游戏不许
  * 靠文案猜语义；而这里我们就是作者，声明一次、写进产物，
@@ -186,81 +185,86 @@ export async function generateBoundQuestions(llm: Llm, topic: { title: string; i
   return { ...result, declined: questions.length === 0 };
 }
 
-/** 跑一个主题：模型先按需读取章节，再生成候选题。 */
-// A large topic may need several JIT reads before the model can synthesize questions.
-export async function generateTopic(job: TopicJob, llm: Llm, maxRounds = 6): Promise<TopicResult> {
+const readSourceTool = {
+  name: 'read_source', description: '按划分计划里的原文 ID 读取对应章节文件。只读取出题确实需要的内容。',
+  parameters: {
+    type: 'object', required: ['sectionId'], additionalProperties: false,
+    properties: { sectionId: { type: 'string', pattern: '^sec_[a-f0-9]{16}$', description: '原文索引中列出的章节 ID' } },
+  },
+};
+
+function requestedSection(call: ToolCall): string {
+  try {
+    const args = JSON.parse(call.arguments);
+    return typeof args?.sectionId === 'string' ? args.sectionId : '';
+  } catch {
+    return ''; // 非法参数也须按 toolCallId 回一条失败消息，不能跳过。
+  }
+}
+
+/** 只处理两种模型协议的对话历史。原文权限、读取记录和轮次由生成流程管理。 */
+function sourceDialogue(llm: Llm, system: string, context: string) {
+  const tool = llm.tool;
+  const messages: ToolMessage[] = [{ role: 'user', content: context }];
   const extra: string[] = [];
+  return {
+    async request() {
+      if (!tool) {
+        const user = extra.length ? `${context}\n\n# 已读取的原文\n${extra.join('\n\n')}` : context;
+        return { text: await llm.ask(system, user), calls: [] };
+      }
+      const reply = await tool(system, messages, [readSourceTool]);
+      if (reply.calls.length) messages.push({ role: 'assistant', content: reply.text, calls: reply.calls });
+      return reply;
+    },
+    reply(sectionId: string, content: string, call?: ToolCall) {
+      if (call) messages.push({ role: 'tool', toolCallId: call.id, content });
+      else extra.push(`## ${sectionId}\n${content}`);
+    },
+  };
+}
+
+/** 两种协议共用同一个取数预算、证据集合和候选题校验流程。 */
+export async function generateTopic(job: TopicJob, llm: Llm, maxRounds = 6): Promise<TopicResult> {
   const reads: string[] = [];
   const sourceById = new Map<string, string>();
-  const context = topicContext(job);
-  const system = initialSystemPrompt(job.candidateLimit, Boolean(llm.tool));
   const empty = (reason: string, rounds: number): TopicResult => ({
     questions: [], sources: sourceById, dropped: [{ reason, stem: '' }], duplicates: 0, rounds, reads,
   });
   if (!job.context.targets.size) return empty('没有可绑定原文的出题目标', 0);
 
-  if (llm.tool) {
-    const messages: Array<{ role: 'user' | 'assistant' | 'tool'; content: string; toolCallId?: string; calls?: Array<{ id: string; name: string; arguments: string }> }> = [
-      { role: 'user', content: context },
-    ];
-    const toolSpec = [{ name: 'read_source', description: '按划分计划里的原文 ID 读取对应章节文件。只读取出题确实需要的内容。',
-      parameters: { type: 'object', properties: { sectionId: { type: 'string', pattern: '^sec_[a-f0-9]{16}$', description: '原文索引中列出的章节 ID' } }, required: ['sectionId'], additionalProperties: false } }];
-    for (let round = 0; round <= maxRounds; round++) {
-      job.onModelRequest?.(sourceById.size > 0);
-      const model = llm.tool;
-      const response = await traced('generation.round', { round: round + 1, loadedSections: sourceById.size }, () =>
-        model(system, messages, toolSpec));
-      if (response.calls.length) {
-        messages.push({ role: 'assistant', content: response.text, calls: response.calls });
-        for (const call of response.calls) {
-          let sectionId = '';
-          try { const args = JSON.parse(call.arguments); sectionId = typeof args.sectionId === 'string' ? args.sectionId : ''; } catch { /* invalid tool arguments yield a bounded error */ }
-          const result = readSource(job, round + 1, sectionId, 'native', call);
-          if (result.text) {
-            reads.push(sectionId);
-            sourceById.set(sectionId, result.text);
-          }
-          messages.push({ role: 'tool', toolCallId: call.id, content: result.content! });
-        }
-        continue;
-      }
-      const parsed = parseJsonReply(response.text) as { questions?: unknown[] };
-      const rawQuestions = Array.isArray(parsed.questions) ? parsed.questions : [];
-      if (!reads.length) return empty('agent 未通过 read_source 读取原文', round);
-      return finalize(job, job.context.targets, rawQuestions, sourceById, round, reads);
+  const system = initialSystemPrompt(job.candidateLimit, Boolean(llm.tool));
+  const dialogue = sourceDialogue(llm, system, topicContext(job));
+  function load(round: number, id: string, call?: ToolCall) {
+    const { text, content } = readSource(job, round, id, call);
+    if (content) dialogue.reply(id, content, call);
+    if (text) {
+      reads.push(id);
+      sourceById.set(id, text);
     }
-    return empty(`JIT 取数超过 ${maxRounds} 轮仍没出题`, maxRounds);
   }
 
   for (let round = 0; round <= maxRounds; round++) {
-    job.onModelRequest?.(sourceById.size > 0);
-    const reply = await traced('generation.round', { round: round + 1, loadedSections: sourceById.size }, () =>
-      llm.ask(system, extra.length ? `${context}\n\n# 已读取的原文\n${extra.join('\n\n')}` : context));
-    const parsed = parseJsonReply(reply) as { questions?: unknown[]; read?: unknown };
-
-    const want = Array.isArray(parsed.read) ? parsed.read.filter((id): id is string => typeof id === 'string') : [];
-    const questions = Array.isArray(parsed.questions) ? parsed.questions : [];
     const hasSource = sourceById.size > 0;
-
-    // 空题 + 申请读数：这是 JIT 的正常一轮，不是失败
-    if ((!hasSource || !questions.length) && want.length && round < maxRounds) {
-      let got = 0;
-      for (const sectionId of want) {
-        const { text } = readSource(job, round + 1, sectionId, 'compatibility');
-        if (!text) continue;
-        got += 1;
-        reads.push(sectionId);
-        sourceById.set(sectionId, text);
-        extra.push(`## ${sectionId}\n${text}`);
-      }
-      if (got) continue;
-      // 一条都读不到：别再来一轮同样的空转
-      return empty(`申请的原文 ID 读不到：${want.join(' / ')}`, round);
+    job.onModelRequest?.(hasSource);
+    const reply = await traced('generation.round', { round: round + 1, loadedSections: sourceById.size }, dialogue.request);
+    if (reply.calls.length) {
+      for (const call of reply.calls) load(round + 1, requestedSection(call), call);
+      continue;
     }
-    if (!hasSource) return empty('未读取原文', round);
 
+    const parsed = parseJsonReply(reply.text) as { questions?: unknown; read?: unknown };
+    const questions = Array.isArray(parsed.questions) ? parsed.questions : [];
+    // 兼容协议允许把读数请求和候选题放在同一个 JSON 中，已有证据和题目时优先交付。
+    const want = !llm.tool && Array.isArray(parsed.read) ? parsed.read.filter((id): id is string => typeof id === 'string') : [];
+    if (want.length && round < maxRounds && (!hasSource || !questions.length)) {
+      const before = reads.length;
+      for (const id of want) load(round + 1, id);
+      if (reads.length === before) return empty(`申请的原文 ID 读不到：${want.join(' / ')}`, round);
+      continue;
+    }
+    if (!hasSource) return empty(llm.tool ? 'agent 未通过 read_source 读取原文' : '未读取原文', round);
     return finalize(job, job.context.targets, questions, sourceById, round, reads);
   }
-
   return empty(`JIT 取数超过 ${maxRounds} 轮仍没出题`, maxRounds);
 }

@@ -18,6 +18,8 @@ const PANEL_MS = 220;
 export const CARD_TRANSFER_MS = 280;
 const SCENE_MS = 320;
 const WIPE = { down: 280, hold: 120, up: 360 };
+// 战斗收幕时已在准备战场，盖住地图后直接揭幕，角色随即入场。
+const BATTLE_WIPE = { ...WIPE, hold: 0 };
 const REWARD_RETURN = { down: 190, hold: 0, up: 240 };
 const SHOP_WIPE = { down: 300, hold: 140, up: 400 };
 const ARRIVAL_MS = 480;
@@ -76,7 +78,8 @@ export function beginTransition(screen: string, sheet: string, now: number, enab
       captureFrame(snapshot);
       const rewardReturn = from === 'battle' && screen === 'map'
         && ['reward', 'powerdrop', 'cardget'].includes(previous?.sheet ?? '');
-      const wipe = rewardReturn ? REWARD_RETURN : screen === 'shop' ? SHOP_WIPE : WIPE;
+      const wipe = rewardReturn ? REWARD_RETURN
+        : screen === 'battle' ? BATTLE_WIPE : screen === 'shop' ? SHOP_WIPE : WIPE;
       transition = { kind: 'run-wipe', started: now, wipe };
     }
   }
@@ -138,7 +141,7 @@ export function drawStopArrival(scene: keyof typeof STOP_ARRIVAL, draw: () => vo
   g.restore();
 }
 
-/** 下扫遮住上一帧，停在全黑，再向上收起。HUD 由调用方在幕布之上绘制。 */
+/** 下扫遮住上一帧，按目的地决定是否停留，再向上收起。HUD 由调用方在幕布之上绘制。 */
 export function drawRunWipe(hudHeight: number) {
   if (!runWipeActive()) return;
   const wipe = runWipeTiming();

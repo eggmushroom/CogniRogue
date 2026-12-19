@@ -1,11 +1,10 @@
 import { stageOf } from '../core/model';
-import { BACKDROP_PAD, VH, VW } from './canvas';
+import { BACKDROP_PAD, createBackdropContext, stagedCanvas, VH, VW } from './canvas';
 import { paperGrain } from './paper-grain';
 import { withAlpha } from './theme';
 
-// 前厅和五幕共用一套版画材质，各自构图。场景在首次进入时落版。
-const prints = new Map<string, HTMLCanvasElement>();
-export type Brush = ReturnType<typeof brush>;
+// 前厅和五幕共用一套版画材质，各自构图。场景按图层依次落版。
+type Brush = ReturnType<typeof brush>;
 type Palette = readonly [shadow: string, wall: string, floor: string, material: string, edge: string, light: string];
 const HORIZON = 535;
 const BATTLE_LIFT = 84;
@@ -512,12 +511,18 @@ function paintWall(b: Brush) {
 }
 
 /** 粗颗粒是固定印痕而不是每帧噪点。压住四角、顶部队列和手牌背后。 */
-function paintGrain(b: Brush) {
-  const { ink, light, box, rand } = b;
-  for (let i = 0; i < 12500; i++) {
+const GRAIN_COUNT = 12500;
+function paintGrain(b: Brush, start = 0, end = GRAIN_COUNT) {
+  const { ctx, ink, light, box, rand } = b;
+  ctx.save();
+  for (let i = start; i < end; i++) {
     const x = rand() * VW, y = rand() * VH;
-    box(x, y, 1 + rand() * 2, 1 + rand(), withAlpha(i % 3 ? ink : light, rand() * .22));
+    const w = 1 + rand() * 2, h = 1 + rand();
+    // 只有两种墨色，不必为每个点组装、解析一条 rgba 字符串。
+    ctx.globalAlpha = rand() * .22;
+    box(x, y, w, h, i % 3 ? ink : light);
   }
+  ctx.restore();
 }
 
 function paintFloor(b: Brush, scene: Scene) {
@@ -561,64 +566,44 @@ function paintVeil(b: Brush) {
   box(-PAD, -PAD, VW + PAD * 2, VH + PAD * 2, shade);
 }
 
-/** 首页仍是一整张平铺版画：纸片动画只留给战场。 */
-function paintPrint(ctx: CanvasRenderingContext2D, scene: Scene) {
+let title: HTMLCanvasElement | undefined;
+
+/** 首页直接绘制整张版画，不拆纸片层。 */
+export function titleBackdrop() {
+  if (title) return title;
+  const ctx = createBackdropContext();
+  if (!ctx) return;
+  const scene = entranceScene;
   const b = brush(ctx, scene.colors, scene.seed);
   paintWall(b);
   paintFloor(b, scene);
   scene.paint(b);
   paintGrain(b);
   paintVeil(b);
+  return (title = ctx.canvas);
 }
 
-function printBackdrop(key: string, scene: Scene) {
-  let print = prints.get(key);
-  if (!print) {
-    print = document.createElement('canvas');
-    print.width = VW; print.height = VH;
-    const ctx = print.getContext('2d', { alpha: false });
-    if (!ctx) return;
-    paintPrint(ctx, scene);
-    prints.set(key, print);
-  }
-  return print;
-}
-
-export function titleBackdrop() {
-  return printBackdrop('entrance', entranceScene);
-}
-
-function layerCanvas() {
+function layerContext() {
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('无法创建纸片层画布');
   ctx.translate(PAD, PAD);
-  return { canvas, ctx };
+  return ctx;
 }
 
-/** 给整层纸贴上纤维纹理：只落在已有像素上，透明处保持透明。 */
-function fiber(canvas: HTMLCanvasElement) {
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
+/** 仅对纸片已有的像素调光，再覆盖纤维纹理；透明处保持透明。 */
+function finishLayer(ctx: CanvasRenderingContext2D, tint?: string) {
   ctx.save();
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.resetTransform();
   ctx.globalCompositeOperation = 'source-atop';
+  if (tint) {
+    ctx.fillStyle = tint;
+    ctx.fillRect(0, 0, W, H);
+  }
   ctx.fillStyle = paperGrain(ctx);
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.restore();
-}
-
-/** 整层纸的受光或压暗：越靠前的纸片越亮，层次靠明度拉开，不只靠影子。 */
-function tint(canvas: HTMLCanvasElement, color: string) {
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  ctx.save();
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.globalCompositeOperation = 'source-atop';
-  ctx.fillStyle = color;
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillRect(0, 0, W, H);
   ctx.restore();
 }
 
@@ -627,64 +612,63 @@ function tint(canvas: HTMLCanvasElement, color: string) {
  * 每层自带投影和纸边，落版时按顺序叠进同一张画布 —— 背景是静态的，
  * 层次靠纸边、投影和层间明度交代，不靠镜头或摆动。
  */
-export function paintLayers(scene: Scene) {
-  const far = layerCanvas();
-  const bFar = brush(far.ctx, scene.colors, scene.seed);
+export function* paintLayers(scene: Scene) {
+  const far = layerContext();
+  const bFar = brush(far, scene.colors, scene.seed);
   paintWall(bFar);
-  paintGrain(bFar);
+  // 远景有上万颗墨点，每批沿用同一把画笔和随机序列；空步不参与合成。
+  const batch = 2500;
+  for (let i = 0; i < GRAIN_COUNT; i += batch) {
+    yield;
+    paintGrain(bFar, i, Math.min(i + batch, GRAIN_COUNT));
+  }
+  yield;
+  // 每张纸落版后再画下一张，避免同时保留五张全尺寸中间画布。
+  finishLayer(far, 'rgba(18,12,8,0.12)');
+  yield far.canvas;
 
-  const ground = layerCanvas();
-  const bGround = brush(ground.ctx, scene.colors, scene.seed + 101);
+  const ground = layerContext();
+  const bGround = brush(ground, scene.colors, scene.seed + 101);
   // 地面这张纸的上沿在墙上落一道影，墙和地才是两张纸。
-  const lip = ground.ctx.createLinearGradient(0, HORIZON - 24, 0, HORIZON);
+  const lip = ground.createLinearGradient(0, HORIZON - 24, 0, HORIZON);
   lip.addColorStop(0, 'rgba(18,12,8,0)');
   lip.addColorStop(1, 'rgba(18,12,8,.5)');
-  ground.ctx.fillStyle = lip;
-  ground.ctx.fillRect(-PAD, HORIZON - 24, VW + PAD * 2, 24);
+  ground.fillStyle = lip;
+  ground.fillRect(-PAD, HORIZON - 24, VW + PAD * 2, 24);
   paintFloor(bGround, scene);
+  finishLayer(ground);
+  yield ground.canvas;
 
-  const mid = layerCanvas();
-  const bMid = brush(mid.ctx, scene.colors, scene.seed + 211, 'mid');
+  const mid = layerContext();
+  const bMid = brush(mid, scene.colors, scene.seed + 211, 'mid');
   bMid.setLift(1);
   scene.paint(bMid);
+  finishLayer(mid, 'rgba(255,240,214,0.05)');
+  yield mid.canvas;
 
-  const near = layerCanvas();
-  const bNear = brush(near.ctx, scene.colors, scene.seed + 307, 'near');
+  const near = layerContext();
+  const bNear = brush(near, scene.colors, scene.seed + 307, 'near');
   bNear.setLift(1.7);
   scene.paint(bNear);
+  finishLayer(near, 'rgba(255,240,214,0.11)');
+  yield near.canvas;
 
-  const veil = layerCanvas();
-  paintVeil(brush(veil.ctx, scene.colors, scene.seed + 401));
-
-  // 远景压暗、近景提亮：纸片的前后关系先由明度交代，影子只是补足。
-  tint(far.canvas, 'rgba(18,12,8,0.12)');
-  tint(mid.canvas, 'rgba(255,240,214,0.05)');
-  tint(near.canvas, 'rgba(255,240,214,0.11)');
-  for (const layer of [far.canvas, ground.canvas, mid.canvas, near.canvas]) fiber(layer);
-  return [far.canvas, ground.canvas, mid.canvas, near.canvas, veil.canvas];
+  const veil = layerContext();
+  paintVeil(brush(veil, scene.colors, scene.seed + 401));
+  yield veil.canvas;
 }
 
-const battleCache = new Map<string, HTMLCanvasElement>();
-
-/** 战斗背景：四层纸片叠成一张静态版画。只留最近两幕，再多就白占内存。 */
-export function battleBackdrop(stage: number) {
-  const key = stageOf(stage).key;
-  const cached = battleCache.get(key);
-  if (cached) {
-    battleCache.delete(key);
-    battleCache.set(key, cached);
-    return cached;
-  }
-  const canvas = document.createElement('canvas');
-  canvas.width = VW;
-  canvas.height = VH;
-  const ctx = canvas.getContext('2d', { alpha: false });
+function* paintBattle(key: string) {
+  const ctx = createBackdropContext();
   if (!ctx) return;
   // 战场上移，墙面和陈设只平移，在脚下的空地延展地砖，保持建筑比例。
   const lift = BATTLE_LIFT, split = 600;
   for (const layer of paintLayers(scenes[key] ?? scenes.catalogue)) {
-    ctx.drawImage(layer, PAD, PAD + lift, VW, split - lift, 0, 0, VW, split - lift);
-    ctx.drawImage(layer, PAD, PAD + split, VW, VH - split, 0, split - lift, VW, VH - split + lift);
+    if (layer) {
+      ctx.drawImage(layer, PAD, PAD + lift, VW, split - lift, 0, 0, VW, split - lift);
+      ctx.drawImage(layer, PAD, PAD + split, VW, VH - split, 0, split - lift, VW, VH - split + lift);
+    }
+    yield;
   }
   const light = ctx.createLinearGradient(0, 0, 0, VH);
   light.addColorStop(0, 'rgba(18,53,76,0.53)');
@@ -692,7 +676,17 @@ export function battleBackdrop(stage: number) {
   light.addColorStop(1, 'rgba(18,23,40,0.39)');
   ctx.fillStyle = light;
   ctx.fillRect(0, 0, VW, VH);
-  battleCache.set(key, canvas);
-  while (battleCache.size > 2) battleCache.delete(battleCache.keys().next().value as string);
-  return canvas;
+  return ctx.canvas;
+}
+
+/** 只留最近两幕，正在落版的画布也计入上限。 */
+const battleCache = new Map<string, ReturnType<typeof stagedCanvas>>();
+
+export function battleBackdrop(stage: number) {
+  const key = stageOf(stage).key;
+  const print = battleCache.get(key) ?? stagedCanvas(paintBattle(key));
+  battleCache.delete(key);
+  battleCache.set(key, print);
+  if (battleCache.size > 2) battleCache.delete(battleCache.keys().next().value as string);
+  return print;
 }

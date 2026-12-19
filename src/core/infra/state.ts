@@ -1,34 +1,36 @@
 import { BAL } from '../model/data';
 import type { GameState, Panel } from '../model/types';
 
-/**
- * 一局（或标题页）的完整默认状态。**全量**返回 `GameState`：以后给 `GameState`
- * 加字段，这里会编译报错，逼着把“新局 / 续档 / 回标题”的初始化一起想清楚。
- *
- * 战斗内部的重置仍然走 `resetBattleFields()` / `resetTurnState()`；这个函数只在
- * 新局、读档、回标题这种“整份换掉”的时机调用。
- */
+/** 每个时长只声明一次默认值；新局、读档和局部重置共用，集合不跨局复用。 */
+function turnFields() {
+  return {
+    stamina: BAL.staminaPerTurn, selected: [], combo: null, studyAskedThisTurn: new Set<string>(),
+    okThisTurn: 0, topOkTopic: null, answerDrawsThisTurn: 0,
+    drawnThisTurn: 0, strikesThisTurn: 0, selfPaidThisTurn: 0, edge: 0, cardsThisTurn: 0,
+  } satisfies Partial<GameState>;
+}
+
+/** 蓄势、出牌历史、跨回合格挡与限次宝物只在换场时清空。 */
+function battleFields() {
+  return {
+    ...turnFields(),
+    turn: 1, enemy: null, draw: [], discard: [], hand: [], spentCards: [], qLeft: [],
+    panel: { k: 'none' }, pending: null, pendingCost: 0, pendingHeal: 0, busy: false,
+    nextBoost: null, cardPlays: {}, carryBlock: 0, drawCut: 0, onceUsed: {},
+    drawnThisBattle: 0, selfPaidThisBattle: 0,
+  } satisfies Partial<GameState>;
+}
+
+/** 整局的权威初值；断点只恢复需要跨节点保留的字段。 */
 export function newRunState(): GameState {
   return {
+    ...battleFields(),
     screen: 'title', mode: null, stage: 1, legacyStages: 0, stageTopic: '', practice: null, endless: null,
-    panel: { k: 'none' }, deck: [], powers: [],
-    hp: BAL.baseHp, maxHp: BAL.baseHp, gold: BAL.economy.start, block: 0, stamina: BAL.staminaPerTurn,
-    selected: [], combo: null, spentCards: [],
-    studyAskedThisTurn: new Set(), studyTurnBlocked: false,
-    turn: 1, enemy: null, draw: [], discard: [], hand: [],
+    deck: [], powers: [], hp: BAL.baseHp, maxHp: BAL.baseHp, gold: BAL.economy.start, block: 0,
     map: [], pos: null, node: null, seen: {}, eventsSeen: [],
-    qLeft: [], qPicked: {}, topics: [], runQuestions: [], runBankId: '', runId: '', runCursor: 0, qAnswered: {}, qSolved: {},
-    runAnswers: [],
-    topicWrong: {}, okThisTurn: 0, topOkTopic: null,
-    onceUsed: {}, onceStage: {}, onceRun: {},
-    carryBlock: 0, upGrade: 0,
-    answerDraws: 0, answerDrawsThisTurn: 0,
-    drawnThisTurn: 0, strikesThisTurn: 0, selfPaidThisTurn: 0, edge: 0,
-    drawnThisBattle: 0, selfPaidThisBattle: 0, lastBattleXp: 0,
-    cardsThisTurn: 0, cardPlays: {}, nextBoost: null,
-    drawCut: 0,
-    runOk: 0, runBad: 0, floors: 0,
-    pending: null, pendingCost: 0, pendingHeal: 0, busy: false,
+    qPicked: {}, topics: [], runQuestions: [], runBankId: '', runId: '', runCursor: 0, qAnswered: {}, qSolved: {},
+    runAnswers: [], topicWrong: {}, onceStage: {}, onceRun: {}, upGrade: 0,
+    answerDraws: 0, lastBattleXp: 0, runOk: 0, runBad: 0, floors: 0,
   };
 }
 
@@ -52,76 +54,15 @@ export function panelOf<K extends Panel['k']>(k: K): Extract<Panel, { k: K }> | 
   return p.k === k ? (p as Extract<Panel, { k: K }>) : null;
 }
 
-/** 一回合内会重置的字段集中在这里，`nextBoost` 跨回合保留。 */
 export function resetTurnState() {
-  G.okThisTurn = 0;
-  G.topOkTopic = null;
-  G.stamina = BAL.staminaPerTurn;
-  G.selected = [];
-  G.combo = null;
-  G.studyAskedThisTurn.clear();
-  G.studyTurnBlocked = false;
-  G.answerDrawsThisTurn = 0;
-  G.drawnThisTurn = 0;
-  G.strikesThisTurn = 0;
-  G.selfPaidThisTurn = 0;
-  G.edge = 0;
-  G.cardsThisTurn = 0;
+  Object.assign(G, turnFields());
 }
 
-/**
- * 进入下一场 / 过幕 / 开局 / 续档前要清的场次字段。`deck`、血量和这一局牌组不在这里。
- * 所有“开新场”的路径都应该先过它，避免下一场还带着上一场的题池。
- * 它只碰 `G`，所以放在 infra：combat / journey 都从这里取，不再各写一份清单。
- */
 export function resetBattleFields() {
-  G.enemy = null;
-  G.panel = { k: 'none' };
-  G.pending = null;
-  G.busy = false;
-  G.turn = 1;
-  G.draw = [];
-  G.discard = [];
-  G.hand = [];
-  G.cardPlays = {};
-  G.nextBoost = null;
-  G.drawnThisBattle = 0;
-  G.selfPaidThisBattle = 0;
-  resetTurnState();
-  G.spentCards = [];
-  G.drawCut = 0;
-  // 索引贴/事件留下的跨回合或跨节点残账不能带进下一场。
-  G.carryBlock = 0;
-  G.pendingCost = 0;
-  G.pendingHeal = 0;
-  G.qLeft = [];
+  Object.assign(G, battleFields());
 }
 
-/** 本局错得最多的主题，只算一次。 */
-export function topTopic(): string | null {
-  let best: string | null = null;
-  let n = 0;
-  for (const t in G.topicWrong) if (G.topicWrong[t] > n) { n = G.topicWrong[t]; best = t; }
-  return best;
-}
-
-/** 免死钩子；infra 位于依赖链底部，规则由 `cards/powers.ts` 注册进来。 */
-type DeathGuard = () => boolean;
-
-let deathGuard: DeathGuard | null = null;
-
-export function setDeathGuard(fn: DeathGuard) {
-  deathGuard = fn;
-}
-
-/** 战斗胜负的唯一判定点。 */
-export function checkPending() {
-  if (!G.enemy) return;
-  // 无尽测试没有「带着零血开下一场」的胜利；同归于尽也要结束。
-  if (G.endless && G.hp <= 0) { G.pending = 'dead'; return; }
-  if (G.enemy.hp <= 0) G.pending = G.node && G.node.type === 'boss' ? 'win' : 'clear';
-  else if (G.hp <= 0) {
-    if (deathGuard?.()) return;
-    G.pending = 'dead';
-  }
+/** 首领结算后、发放下一幕的宝物前重置；保留战场供奖励面板展示。 */
+export function clearStageOnce() {
+  G.onceStage = {};
 }

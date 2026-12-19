@@ -5,9 +5,10 @@ import { resumeRun } from '../src/core/journey/save';
 import { initBank, sourceBank, useBank } from '../src/core/library/bank';
 import { questionId } from '../src/core/library/parse';
 import { setServiceBase } from '../src/core/library/remote';
-import { bankProgress, isRetired, neverAnswered } from '../src/core/library/stage';
+import { bankProgress, isRetired, neverAnswered, practiceRows, studyTopicLabel, studyTurn } from '../src/core/library/stage';
 import { clearQuestionMemory, initStudyMemory, pendingAnswerEvents, questionProgress, recordAnswer, rightCount, studySnapshot, wrongCount } from '../src/core/library/stagemem';
-import { isReviewDue } from '../src/core/library/draw';
+import { hasMastered } from '../src/core/library/draw';
+import cycles from '../tests/fixtures/study-cycles.json';
 
 const saved = new Map<string, string>();
 Object.defineProperty(globalThis, 'localStorage', { value: {
@@ -23,7 +24,9 @@ saved.set('cognirogue.answers.pending.v2', JSON.stringify([old, { ...old, id: 'o
 saved.set('cognirogue.stage-memory.v2', JSON.stringify({ [topic]: {
   ok: 99, bad: 0, q: { [qid]: { ok: 99, bad: 0, attempts: [1] } },
 } }));
+const cycleTopic = '周期对照';
 const ledger = [
+  ...cycles.flatMap(row => row.events.map(event => ({ ...event, bankId: bankB, topic: cycleTopic, qid: row.qid }))),
   old,
   { ...old, id: 'same', bankId: bankB, right: false },
   { ...old, id: 'reset-b', bankId: bankB, type: 'reset' },
@@ -52,6 +55,14 @@ assert.equal(bankProgress().mastered, 1);
 backToTitle();
 assert((await useBank(bankB)).ok);
 assert.equal(bankProgress().mastered, 0);
+sourceBank().agentQuestions = { [cycleTopic]: Object.fromEntries(cycles.map(row => [row.qid, row.use])) };
+for (const { qid, now, expected } of cycles) {
+  const progress = questionProgress(cycleTopic, qid, bankB, now);
+  assert(progress, qid);
+  assert.equal(hasMastered(progress), expected !== 'active', qid);
+  assert.equal(progress.returnsAt != null, expected === 'cooling', qid);
+}
+delete sourceBank().agentQuestions;
 const qb = sourceBank().byTopic[topic][0];
 assert.equal(qb.qid, qa.qid);
 assert.notEqual(qb.answer, qa.answer);
@@ -65,6 +76,10 @@ assert(startStudy() && G.runBankId === bankB);
 recordAnswer({ stageTopic: topic, qid, right: false, choice: 1 });
 assert.equal(wrongCount(topic, qid, bankB), 1);
 assert.equal(wrongCount(topic, qid, bankA), 0);
+const sample = [{ ...qb, qid: 'new-1' }, qb, { ...qb, qid: 'new-2' }];
+assert.deepEqual(practiceRows(sample, bankB).map(row => row.q.qid), [qid, 'new-1', 'new-2']);
+assert.deepEqual(practiceRows(sample, bankA).map(row => row.q.qid), ['new-1', 'new-2', qid]);
+assert.equal(sample[1], qb, '浏览进度不改变题库原序');
 const fallback = JSON.parse(saved.get('cognirogue.study-recovery.v3')!);
 assert.equal(fallback.memory[bankA][topic].q[qid].ok, 3);
 assert.equal(fallback.legacy.topics[topic].q[qid].ok, 99, 'unattributable legacy aggregate is preserved but not applied');
@@ -100,14 +115,21 @@ try {
   const uses: NonNullable<ReturnType<typeof sourceBank>['agentQuestions']>[string] = {};
   sourceBank().agentQuestions = { [topic]: uses };
   for (let i = 0; i < 3; i++) submit(true);
-  assert(isRetired(qb, bankB) && !isReviewDue(questionProgress(topic, qid, bankB), now + 10 * day));
+  assert(isRetired(qb, bankB));
+  assert.equal(studyTurn(now + 10 * day).kind, 'direct', 'agent questions never fall back to scheduled reviews');
   const resetId = progress().resetId;
   const dueAt = now + day;
   uses[qid] = { dueAt, step: 0, resetId };
   now = dueAt - 1;
   assert(isRetired(qb, bankB));
+  assert.deepEqual(studyTurn(), { kind: 'direct', until: dueAt });
+  assert.equal(studyTopicLabel(), '常规题已通过');
+  assert.equal(bankProgress().mastered, 1);
   now = dueAt;
+  assert.equal(studyTurn().question, G.runQuestions[0], 'cooldown expiry invalidates the draw decision without an answer');
+  assert.equal(bankProgress().mastered, 0);
   assert(!isRetired(qb, bankB) && rightCount(topic, qid, bankB) === 3);
+  assert.equal(studyTopicLabel(), '全库复练');
   submit(false);
   for (let i = 0; i < 3; i++) submit(true);
   assert(!isRetired(qb, bankB), 'current cycle is 3 correct and 1 wrong');

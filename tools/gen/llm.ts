@@ -18,23 +18,25 @@ export interface LlmConfig {
   timeoutMs?: number;
   /** 首次请求之外的重试次数。 */
   retries?: number;
-  /** 默认要求 JSON；二元审核响应设为 false，只接受模型原始文本。 */
-  jsonMode?: boolean;
   /** 打印每次调用的 token 用量，方便看账。 */
   verbose?: boolean;
 }
 
+export type ToolCall = { id: string; name: string; arguments: string };
+export type ToolMessage = { role: 'user' | 'assistant' | 'tool'; content: string; toolCallId?: string; calls?: ToolCall[] };
+
 /** 生成层只认这个接口：自检可以塞一个假的进来，不需要网络。 */
 export interface Llm {
-  ask(system: string, user: string): Promise<string>;
+  /** 调用方给出请求默认值；客户端显式指定的超时和重试次数优先。 */
+  ask(system: string, user: string, defaults?: { format?: 'json' | 'text'; timeoutMs?: number; retries?: number }): Promise<string>;
   tool?(system: string,
-    messages: Array<{ role: 'user' | 'assistant' | 'tool'; content: string; toolCallId?: string; calls?: Array<{ id: string; name: string; arguments: string }> }>,
+    messages: ToolMessage[],
     tools: Array<{ name: string; description: string; parameters: unknown }>,
-  ): Promise<{ text: string; calls: Array<{ id: string; name: string; arguments: string }> }>;
+  ): Promise<{ text: string; calls: ToolCall[] }>;
 }
 
 type Usage = { prompt_tokens?: number; completion_tokens?: number };
-type Reply = { text: string; usage?: Usage; toolCalls?: Array<{ id: string; name: string; arguments: string }> };
+type Reply = { text: string; usage?: Usage; toolCalls?: ToolCall[] };
 type ProviderError = { message?: string; code?: string | number; type?: string };
 
 type ToolDelta = { index: number; id?: string; function?: { name?: string; arguments?: string } };
@@ -272,12 +274,11 @@ function modelAttempt(cfg: LlmConfig, retry: number, requestMode: number, tools:
 
 export function openAiLlm(cfg: LlmConfig): Llm {
   const url = cfg.baseUrl.replace(/\/+$/, '') + '/chat/completions';
-  const retries = cfg.retries ?? 3;
   const toolRetries = cfg.retries ?? 1;
-  const timeoutMs = cfg.timeoutMs ?? 180_000;
+  const defaultTimeout = 180_000;
   // 缓存服务商对 SSE 用量参数的兼容性，后续 JIT 回合直接使用。
   let toolMode: 1 | 2 = 2;
-  const toolAttempt = async (system: string, messages: Array<{ role: 'user' | 'assistant' | 'tool'; content: string; toolCallId?: string; calls?: Array<{ id: string; name: string; arguments: string }> }>, tools: Array<{ name: string; description: string; parameters: unknown }>, retry: number) => {
+  const toolAttempt = async (system: string, messages: ToolMessage[], tools: Array<{ name: string; description: string; parameters: unknown }>, retry: number) => {
     const requestMessages = [{ role: 'system', content: system }, ...messages.map((m) => m.role === 'tool'
       ? { role: 'tool', tool_call_id: m.toolCallId, content: m.content }
       : m.role === 'assistant' && m.calls
@@ -291,7 +292,7 @@ export function openAiLlm(cfg: LlmConfig): Llm {
       const body = { model: cfg.model, stream: true, ...(toolMode === 2 ? { stream_options: { include_usage: true } } : {}),
         temperature: 0.2, messages: requestMessages, tools: toolDefs, tool_choice: 'auto' };
       observation = modelAttempt(cfg, retry, toolMode, true, body);
-      signal = AbortSignal.timeout(timeoutMs);
+      signal = AbortSignal.timeout(cfg.timeoutMs ?? defaultTimeout);
       try {
         response = await fetch(url, {
           method: 'POST',
@@ -369,7 +370,9 @@ export function openAiLlm(cfg: LlmConfig): Llm {
   };
 
   return {
-    async ask(system, user) {
+    async ask(system, user, defaults = {}) {
+      const retries = cfg.retries ?? defaults.retries ?? 3;
+      const timeoutMs = cfg.timeoutMs ?? defaults.timeoutMs ?? defaultTimeout;
       const failures: AttemptFailure[] = [];
       for (let attempt = 0; attempt <= retries; attempt++) {
         if (attempt > 0) {
@@ -383,7 +386,7 @@ export function openAiLlm(cfg: LlmConfig): Llm {
           model: cfg.model,
           messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
           temperature: 0.2,
-          ...(cfg.jsonMode === false ? {} : { response_format: { type: 'json_object' } }),
+          ...(defaults.format === 'text' ? {} : { response_format: { type: 'json_object' } }),
         };
         const observation = modelAttempt(cfg, attempt, 0, false, body);
         const record = (failure: AttemptDetails, status?: number) => {
@@ -457,17 +460,6 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): LlmConfig {
     baseUrl: env.GEN_BASE_URL ?? 'https://api.deepseek.com',
     model: env.GEN_MODEL ?? 'deepseek-chat',
     verbose: env.GEN_VERBOSE === '1',
-  };
-}
-
-/** 审核配置可单独覆盖；未填写的字段回退到生成模型，确保默认可用且仍执行审核。 */
-export function reviewConfigFromEnv(env: NodeJS.ProcessEnv = process.env): LlmConfig {
-  return {
-    apiKey: env.REVIEW_API_KEY?.trim() || env.GEN_API_KEY?.trim() || env.OPENAI_API_KEY?.trim() || '',
-    baseUrl: env.REVIEW_BASE_URL?.trim() || env.GEN_BASE_URL?.trim() || 'https://api.deepseek.com',
-    model: env.REVIEW_MODEL?.trim() || env.GEN_MODEL?.trim() || 'deepseek-chat',
-    jsonMode: false,
-    verbose: env.REVIEW_VERBOSE === '1',
   };
 }
 

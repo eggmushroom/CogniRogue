@@ -4,7 +4,14 @@ import { grantBlock, setBlock } from '../infra/write';
 import { shuffle } from '../infra/util';
 import type { CardId } from '../model/types';
 import { defOf, JUNK_ID } from '../cards/registry';
-import { onceThisFight, rulesOf } from '../cards/powers';
+import { usePower } from '../cards/charges';
+import { rulesOf } from '../cards/powers';
+
+/** 选牌、提交和结束回合共用规则许可；动画是否落位由界面判断。 */
+export function canPlanTurn() {
+  return G.screen === 'battle' && !!G.enemy && G.panel.k === 'none'
+    && !G.busy && !G.pending && !G.combo;
+}
 
 /**
  * combat/deck：牌堆循环与回合开始。
@@ -74,7 +81,7 @@ function reshuffle() {
   // 这条守卫写在这里，任何新增的调用点都不可能提前把弃牌堆搬回抽牌堆。
   if (G.draw.length || !G.discard.length) return;
   // 毡垫：第一次洗牌前剔掉杂念；弃牌堆没有杂念时不消耗这次机会。
-  if (G.discard.some((id) => id === JUNK_ID) && onceThisFight('felt')) {
+  if (G.discard.some((id) => id === JUNK_ID) && usePower('felt')) {
     let n = 0;
     G.discard = G.discard.filter((id) => {
       if (id !== JUNK_ID || n >= BAL.feltJunk) return true;
@@ -91,7 +98,7 @@ function reshuffle() {
   }
 }
 
-export function drawTo(n: number) {
+function drawTo(n: number) {
   drawCards(Math.max(0, n - G.hand.length));
 }
 

@@ -1,16 +1,24 @@
-import type { PracticeRun, Question } from '../model/types';
+import type { CardId, PracticeRun, Question } from '../model/types';
+import { BAL } from '../model/data';
 import { G } from '../infra/state';
 import { shuffle } from '../infra/util';
-import { battleQuestionCount } from '../cards/ask';
-import { nextQuestions, runPool } from '../library/stage';
-import { questionProgress } from '../library/stagemem';
-import { drawReviewQuestion, drawStudyQuestion, drawTestQuestion, isStudyTurnBlocked } from '../library/draw';
+import { defOf } from '../cards/registry';
+import { cardKind } from '../cards/kinds';
+import { nextQuestions, runPool, studyTurn } from '../library/stage';
+import { drawReviewQuestion, drawTestQuestion } from '../library/draw';
 
 /**
  * 战斗只负责从本局题池取题和记账。学习、复习、测试怎么选题由 library/draw 决定；
  * 旧挑战仍在开战时预取。
  */
 export const MAX_PICK_PER_RUN = 3;
+
+/** 按牌组中的可出手牌数量预抽题，另留余量给答错或重复出牌。 */
+export function battleQuestionCount(deck: CardId[]): number {
+  const playable = deck.filter((id) => cardKind(defOf(id)) !== 'junk').length;
+  const n = Math.round((playable * BAL.qPer) / BAL.qOf) + BAL.qPad;
+  return Math.max(6, Math.min(20, n));
+}
 
 /**
  * 开战抽题：题量由牌组算（battleQuestionCount），从临时题库的队列里依次取。
@@ -75,26 +83,17 @@ function takeTestQuestion(): Question | null {
   return question;
 }
 
-/** 作答后更新回合门槛，不让渲染循环反复遍历题库。 */
-export function refreshStudyTurnAvailability() {
-  G.studyTurnBlocked = isStudyTurnBlocked(runPool(), G.studyAskedThisTurn, questionProgress,
-    { now: Date.now(), answered: G.runOk + G.runBad });
-}
-
 function takePracticeQuestion(practice: PracticeRun): Question | null {
-  const history = { battle: practice.battle, lastAsked: practice.lastAsked, picked: G.qPicked };
   let q: Question | undefined;
   if (practice.study) {
-    q = drawStudyQuestion(runPool(), {
-      ...history, lastQuestion: practice.lastQuestion, answered: G.runOk + G.runBad,
-      askedThisTurn: G.studyAskedThisTurn, progressOf: questionProgress, now: Date.now(),
-    });
-    if (!q) { refreshStudyTurnAvailability(); return null; }
+    q = studyTurn().question;
+    if (!q) return null;
     practice.lastQuestion = q.qid;
     G.studyAskedThisTurn.add(q.qid);
   } else {
     const draw = drawReviewQuestion(runPool(), {
-      ...history, cursor: G.runCursor, solved: G.qSolved, repeatLimit: MAX_PICK_PER_RUN,
+      battle: practice.battle, lastAsked: practice.lastAsked, picked: G.qPicked,
+      cursor: G.runCursor, solved: G.qSolved, repeatLimit: MAX_PICK_PER_RUN,
     });
     if (!draw) return null;
     q = draw.question;

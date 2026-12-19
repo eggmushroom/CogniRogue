@@ -1,4 +1,6 @@
-import type { Question, ReviewGroups } from '../../core/model';
+import { G } from '../../core/infra';
+import type { Panel, Question, ReviewGroups } from '../../core/model';
+import { panelExit } from '../navigation';
 import { viewport } from '../../gfx/canvas';
 import { drawMarkdown, layoutMarkdown } from '../../gfx/markdown';
 import { ARCHIVE, C, CARD_PAPER, FONT_NUM } from '../../gfx/theme';
@@ -120,6 +122,13 @@ function drawQuestionDetail(record: ReviewEntry, { question, missing, retry }: Q
   }
   view.restore();
   overflowAffordance(view, left, width, { fill: ARCHIVE.panel });
+}
+
+export function drawRunAnswerReview(panel: Extract<Panel, { k: 'answer-review' }>) {
+  const partial = G.runAnswers.length < G.runOk + G.runBad;
+  return drawAnswerReview(panel, partial ? '本局作答 · 旧存档明细不完整' : '本局作答',
+    () => panelExit()?.run(), ({ qid }) => ({ question: G.runQuestions.find(q => q.qid === qid) }),
+    '旧存档未保留作答明细，继续答题后可在此查看。');
 }
 
 export function drawAnswerReview<T extends ReviewEntry>(

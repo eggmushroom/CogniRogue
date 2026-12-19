@@ -6,8 +6,7 @@
  * 所以这里只收结构化数据，纹理由代码生成；生成的文本再喂回同一个解析器
  * 复验一遍 —— **模型写内容，代码保证格式**。
  */
-import { parseQuestionBank } from '../../src/core/library';
-import { topicHeading } from '../../src/core/library/parse';
+import { hash32, parseQuestionBank, topicHeading } from '../../src/core/library/parse';
 import type { Question } from '../../src/core/model';
 import { closesFence, codeFence } from '../../src/core/library/markdown';
 import type { KnowledgeTarget, PassedQuestionCycle } from './memory';
@@ -30,6 +29,23 @@ export interface GenQuestion {
   sectionIds?: string[];
   /** 本题明确使用的已通过旧题及其作答轮次。 */
   agentOrigin?: PassedQuestionCycle & { qid: string };
+}
+
+export type QuestionDraft = Pick<GenQuestion, 'stem' | 'options' | 'answer' | 'explain' | 'noShuffle'>;
+
+// Keep field order stable: existing revisions use this serialization as their ID seed.
+function content({ stem, options, answer, explain, noShuffle }: QuestionDraft) {
+  return { stem, options, answer, explain: explain ?? '', noShuffle: !!noShuffle };
+}
+
+function sameContent(a: QuestionDraft, b: QuestionDraft): boolean {
+  return JSON.stringify(content(a)) === JSON.stringify(content(b));
+}
+
+export function reviseQuestion(before: GenQuestion, draft?: QuestionDraft, seed = before.qid): GenQuestion {
+  if (!draft || sameContent(before, draft)) return { ...before };
+  const next = content(draft);
+  return { ...before, ...next, qid: `q_${hash32(JSON.stringify([seed, next]))}` };
 }
 
 export interface GenTopic {
@@ -126,8 +142,6 @@ export interface PackCheck {
   ok: boolean;
   /** 解析器报的格式问题，带行号。 */
   issues: string[];
-  /** 每题一道，按 `qid` 索引：题号 → 题干，用来发现单题 ID 重复。 */
-  byQid: Record<string, string>;
   count: number;
 }
 
@@ -137,22 +151,22 @@ export interface PackCheck {
  * 这是整条链路的质量闸门 —— 生成器没有第二套格式定义，
  * 所以"能过 parse.ts"就等于"游戏里一定能载入"。
  */
-export function checkPack(text: string): PackCheck {
+export function checkPack(text: string, expected: GenTopic[] = []): PackCheck {
   const bank = parseQuestionBank(text);
-  const byQid: Record<string, string> = {};
-  let count = 0;
-  for (const topic of Object.keys(bank.byTopic)) {
-    for (const q of bank.byTopic[topic]) {
-      byQid[q.qid] = q.q;
-      count += 1;
+  const parsed = new Map<string, Question>();
+  for (const questions of Object.values(bank.byTopic)) {
+    for (const q of questions) parsed.set(q.qid, q);
+  }
+  for (const { topic, topicId, questions } of expected) {
+    for (const question of questions) {
+      const saved = parsed.get(question.qid);
+      if (!saved || saved.topic !== (topicId ?? topic) || (saved.knowledgeId ?? '') !== question.knowledgeId
+          || !!saved.disabled !== !!question.disabled || !sameContent({ ...saved, stem: saved.q }, question)) {
+        bank.issues.push(`题目 ${question.qid} 的内容无法按题库格式保存。`);
+      }
     }
   }
-  return { ok: bank.issues.length === 0, issues: bank.issues, byQid, count };
-}
-
-/** 便于把解析结果按主题摊平，做"该出的题都出出来了"这类比对。 */
-export function countByTopic(text: string): Record<string, Question[]> {
-  return parseQuestionBank(text).byTopic;
+  return { ok: bank.issues.length === 0, issues: bank.issues, count: parsed.size };
 }
 
 /**

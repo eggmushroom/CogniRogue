@@ -3,7 +3,9 @@ import { openStudyStore, restoreAnswerRecord } from '../infra/study-store';
 import type { AnswerRecord, AnswerRecordBase, BankMemory, LegacyStudyMemory, StageMemEntry, StudyRecovery, StudyState, StudyStore, TopicMemory } from '../infra/study-store';
 import { G } from '../infra/state';
 import { activeBankId, bankSnapshot } from './bank';
-import { hasMastered } from './draw';
+import { hasMastered, regularMargin } from './draw';
+import { reviewSchedule } from '../model/study';
+import rules from '../model/study-rules.json';
 import { BAL } from '../model/data';
 import { remoteProgressEvents, type ProgressEvent } from './remote';
 
@@ -11,13 +13,10 @@ const ANSWERS_KEY = 'cognirogue.answers.pending.v2';
 const MEMORY_KEY = 'cognirogue.stage-memory.v2';
 const RECOVERY_KEY = 'cognirogue.study-recovery.v3';
 
-export const ANSWER_RUN_LIMIT = 50;
+export const ANSWER_RUN_LIMIT = rules.answerRunLimit;
 
 type Attempt = Extract<AnswerRecord, { type: 'answer' }>;
 type NewAnswerRecord = Omit<Attempt, 'id' | 'archived'> | (Omit<AnswerRecordBase, 'id' | 'archived'> & { type: 'reset' });
-
-const REVIEW_DAYS = [1, 3, 7] as const;
-const DAY_MS = 86_400_000;
 
 let history: AnswerRecord[] = [];
 let memoryByBank: BankMemory = Object.create(null);
@@ -140,6 +139,17 @@ function applyRecord(record: AnswerRecord | ProgressEvent) {
   }
   const stat = e.q[record.qid];
   const wasMastered = hasMastered(stat);
+  // The default cycle only includes regular attempts without a cycle timestamp.
+  // Keep lifetime totals for statistics, even for early, stale and review attempts.
+  if (record.cycleAt != null || stat.regularMargin != null || stat.regularCycle) {
+    stat.regularMargin ??= regularMargin(stat);
+    if (stat.regularCycle) {
+      const { at, margin } = stat.regularCycle;
+      (stat.cycleMargins ??= {})[at] ??= margin;
+      delete stat.regularCycle;
+    }
+    if (!record.review && record.cycleAt == null) stat.regularMargin += right ? 1 : -1;
+  }
   stat[field] += 1;
   if (record.review) {
     if (right) stat.reviewOk = (stat.reviewOk ?? 0) + 1;
@@ -148,18 +158,18 @@ function applyRecord(record: AnswerRecord | ProgressEvent) {
   if (record.choice != null) stat.attempts.push(record.choice);
   stat.lastRight = right;
   if (record.cycleAt != null) {
-    if (stat.regularCycle?.at !== record.cycleAt) stat.regularCycle = { at: record.cycleAt, margin: 0 };
-    if (!record.review) stat.regularCycle.margin += right ? 1 : -1;
+    if (!record.review && record.answeredAt != null && record.answeredAt >= record.cycleAt) {
+      const margins = stat.cycleMargins ??= {};
+      margins[record.cycleAt] = (margins[record.cycleAt] ?? 0) + (right ? 1 : -1);
+    }
     return;
   }
   const at = record.answeredAt;
-  if (at != null && hasMastered(stat)) {
-    if (!wasMastered) stat.reviewStep = 0;
-    else if (record.review && at >= (stat.reviewDueAt ?? 0)) {
-      stat.reviewStep = right ? Math.min((stat.reviewStep ?? 0) + 1, REVIEW_DAYS.length - 1) : 0;
-    } else return;
-    stat.reviewDueAt = at + REVIEW_DAYS[stat.reviewStep]! * DAY_MS;
-  }
+  if (at == null || !hasMastered(stat)) return;
+  if (wasMastered && (!record.review || at < (stat.reviewDueAt ?? 0))) return;
+  const next = reviewSchedule(at, wasMastered && right ? stat.reviewStep ?? 0 : -1);
+  stat.reviewStep = next.step;
+  stat.reviewDueAt = next.dueAt;
 }
 
 export const runMemoryBank = (): string => G.runBankId || activeBankId();
@@ -281,7 +291,7 @@ export function recordAnswer(a: Pick<Attempt, 'qid' | 'right' | 'choice' | 'opti
 
 /** 只读掌握记录，不为没答过的题创建空条目。 */
 export function questionProgress(topic: string, qid: string, bankId = runMemoryBank(), now = Date.now()):
-  (StageMemEntry['q'][string] & { regularMargin?: number; cycleAt?: number }) | undefined {
+  (StageMemEntry['q'][string] & { returnsAt?: number; cycleAt?: number }) | undefined {
   const questions = readStageMemory(topic, bankId)?.q;
   const stat = questions && Object.hasOwn(questions, qid) ? questions[qid] : undefined;
   if (!stat || !stat.ok && !stat.bad) return undefined;
@@ -289,11 +299,11 @@ export function questionProgress(topic: string, qid: string, bankId = runMemoryB
   if (!topics || !Object.hasOwn(topics, topic)) return stat;
   const uses = topics[topic];
   const use = Object.hasOwn(uses, qid) ? uses[qid] : undefined;
-  if (!use || (stat.resetId !== undefined && stat.resetId !== use.resetId)) {
+  if (!use || stat.resetId !== use.resetId) {
     return { ...stat, reviewDueAt: Infinity };
   }
-  if (now < use.dueAt) return { ...stat, regularMargin: BAL.retireAt, reviewDueAt: Infinity };
-  return { ...stat, regularMargin: stat.regularCycle?.at === use.dueAt ? stat.regularCycle.margin : 0,
+  if (now < use.dueAt) return { ...stat, regularMargin: BAL.retireAt, returnsAt: use.dueAt, reviewDueAt: Infinity };
+  return { ...stat, regularMargin: stat.cycleMargins?.[use.dueAt] ?? (stat.regularCycle?.at === use.dueAt ? stat.regularCycle.margin : 0),
     cycleAt: use.dueAt, reviewDueAt: Infinity };
 }
 
@@ -326,7 +336,7 @@ export function clearQuestionMemory(bankId: string, topic: string, qid: string):
  * 服务可用时答题事件会同步到本机；离线生成仍可通过这份快照导入历史。
  * 形状和存档不同：存档是断点，这是给生成器读的数据。
  */
-export interface StudySnapshot {
+interface StudySnapshot {
   /** 快照版本。生成工具只认这个数，换格式就抬它。 */
   v: 2;
   /** 主题 → 累计对错 + 每道题的累计对错与原题选项作答序列（1-based）。 */

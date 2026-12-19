@@ -63,9 +63,6 @@ export function devJump() {
     return;
   }
   if (d === 'deck') { startRun(); G.panel = { k: 'deck' }; return; }
-  // 精炼选牌面板：每份副本各一格，卡面写的是"选完之后的数值"。
-  // 专门留一个入口，是因为这张面板的版式最容易在改动里悄悄退回去
-  //（去重、格子数、预览数值），而它正好是玩家报过"看不到效果"的那一屏。
   if (d === 'refine') { startRun(); openCardPick('up'); return; }
   if (d === 'pack') { startRun(); G.panel = { k: 'pack', msg: '', ok: true }; return; }
   if (d === 'help') { startRun(); G.panel = { k: 'help' }; return; }
@@ -135,7 +132,7 @@ export function devJump() {
     return;
   }
   // 同一手牌可试叠盾转伤、抽牌，以及翻倍叠加额外打击。
-  if (d === 'orders' || d === 'synergy') {
+  if (d === 'synergy') {
     G.hand = ['c93', 'c84', 'c85', 'c97', 'c94', 'c92'];
     Object.assign(G.enemy!, { maxHp: 999, hp: 999, block: 0, mech: undefined });
     G.block = 0;

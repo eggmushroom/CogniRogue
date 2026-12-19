@@ -1,4 +1,4 @@
-import { BACKDROP_PAD, VH, VW } from './canvas';
+import { BACKDROP_PAD, createBackdropContext, VH, VW } from './canvas';
 import { paintLayers } from './stage-backdrop';
 import type { Scene as StageScene } from './stage-backdrop';
 import { withAlpha } from './theme';
@@ -28,19 +28,18 @@ export function stopBackdrop(kind: StopScene) {
   const cached = cache.get(kind);
   if (cached) return cached;
 
-  const canvas = document.createElement('canvas');
-  canvas.width = VW;
-  canvas.height = VH;
-  const ctx = canvas.getContext('2d', { alpha: false });
+  const ctx = createBackdropContext();
   if (!ctx) return;
-  for (const layer of paintLayers(rooms[kind])) ctx.drawImage(layer, -BACKDROP_PAD, -BACKDROP_PAD);
+  for (const layer of paintLayers(rooms[kind])) {
+    if (layer) ctx.drawImage(layer, -BACKDROP_PAD, -BACKDROP_PAD);
+  }
   const light = ctx.createLinearGradient(0, 0, VW, VH);
   light.addColorStop(0, { rest: '#cf572443', shop: '#12615654' }[kind]);
   light.addColorStop(1, { rest: '#ffba4829', shop: '#ddb14622' }[kind]);
   ctx.fillStyle = light;
   ctx.fillRect(0, 0, VW, VH);
-  cache.set(kind, canvas);
-  return canvas;
+  cache.set(kind, ctx.canvas);
+  return ctx.canvas;
 }
 
 function paintRestRoom(b: RoomBrush) {

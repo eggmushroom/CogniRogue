@@ -4,7 +4,7 @@ import { ackCardGet, browseShop, cancelPreview, leaveShop } from '../core/journe
 import type { ExitAction } from './exit-control';
 import { backInLibrary, cancelBankDeletion } from './packio';
 import { cancelDocumentAction, closePlan } from './plangen';
-import { closeDisplaySettings, closeModelForm } from './settings';
+import { backInSettings } from './settings';
 
 const back = (run: () => void): ExitAction => ({ kind: 'back', run });
 const close = (run: () => void): ExitAction => ({ kind: 'close', run });
@@ -17,8 +17,7 @@ export function panelExit(): ExitAction | null {
       if (p.deletion) return p.deletion.pending ? null : back(cancelBankDeletion);
       return p.page ? back(backInLibrary) : close(cancelPanel);
     case 'plan': return back(p.data.confirmAction ? cancelDocumentAction : closePlan);
-    case 'settings': return p.shortcuts ? back(() => { p.shortcuts = undefined; })
-      : p.display ? back(closeDisplaySettings) : p.form ? back(closeModelForm) : close(cancelPanel);
+    case 'settings': return p.shortcuts || p.display || p.form ? back(backInSettings) : close(cancelPanel);
     case 'help': {
       const parent = p.fromSettings;
       return parent ? back(() => { G.panel = { k: 'settings', ...parent }; }) : close(cancelPanel);

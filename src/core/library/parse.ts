@@ -1,3 +1,4 @@
+import { isDocumentTopic } from '../model/study';
 import type { Question, QuestionBank } from '../model/types';
 import { closesFence, codeFence } from './markdown';
 
@@ -28,8 +29,8 @@ import { closesFence, codeFence } from './markdown';
  * 卡面在 `cards/catalog.ts`，切换题库不会改变卡池。
  */
 
-export const MIN_OPTIONS = 2;
-export const MAX_OPTIONS = 4;
+const MIN_OPTIONS = 2;
+const MAX_OPTIONS = 4;
 /** 界面上给写题人的一句话格式说明。 */
 export const QUESTION_FORMAT = `每道题要有非空题干、${MIN_OPTIONS}–${MAX_OPTIONS} 个选项、= 答案字母（不能越过选项数）；选项里有「以上都对」这类依赖位置的写法时，必须写「! 固定顺序」`;
 
@@ -59,7 +60,8 @@ export const questionId = (topic: string, stem: string): string =>
 
 /** Generated packs carry an identity; hand-authored groups can still be plain headings. */
 export function topicHeading(value: string) {
-  const match = /^(.*?)\s+<!-- topic: (t_[a-f0-9]{24}) -->$/.exec(value.trim());
+  const heading = /^(.*?)\s+<!-- topic: (\S+) -->$/.exec(value.trim());
+  const match = heading && isDocumentTopic(heading[2]) ? heading : null;
   const title = (match ? match[1].trim() : value.trim()) || '未分类';
   return { id: match?.[2] ?? title, title };
 }
@@ -100,6 +102,38 @@ function push(bank: QuestionBank, topic: string, q: Question, seen: Set<string>,
   (bank.byTopic[topic] ??= []).push(q);
 }
 
+/** 答案、标记和 ID 都是单行元数据，不能继续向上一个多行字段追加文本。 */
+function readMetadata(line: string, lineNo: number, q: Question | null, issues: string[]): boolean {
+  const am = line.match(/^=\s*([A-Za-z])/);
+  if (am) {
+    if (q) q.answer = am[1].toUpperCase().charCodeAt(0) - 65;
+    else issues.push(`第 ${lineNo} 行：= 答案字母前面没有题目`);
+    return true;
+  }
+
+  if (line.startsWith('! ')) {
+    const flag = line.slice(2).trim();
+    if (flag !== '固定顺序' && flag !== '停用') {
+      issues.push(`第 ${lineNo} 行：未知标记「! ${flag}」`);
+    } else if (q) {
+      if (flag === '停用') q.disabled = true;
+      else q.noShuffle = true;
+    } else {
+      issues.push(`第 ${lineNo} 行：! 固定顺序 前面没有题目`);
+    }
+    return true;
+  }
+
+  if (line.startsWith('~') || line.startsWith('^')) {
+    const value = line.slice(1).trim();
+    if (!q || !value) issues.push(`第 ${lineNo} 行：${line[0]} 需要跟在题目后并填写 ID`);
+    else if (line.startsWith('~')) q.knowledgeId = value;
+    else q.qid = value;
+    return true;
+  }
+  return false;
+}
+
 export function parseQuestionBank(text: string, onQuestion?: (question: Question, start: number, end: number) => void): QuestionBank {
   const bank: QuestionBank = { name: '未命名题库', byTopic: Object.create(null), issues: [] };
   let topic = '未分类';
@@ -116,6 +150,11 @@ export function parseQuestionBank(text: string, onQuestion?: (question: Question
   };
 
   let lineNo = 0;
+  const startField = (value: string, indent: number, write: (line: string) => void) => {
+    fieldIndent = indent;
+    append = write;
+    openFence(value, indent, lineNo);
+  };
   const flushQ = (end = lineNo - 1) => {
     if (q) {
       q.q = q.q.trim();
@@ -173,9 +212,7 @@ export function parseQuestionBank(text: string, onQuestion?: (question: Question
       q = newQ(m ? m[2].trim() : s);
       if (topicTitle && topicTitle !== topic) q.topicTitle = topicTitle;
       const question = q;
-      fieldIndent = leading;
-      append = (value) => { question.q += '\n' + value; };
-      openFence(q.q, leading, lineNo);
+      startField(q.q, leading, value => { question.q += '\n' + value; });
       continue;
     }
 
@@ -184,18 +221,8 @@ export function parseQuestionBank(text: string, onQuestion?: (question: Question
       // 题干没写就先落选项：造一个空题干的题，让 diagnose 报出「缺少题干」
       const options = (q ??= newQ('')).options;
       const index = options.push(om[2]?.trim() ?? '') - 1;
-      fieldIndent = leading;
-      append = (value) => { options[index] += '\n' + value; };
-      openFence(options[index], leading, lineNo);
+      startField(options[index], leading, value => { options[index] += '\n' + value; });
       if (!q.q) qLine = lineNo;
-      continue;
-    }
-
-    const am = line.match(/^=\s*([A-Za-z])/);
-    if (am) {
-      append = undefined;
-      if (q) q.answer = am[1].toUpperCase().charCodeAt(0) - 65;
-      else bank.issues.push(`第 ${lineNo} 行：= 答案字母前面没有题目`);
       continue;
     }
 
@@ -203,38 +230,12 @@ export function parseQuestionBank(text: string, onQuestion?: (question: Question
       if (q) {
         const question = q;
         question.explain = line.slice(2).trim();
-        fieldIndent = leading;
-        append = (value) => { question.explain += '\n' + value; };
-        openFence(question.explain, leading, lineNo);
+        startField(question.explain, leading, value => { question.explain += '\n' + value; });
       }
       continue;
     }
 
-    if (line.startsWith('! ')) {
-      append = undefined;
-      const flag = line.slice(2).trim();
-      if (flag !== '固定顺序' && flag !== '停用') {
-        bank.issues.push(`第 ${lineNo} 行：未知标记「! ${flag}」`);
-      } else if (q) {
-        if (flag === '停用') q.disabled = true;
-        else q.noShuffle = true;
-      } else {
-        bank.issues.push(`第 ${lineNo} 行：! 固定顺序 前面没有题目`);
-      }
-      continue;
-    }
-
-    if (line.startsWith('~') || line.startsWith('^')) {
-      append = undefined;
-      const value = line.slice(1).trim();
-      if (!q || !value) bank.issues.push(`第 ${lineNo} 行：${line[0]} 需要跟在题目后并填写 ID`);
-      else if (line.startsWith('~')) q.knowledgeId = value;
-      else q.qid = value;
-      continue;
-    }
-
-    // 旧知识包的卡面行：卡面现在内置，这些行不影响任何东西
-    if (line.startsWith('@ ') || line.startsWith('% ')) continue;
+    if (readMetadata(line, lineNo, q, bank.issues)) append = undefined;
   }
   if (fence) bank.issues.push(`第 ${fence.line} 行：代码块未闭合`);
   flushQ(lineNo);

@@ -6,9 +6,11 @@
  *
  * 模型分章逐块提取主题与子主题，再按引用 ID 合并相邻片段。
  */
-import { AGENTIC_OVERLAP_CHARS, AGENTIC_WINDOW, MAX_AGENTIC_WINDOW, MIN_AGENTIC_WINDOW } from '../../src/core/model/plan';
-import { blocksOf, headingsOf, paragraphsOf, sliceLines } from './chunk';
-import type { Block, Para } from './chunk';
+import {
+  AGENTIC_OVERLAP_CHARS, AGENTIC_WINDOW, MAX_AGENTIC_WINDOW, MIN_AGENTIC_WINDOW, validAgenticOverlap, validAgenticWindow,
+} from '../../src/core/model/plan';
+import { blocksOf, paragraphsOf } from './chunk';
+import type { Block, Para, SourceIndex } from './chunk';
 import type { Llm } from './llm';
 import { parseJsonReply } from './llm';
 import type { SourceSection } from './memory';
@@ -51,8 +53,6 @@ export interface PlanTopic {
   summarized: 'model' | 'none';
   /** 这一节并进来几节（合并过的才 > 1）。 */
   merged?: number;
-  /** 合并时那两段的相似度（整数百分比）。 */
-  sim?: number;
 }
 
 export interface Plan {
@@ -76,22 +76,6 @@ export interface Plan {
   notes: string[];
 }
 
-/** Derive original PDF pages from the converter anchors within a plan range. */
-export function pageRange(md: string, from: number, to: number): { pageFrom: number; pageTo: number } | null {
-  let page = 0;
-  let first = 0;
-  let last = 0;
-  md.split(/\r?\n/).forEach((line, index) => {
-    const mark = /^<!--\s*cognirogue-page:\s*(\d+)\s*-->$/.exec(line.trim());
-    if (mark) { page = Number(mark[1]); return; }
-    if (index >= from && index < to && page && line.trim()) {
-      if (!first) first = page;
-      last = page;
-    }
-  });
-  return first ? { pageFrom: first, pageTo: last } : null;
-}
-
 export interface PlanOpts {
   name: string;
   depth: number;
@@ -110,35 +94,34 @@ const LOCAL_SUMMARY_TARGET = 60;
 /** Approximate character budget leaves room for the reducer response and prompt. */
 export const AGENTIC_MERGE_MAX_CHARS = 16_000;
 
-const topicOf = (md: string, b: Block): PlanTopic | null => {
-  const text = sliceLines(md, b.from, b.to);
+const topicOf = (md: SourceIndex, b: Block): PlanTopic | null => {
+  const text = md.slice(b.from, b.to);
   const chars = text.trim().length;
   if (!b.title) return null;
   return { title: b.title, from: b.from, to: b.to, chars, summary: '', summarized: 'none' };
 };
 
 /** 目录层：第 `depth` 级标题各成一节。没有这一级标题就返回 null（让上层去回落）。 */
-export function tocPlan(md: string, opts: PlanOpts): Plan | null {
-  const lines = md.split(/\r?\n/).length;
-  const heads = headingsOf(md);
-  const tops = heads.filter((h) => h.level === opts.depth);
-  if (!tops.length) return null;
-
+export function tocPlan(md: SourceIndex, opts: PlanOpts): Plan | null {
+  // 同级标题和更高层标题都结束当前章节；子标题属于章节正文。
+  const boundaries = md.headings.filter(h => h.level <= opts.depth);
   const topics: PlanTopic[] = [];
-  for (const h of tops) {
-    const next = heads.find((o) => o.line > h.line && o.level <= opts.depth);
-    const t = topicOf(md, { from: h.line, to: next ? next.line : lines, title: h.text, chars: 0 });
-    if (t) topics.push(t);
+  for (const [i, head] of boundaries.entries()) {
+    if (head.level !== opts.depth) continue;
+    const to = boundaries[i + 1]?.line ?? md.tokens.length;
+    const topic = topicOf(md, { from: head.line, to, title: head.text, chars: 0 });
+    if (topic) topics.push(topic);
   }
+  if (!topics.length) return null;
   return {
     v: 1, name: opts.name, tier: 'toc', size: opts.size, depth: opts.depth,
-    chars: md.trim().length, topics, notes: [],
+    chars: md.text.trim().length, topics, notes: [],
   };
 }
 
 /** 自动模式优先选文档已有的章节标题；PDF 转换出的目录标题也走同一规则。 */
-export function titledPlan(md: string, opts: PlanOpts): Plan | null {
-  const heads = headingsOf(md);
+export function titledPlan(md: SourceIndex, opts: PlanOpts): Plan | null {
+  const heads = md.headings;
   const levels = [...new Set(heads.map((head) => head.level))];
   const candidates = [
     ...levels.filter((level) => level > 1).sort((a, b) => a - b),
@@ -152,15 +135,15 @@ export function titledPlan(md: string, opts: PlanOpts): Plan | null {
 }
 
 /** 默认层：段落装箱。永远能给出计划，所以它是最后一道兜底。 */
-export function fixedPlan(md: string, opts: PlanOpts): Plan {
+export function fixedPlan(md: SourceIndex, opts: PlanOpts): Plan {
   const topics = blocksOfPlan(md, opts.size);
   return {
     v: 1, name: opts.name, tier: 'fixed', size: opts.size, depth: opts.depth,
-    chars: md.trim().length, topics, notes: [],
+    chars: md.text.trim().length, topics, notes: [],
   };
 }
 
-function blocksOfPlan(md: string, size: number): PlanTopic[] {
+function blocksOfPlan(md: SourceIndex, size: number): PlanTopic[] {
   // 复用 chunk.ts 的装箱（段落边界、标题另起），这里只补摘要字段
   const blocks = blocksOf(md, size);
   return blocks.map((b) => topicOf(md, b)).filter((t): t is PlanTopic => !!t);
@@ -222,8 +205,8 @@ function requiredStart(value: unknown, max: number, label: string): number {
   return value;
 }
 
-function rangeStats(source: string, from: number, to: number) {
-  return { from, to, chars: sliceLines(source, from, to).trim().length };
+function rangeStats(source: SourceIndex, from: number, to: number) {
+  return { from, to, chars: source.slice(from, to).trim().length };
 }
 
 /** 从上一窗口的新正文末尾取连续完整段落作为重叠上下文。 */
@@ -243,17 +226,17 @@ function trailingContext(body: Para[], budget: number): Para[] {
  * 合并模型只处理短摘要和引用 ID；原文边界由程序映射并校验。
  */
 export async function agenticPlan(
-  md: string, opts: PlanOpts, llm: Llm, { merge = true, onProgress }: AgenticOptions = {},
+  md: SourceIndex, opts: PlanOpts, llm: Llm, { merge = true, onProgress }: AgenticOptions = {},
 ): Promise<Plan | null> {
   const paras = paragraphsOf(md);
   if (!paras.length) return null;
   const windowSize = opts.agenticWindow ?? AGENTIC_WINDOW;
-  if (!Number.isInteger(windowSize) || windowSize < MIN_AGENTIC_WINDOW || windowSize > MAX_AGENTIC_WINDOW) {
+  if (!validAgenticWindow(windowSize)) {
     throw new RangeError(`agentic window must be an integer from ${MIN_AGENTIC_WINDOW} to ${MAX_AGENTIC_WINDOW}`);
   }
 
   const overlapBudget = opts.agenticOverlapChars ?? AGENTIC_OVERLAP_CHARS;
-  if (!Number.isInteger(overlapBudget) || overlapBudget < 0 || overlapBudget > windowSize) {
+  if (!validAgenticOverlap(overlapBudget, windowSize)) {
     throw new RangeError(`agentic overlap must be an integer from 0 to ${windowSize} characters`);
   }
   const windows: Array<{ body: Para[]; context: Para[] }> = [];
@@ -281,7 +264,7 @@ export async function agenticPlan(
 
   const fragments: TopicFragment[] = [];
   const agenticChunks: AgenticChunk[] = [];
-  const lines = md.split(/\r?\n/).length;
+  const lines = md.tokens.length;
   const total = windows.length + (merge ? 1 : 0);
 
   for (let w = 0; w < windows.length; w += 1) {
@@ -352,7 +335,7 @@ export async function agenticPlan(
     agenticChunks.push({ id: `chunk_${String(w + 1).padStart(3, '0')}`,
       summary: chunkSummary, from: chunkStartLine, to: chunkEndLine,
       contextFrom: context[0]?.from ?? chunkStartLine, contextTo: chunkEndLine,
-      ...pageRange(md, chunkStartLine, chunkEndLine), fragments: fragments.slice(chunkStart) });
+      ...md.pageRange(chunkStartLine, chunkEndLine), fragments: fragments.slice(chunkStart) });
   }
 
   const topics = merge ? await mergeFragments(md, agenticChunks, llm, () => {
@@ -363,16 +346,16 @@ export async function agenticPlan(
   const coveringChunks = ({ from, to }: Pick<PlanSubtopic, 'from' | 'to'>) => agenticChunks
     .filter((chunk) => chunk.from < to && chunk.to > from).map((chunk) => chunk.id);
   return { v: 1, name: opts.name, tier: 'agentic', size: opts.size, depth: opts.depth,
-    agenticWindow: windowSize, agenticOverlapChars: overlapBudget, agenticChunks, chars: md.trim().length, notes: [],
+    agenticWindow: windowSize, agenticOverlapChars: overlapBudget, agenticChunks, chars: md.text.trim().length, notes: [],
     topics: topics.map((topic) => ({ ...topic, chunkIds: coveringChunks(topic),
       subtopics: topic.subtopics?.map((subtopic) => ({ ...subtopic, chunkIds: coveringChunks(subtopic) })) })) };
 }
 
-function plannedFragment(md: string, { title, summary, from, to }: Omit<SubtopicFragment, 'id'>, fragmentIds: string[]): PlanSubtopic {
-  return { title, summary, ...rangeStats(md, from, to), ...pageRange(md, from, to), summarized: 'model', fragmentIds };
+function plannedFragment(md: SourceIndex, { title, summary, from, to }: Omit<SubtopicFragment, 'id'>, fragmentIds: string[]): PlanSubtopic {
+  return { title, summary, ...rangeStats(md, from, to), ...md.pageRange(from, to), summarized: 'model', fragmentIds };
 }
 
-async function mergeFragments(md: string, chunks: AgenticChunk[], llm: Llm, onMerge: () => void): Promise<PlanTopic[]> {
+async function mergeFragments(md: SourceIndex, chunks: AgenticChunk[], llm: Llm, onMerge: () => void): Promise<PlanTopic[]> {
   const fragments = chunks.flatMap((chunk) => chunk.fragments);
   const windowStarts = new Set(chunks.slice(1).map((chunk) => chunk.from));
   const payload = JSON.stringify(fragments.map((fragment) => ({
@@ -448,6 +431,6 @@ export function firstSentence(text: string, max = 60): string {
 }
 
 /** 有一节文本的原文。生成一侧按计划取正文，别处不许自己 slice。 */
-export function planText(md: string, t: PlanTopic): string {
-  return sliceLines(md, t.from, t.to);
+export function planText(md: SourceIndex, t: PlanTopic): string {
+  return md.slice(t.from, t.to);
 }

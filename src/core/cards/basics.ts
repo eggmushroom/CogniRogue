@@ -31,10 +31,5 @@ export const BASICS: CardDef[] = [
   TWIN, TWIN,
 ];
 
-/** 基础牌的 id 集合：基础牌只在开局发放，不属于知识卡奖励池。 */
-const BASIC_IDS = new Set(BASICS.map((c) => c.id));
-
-export const isBasicId = (id: string): boolean => BASIC_IDS.has(id);
-
 /** 初始牌组是一串 id，精炼过的那张换成带 `+` 的 id。 */
 export const basicDeck = (): CardId[] => BASICS.map((c) => c.id);

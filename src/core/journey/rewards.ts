@@ -2,9 +2,10 @@ import { BAL } from '../model/data';
 import type { CardDef } from '../model/types';
 import { G } from '../infra/state';
 import { roll, shuffle } from '../infra/util';
-import { availableRewardCards, isGrowthCard } from '../cards/pack';
+import { isGrowthCard } from '../cards/pack';
 import { deckCopies, UP_MARK } from '../cards/registry';
-import { onceThisStage, rulesStatic } from '../cards/powers';
+import { usePower } from '../cards/charges';
+import { obtainableCards, rulesStatic } from '../cards/powers';
 import { finishNode } from './nodes';
 import { dropRelic } from './relics';
 
@@ -13,9 +14,7 @@ import { dropRelic } from './relics';
  */
 function rewardPool(n: number): CardDef[] {
   const copies = deckCopies();
-  // 上限读规则表：书挡会抬高每种卡的上限，奖励池必须跟着变宽。
-  const cap = rulesStatic().maxCopies;
-  const room = availableRewardCards().filter((c) => (copies[c.id] || 0) < cap);
+  const room = obtainableCards(copies);
   const fresh = room.filter((c) => !copies[c.id]);
   // 只去重“同一张卡”（同 id）；强弱、取舍、同名换皮都摆在玩家面前自己选。
   const pool = shuffle(fresh).concat(shuffle(room));
@@ -41,7 +40,7 @@ export function openReward(gold?: number) {
   // 账本：这一幕**第一次**战后奖励再多一张，而且选中的那张直接精炼：
   // 只是"多一个选项"的话，它仍然被便签完全覆盖；多出来的精炼才是它自己的账。
   const base = rulesStatic().rewardPicks;
-  const ledger = onceThisStage('ledger');
+  const ledger = usePower('ledger');
   const bonus = ledger ? BAL.ledgerPicks : 0;
   G.panel = { k: 'reward', cards: rewardPool(base + bonus), ledger, gold };
 }

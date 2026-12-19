@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import re
+import subprocess
 import tempfile
 import threading
 import time
@@ -14,7 +15,15 @@ from unittest.mock import patch
 
 from starlette.requests import Request
 
-from server import app as service
+from fastapi import HTTPException
+from server import (
+    answer_store, answers, banks, documents, generation, job_trace,
+    jobs, model_settings, refills, reviews, runtime, uploads,
+    workers,
+)
+from server.app import create_runtime
+from server.generation_queue import refill_batch_answered
+from server.question_draft import QuestionDraft
 from server.trace_report import summarize
 
 STEM = "In the source, what manages a Rust value?"
@@ -40,7 +49,12 @@ class Gateway(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.request_body = data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        model = data["model"]
+        assert self.path == '/v1/chat/completions', self.path
+        assert data['model'] == 'test-generation', data['model']
+        assert self.headers.get('Authorization') == 'Bearer fake-generation'
+        messages = data['messages']
+        assert messages[0]['role'] == 'system'
+        system = messages[0]['content']
         if self.mode == "plan":
             prompt = data["messages"][1]["content"]
             title, summary = "Ownership", "Rust ownership rules."
@@ -54,12 +68,14 @@ class Gateway(BaseHTTPRequestHandler):
                 result = {"topics": [{"title": title, "summary": summary,
                                      "fragmentIds": [item['id'] for item in fragments], "subtopics": [child]}]}
             return self.send_body(200, json.dumps({"choices": [{"message": {"content": json.dumps(result)}}]}))
-        if (model, self.mode) in {("test-generation", "generate-fail"), ("test-review", "review-fail")}:
+        reviewing = system.startswith('你是选择题审核器')
+        if self.mode == ('review-fail' if reviewing else 'generate-fail'):
             return self.send_body(403, json.dumps({
                 "code": "INSUFFICIENT_BALANCE", "message": "Insufficient account balance",
             }))
-        if model == "test-review":
-            candidate = json.loads(data['messages'][1]['content'])
+        if reviewing:
+            assert 'response_format' not in data
+            candidate = json.loads(messages[1]['content'])
             expected = {'label': 'Ownership', 'level': 'section'}
             if self.mode == 'refresh':
                 expected['previousStem'] = RETIRED_STEM
@@ -70,10 +86,6 @@ class Gateway(BaseHTTPRequestHandler):
                 "choices": [{"message": {"content": "1" if passes else "0"}}],
                 "usage": {"prompt_tokens": 5, "completion_tokens": 1},
             }))
-        assert model == "test-generation", model
-        messages = data["messages"]
-        assert messages[0]['role'] == 'system'
-        system = messages[0]['content']
         if self.mode == 'refresh':
             user = json.loads(messages[1]['content'])
             if 'candidates' in user:
@@ -143,29 +155,29 @@ class Gateway(BaseHTTPRequestHandler):
         self.send_body(200, f"data: {frame}\n\ndata: [DONE]\n\n", "text/event-stream")
 
 
-def wait(job_id):
+def wait(ctx, job_id):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
-        status = service.get_job(job_id)
+        status = jobs.get_job(ctx, job_id)
         if status["state"] in {"fail", "done"}:
             return status
         time.sleep(0.025)
     raise RuntimeError(f"Timed out waiting for {job_id}")
 
 
-async def upload(name="rust-test.md"):
+async def upload(ctx, name="rust-test.md"):
     paragraph = "Ownership manages each Rust value. Each value has one owner, and is dropped when the owner goes out of scope.\n\n"
     text = "# Rust\n\n## Ownership\n\n" + paragraph * 180
 
     async def receive():
         return {"type": "http.request", "body": text.encode(), "more_body": False}
 
-    return await service.upload_doc(Request({"type": "http"}, receive), name)
+    return await uploads.upload_doc(ctx, Request({"type": "http"}, receive), name)
 
 
-def check_trace(job, since):
+def check_trace(ctx, job, since):
     trace_id = job["traceId"]
-    response = service.get_trace(trace_id)
+    response = jobs.get_trace(ctx, trace_id)
     assert response.headers["cache-control"] == "no-store"
     rows = [json.loads(line) for line in response.body.splitlines()]
     assert b"fake-generation" not in response.body and b"fake-review" not in response.body
@@ -179,9 +191,67 @@ def check_trace(job, since):
     assert requests.keys() == responses.keys() == statuses.keys()
     actual = Counter((request, responses[span], statuses[span]) for span, request in requests.items())
     assert actual == Counter(Gateway.exchanges[since:]), "Trace did not match the gateway's request/response pairs"
-    report = summarize(service.job_trace.path_for(service.JOBS, trace_id))
+    report = summarize(job_trace.path_for(ctx.runner.directory, trace_id))
     assert report["ignoredLines"] == 0 and report["dataEvents"] == dict(Counter(row["kind"] for row in data)), report
     return data
+
+
+def check_generation_preview(root: Path) -> None:
+    source = root / "preview.md"
+    source.write_text("# Rust\n\n## Ownership\n\nEvery value has exactly one owner.\n", encoding="utf-8")
+    before = set(root.iterdir())
+    result = subprocess.run([workers.node(), runtime.WORKERS / "gen.mjs", f"--src={source}", "--dry-run"],
+                            cwd=root, capture_output=True, encoding="utf-8", check=True)
+    assert "Ownership" in result.stdout, result.stdout
+    assert set(root.iterdir()) == before, "Dry run must not publish sections or update generation state"
+
+
+def check_checkpoint_resume(root: Path, env: dict[str, str]) -> None:
+    """Stop the actual worker immediately after the atomic checkpoint rename."""
+    source = root / "resume.md"
+    source.write_text("# Rust\n\n## Ownership\n\nEach value has one owner.\n", encoding="utf-8")
+    interrupt = root / "interrupt.mjs"
+    interrupt.write_text("""
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const rename = fs.renameSync;
+fs.renameSync = (src, dest) => {
+  rename(src, dest);
+  if (dest.endsWith('.checkpoint.json')) process.exit(42);
+};
+syncBuiltinESMExports();
+""", encoding="utf-8")
+    for mode, code in (("review-fail", "balance"), ("reject", "rejected"), ("pass", None)):
+        Gateway.mode = mode
+        folder = root / mode
+        folder.mkdir()
+        bank = folder / "bank.md"
+        checkpoint = folder / "bank.md.checkpoint.json"
+
+        def run(*args):
+            return subprocess.run([workers.node(), *args, runtime.WORKERS / "gen.mjs", f"--src={source}",
+                                   "--out=bank.md", "--per=1"], cwd=folder, env={**os.environ, **env},
+                                  capture_output=True, encoding="utf-8", timeout=30)
+
+        stopped = run("--import", interrupt.as_uri())
+        assert stopped.returncode == 42 and checkpoint.exists() and not bank.exists(), (stopped.stdout, stopped.stderr)
+        if mode == "reject":  # Simulate an older checkpoint with only the full report on disk.
+            state = json.loads(checkpoint.read_text(encoding="utf-8"))
+            del state["results"][0]["review"]
+            checkpoint.write_text(json.dumps(state), encoding="utf-8")
+        elif mode == "review-fail":  # New checkpoints are self-contained.
+            for report in (folder / "gen/memory/reviews").glob("*/*.json"):
+                report.unlink()
+        calls = len(Gateway.exchanges)
+        resumed = run()
+        assert not checkpoint.exists() and len(Gateway.exchanges) == calls, resumed.stdout
+        if code:
+            assert resumed.returncode == 1 and not bank.exists(), resumed.stdout
+            failures = [json.loads(line.removeprefix("@@failure ")) for line in resumed.stdout.splitlines()
+                        if line.startswith("@@failure ")]
+            assert failures == [{"stage": "review", "code": code}], resumed.stdout
+        else:
+            assert resumed.returncode == 0 and bank.read_text(encoding="utf-8").count(STEM) == 1, resumed.stdout
 
 
 def main():
@@ -190,51 +260,54 @@ def main():
         thread = threading.Thread(target=gateway.serve_forever, daemon=True)
         thread.start()
         url = f"http://127.0.0.1:{gateway.server_port}/v1"
+        # Even stale review overrides must not divert any model call.
         env = {"GEN_BASE_URL": url, "GEN_MODEL": "test-generation", "GEN_API_KEY": "fake-generation",
-               "REVIEW_BASE_URL": url, "REVIEW_MODEL": "test-review", "REVIEW_API_KEY": "fake-review"}
+               "REVIEW_BASE_URL": url + "/obsolete", "REVIEW_MODEL": "test-review", "REVIEW_API_KEY": "fake-review"}
         root = Path(temp)
+        check_generation_preview(root)
+        check_checkpoint_resume(root, env)
+        Gateway.exchanges.clear()
         for sub in ("docs", "plans", "banks", "jobs", "answers"):
             (root / sub).mkdir()
-        paths = dict(STORE=root, DOCS=root / "docs", PLANS=root / "plans", GEN_BANKS=root / "banks",
-                     JOBS=root / "jobs", ANSWERS=root / "answers", CONFIG_FILE=root / "gen.json")
+        ctx = create_runtime(root)
         try:
-            with patch.dict(os.environ, env), patch.multiple(service, **paths, jobs={}, document_mutations=set()):
-                doc_id = asyncio.run(upload())["docId"]
+            with patch.dict(os.environ, env):
+                doc_id = asyncio.run(upload(ctx))["docId"]
                 bank = root / "banks" / f"{doc_id}.md"
                 Gateway.mode = "plan"
-                agentic = wait(service.start_plan(service.PlanInput(docId=doc_id, mode="agentic"))["job"])
+                agentic = wait(ctx, generation.start_plan(ctx, generation.PlanInput(docId=doc_id, mode="agentic"))["job"])
                 assert agentic["state"] == "done", agentic
                 assert len(Gateway.exchanges) > 1
-                check_trace(agentic, 0)
-                plan = service.start_plan(service.PlanInput(docId=doc_id, mode="toc", summaries=False))
-                planned = wait(plan["job"])
+                check_trace(ctx, agentic, 0)
+                plan = generation.start_plan(ctx, generation.PlanInput(docId=doc_id, mode="toc", summaries=False))
+                planned = wait(ctx, plan["job"])
                 assert planned["state"] == "done", planned
-                saved_job = json.loads((service.JOBS / f"{plan['job']}.json").read_text(encoding="utf-8"))
+                saved_job = json.loads((ctx.runner.directory / f"{plan['job']}.json").read_text(encoding="utf-8"))
                 assert not {"kind", "bankId", "plan"}.intersection(saved_job)
-                assert planned["plan"] == service.get_document(doc_id)["plan"]
-                service.import_topics(doc_id, service.ImportTopicsInput(plan=plan["planId"]))
-                request = service.GenerateInput(docId=doc_id, plan=plan["planId"], topics=[0], per=1)
+                assert planned["plan"] == documents.get_document(ctx, doc_id)["plan"]
+                documents.import_topics(ctx, doc_id, documents.ImportTopicsInput(plan=plan["planId"]))
+                request = generation.GenerateInput(docId=doc_id, plan=plan["planId"], topics=[0], per=1)
                 Gateway.mode = "generate-fail"
                 since = len(Gateway.exchanges)
-                first = service.start_generate(request)["jobs"][0]
-                first = wait(first["id"])
+                first = generation.start_generate(ctx, request)["jobs"][0]
+                first = wait(ctx, first["id"])
                 assert first["failure"] == {"stage": "generate", "code": "balance"}, first
-                check_trace(first, since)
+                check_trace(ctx, first, since)
                 assert not bank.exists()
                 Gateway.mode = "review-fail"
                 since = len(Gateway.exchanges)
-                second = service.retry_job(first["id"])["job"]
-                assert service.retry_job(first["id"])["job"]["id"] == second["id"]
-                second = wait(second["id"])
+                second = generation.retry_job(ctx, first["id"])["job"]
+                assert generation.retry_job(ctx, first["id"])["job"]["id"] == second["id"]
+                second = wait(ctx, second["id"])
                 assert second["failure"] == {"stage": "review", "code": "balance"}, second
-                check_trace(second, since)
+                check_trace(ctx, second, since)
                 assert not bank.exists()
                 Gateway.mode = "ok"
                 since = len(Gateway.exchanges)
-                final = wait(service.retry_job(second["id"])["job"]["id"])
+                final = wait(ctx, generation.retry_job(ctx, second["id"])["job"]["id"])
                 assert final["state"] == "done" and final["progress"]["written"] == 3, final
                 assert STEM in bank.read_text(encoding="utf-8")
-                data = check_trace(final, since)
+                data = check_trace(ctx, final, since)
                 tool, = [row["payload"] for row in data if row["kind"] == "tool-result"]
                 next_request, = [row["payload"]["body"] for row in data if row["kind"] == "request"
                                  and any(message["role"] == "tool" for message in row["payload"]["body"]["messages"])]
@@ -243,65 +316,67 @@ def main():
                 assert tool["toolCallId"] == tool_message["tool_call_id"] == call["id"]
                 assert tool["sectionId"] == json.loads(call["function"]["arguments"])["sectionId"]
                 assert tool["content"] == tool_message["content"] and len(tool["content"]) > 16_384
-                assert "Each value has one owner" not in "\n".join(service.jobs[final["id"]]["lines"])
-                trace = summarize(service.job_trace.path_for(service.JOBS, final["traceId"]))
+                assert "Each value has one owner" not in "\n".join(ctx.runner.jobs[final["id"]]["lines"])
+                trace = summarize(job_trace.path_for(ctx.runner.directory, final["traceId"]))
                 assert trace["retryOfTraceId"] == second["traceId"] and trace["planTraceId"] == planned["traceId"], trace
                 assert trace["model"]["completedRequests"] == 5 and trace["model"]["reportedInputTokens"] == 15, trace
                 assert trace["review"]["outcomes"] == {"pass": 3}, trace
-                _, _, report = service.review_report(final["id"])
+                _, _, report = reviews.review_report(ctx, final["id"])
+                assert report["reviewer"] == env["GEN_MODEL"], report
                 assert [row["verdict"] for row in report["reviewed"]] == ["pass", "pass", "pass"], report
-                failed_trace = summarize(service.job_trace.path_for(service.JOBS, second["traceId"]))
+                assert reviews.review_candidates(ctx, final["id"])["candidates"] == []
+                failed_trace = summarize(job_trace.path_for(ctx.runner.directory, second["traceId"]))
                 assert failed_trace["review"]["failureCodes"] == {"balance": 3}, failed_trace
                 topic_id = planned['plan']['topics'][0]['id']
                 original = bank.read_text(encoding='utf-8')
                 assert RESERVE_STEM in original
                 qid, retired_qid, reserve_qid = re.findall(r'^\^ (\S+)$', original, re.M)
-                partial = service.AnswersInput(v=2, bankId=doc_id, events=[
-                    *[service.AnswerEventInput(id=f'retired-{i}', type='answer', runId='run-study', topic=topic_id,
+                partial = answers.AnswersInput(v=2, bankId=doc_id, events=[
+                    *[answers.AnswerEventInput(id=f'retired-{i}', type='answer', runId='run-study', topic=topic_id,
                                                qid=retired_qid, right=right, choice=1 if right else 2)
                       for i, right in enumerate([False, True, True, True, True, True, True])],
-                    service.AnswerEventInput(id='first-wrong', type='answer', runId='run-study', topic=topic_id,
+                    answers.AnswerEventInput(id='first-wrong', type='answer', runId='run-study', topic=topic_id,
                                              qid=qid, right=False, choice=2),
-                    *[service.AnswerEventInput(id=f'first-passed-{i}', type='answer', runId='run-study', topic=topic_id,
+                    *[answers.AnswerEventInput(id=f'first-passed-{i}', type='answer', runId='run-study', topic=topic_id,
                                                qid=qid, right=True, choice=1)
                       for i in range(4)],
-                    service.AnswerEventInput(id='due-review', type='answer', runId='run-study', topic=topic_id,
+                    answers.AnswerEventInput(id='due-review', type='answer', runId='run-study', topic=topic_id,
                                              qid=retired_qid, right=False, choice=2, review=True, answeredAt=1000),
                 ])
-                trigger = service.AnswersInput(v=3, bankId=doc_id, events=[
-                    service.AnswerEventInput(id='reserve-first', type='answer', runId='run-study', topic=topic_id,
+                trigger = answers.AnswersInput(v=3, bankId=doc_id, events=[
+                    answers.AnswerEventInput(id='reserve-first', type='answer', runId='run-study', topic=topic_id,
                                              qid=reserve_qid, right=False, choice=2, refill=True),
                 ])
                 Gateway.mode = 'refresh'
                 since = len(Gateway.exchanges)
-                assert service.save_answers(partial)['written'] == len(partial.events)
-                assert not any(job.get('trigger') for job in service.list_jobs())
-                with patch.dict(os.environ, {'GEN_API_KEY': ''}), patch.object(service, 'study_refill_wakeup', threading.Event()):
-                    assert service.save_answers(trigger)['written'] == 1
-                    service.recover_study_refills()
-                    assert not any(job.get('trigger') for job in service.list_jobs())
+                assert answers.save_answers(ctx, partial)['written'] == len(partial.events)
+                assert not any(job.get('trigger') for job in jobs.list_jobs(ctx))
+                with patch.dict(os.environ, {'GEN_API_KEY': ''}), patch.object(ctx.runner, 'wakeup', threading.Event()):
+                    assert answers.save_answers(ctx, trigger)['written'] == 1
+                    refills.recover_study_refills(ctx)
+                    assert not any(job.get('trigger') for job in jobs.list_jobs(ctx))
                     stop = threading.Event()
-                    recovery = threading.Thread(target=service.run_study_refill_recovery, args=(stop,), daemon=True)
+                    recovery = threading.Thread(target=refills.run_study_refill_recovery, args=(ctx, stop), daemon=True)
                     recovery.start()
                     try:
-                        service.save_config(service.ConfigInput(baseUrl=url, model=env['GEN_MODEL'], key=env['GEN_API_KEY']))
+                        model_settings.save_config(ctx, model_settings.ConfigInput(baseUrl=url, model=env['GEN_MODEL'], key=env['GEN_API_KEY']))
                         deadline = time.monotonic() + 15
                         automatic = []
                         while time.monotonic() < deadline:
-                            automatic = [job for job in service.list_jobs() if job.get('trigger') == 'study-refill']
+                            automatic = [job for job in jobs.list_jobs(ctx) if job.get('trigger') == 'study-refill']
                             if automatic:
                                 break
                             time.sleep(0.025)
                         auto, = automatic
-                        auto = wait(auto['id'])
+                        auto = wait(ctx, auto['id'])
                     finally:
                         stop.set()
-                        service.study_refill_wakeup.set()
+                        ctx.runner.wakeup.set()
                         recovery.join(timeout=5)
                 assert auto['topic'] == 0
                 assert auto['state'] == 'done' and auto['progress']['written'] == 4, auto
-                check_trace(auto, since)
-                auto_trace = summarize(service.job_trace.path_for(service.JOBS, auto["traceId"]))
+                check_trace(ctx, auto, since)
+                auto_trace = summarize(job_trace.path_for(ctx.runner.directory, auto["traceId"]))
                 assert auto_trace["review"]["outcomes"] == {"pass": 4, "reject": 1}, auto_trace
                 updated = bank.read_text(encoding='utf-8')
                 assert STEM in updated and REFRESH_STEM in updated
@@ -323,9 +398,9 @@ def main():
                 progress = json.loads((root / 'memory' / doc_id / f'{topic_id}.progress.json').read_text(encoding='utf-8'))
                 uses = progress['agentUses']
                 assert list(uses) == [retired_qid] and uses[retired_qid]['step'] == 0, uses
-                packet = json.loads(service.get_bank(doc_id, study=True).body)
+                packet = json.loads(banks.get_bank(ctx, doc_id, study=True).body)
                 assert packet['agentQuestions'][topic_id] == uses
-                expired = service.answer_store.feedback(service.ANSWERS, doc_id, topic_id, 0,
+                expired = answer_store.feedback(ctx.paths.answers, doc_id, topic_id, 0,
                                                         include_retired=True, uses=uses, now=uses[retired_qid]['dueAt'])
                 assert retired_qid not in expired['retiredQids']
                 assert progress['stats'][qid]['bad'] == 1 and progress['stats'][retired_qid]['ok'] == 6, progress
@@ -335,74 +410,97 @@ def main():
                 assert retired_stats['attempts'] == [row['choice'] for row in retired_answers]
                 assert retired_stats['lastAnswerSeq'] == retired_answers[-1]['seq']
                 assert 'recent' not in retired_stats and 'windowReady' not in progress, progress
-                assert service.save_answers(trigger)['written'] == 0
+                assert answers.save_answers(ctx, trigger)['written'] == 0
                 old_attempt = trigger.events[0].model_copy(update={'id': 'old-after-publish'})
-                assert service.save_answers(trigger.model_copy(update={'events': [old_attempt]}))['written'] == 1
-                service.recover_study_refills()
-                assert len([job for job in service.list_jobs() if job.get('trigger') == 'study-refill']) == 1
-                assert service.start_generate(request)['jobs'] == []
+                assert answers.save_answers(ctx, trigger.model_copy(update={'events': [old_attempt]}))['written'] == 1
+                refills.recover_study_refills(ctx)
+                assert len([job for job in jobs.list_jobs(ctx) if job.get('trigger') == 'study-refill']) == 1
+                assert generation.start_generate(ctx, request)['jobs'] == []
 
-                exercise = service.QuestionDraft(stem='Edited ownership question?', options=['Ownership', 'Randomness'], answer=0)
+                exercise = QuestionDraft(stem='Edited ownership question?', options=['Ownership', 'Randomness'], answer=0)
+                protected = [batch_file.with_name(f'{topic_id}.{part}.json') for part in ('source', 'progress')]
+                before_edit = [path.read_bytes() for path in protected]
                 latest = batch['qids'][0]
-                latest_edit = service.edit_question(doc_id, topic_id, latest, service.QuestionChange(draft=exercise))
+                latest_edit = banks.edit_question(ctx, doc_id, topic_id, latest, banks.QuestionChange(draft=exercise))
                 revised = json.loads(batch_file.read_text(encoding='utf-8'))
                 assert revised == {**batch, 'qids': [*batch['qids'], latest_edit['qid']]}, revised
                 new_attempt = trigger.events[0].model_copy(update={
                     'id': 'new-after-publish', 'qid': latest_edit['qid'], 'refill': False,
                 })
-                assert service.save_answers(trigger.model_copy(update={'events': [new_attempt]}))['written'] == 1
-                assert service.refill_batch_answered(doc_id, topic_id)
-                status = service.edit_question(doc_id, topic_id, qid, service.QuestionChange(disabled=True))
+                assert answers.save_answers(ctx, trigger.model_copy(update={'events': [new_attempt]}))['written'] == 1
+                assert refill_batch_answered(ctx.paths, doc_id, topic_id)
+                status = banks.edit_question(ctx, doc_id, topic_id, qid, banks.QuestionChange(disabled=True))
                 assert status['qid'] == qid and status['disabled'] and '! 停用' in bank.read_text(encoding='utf-8')
-                assert service.edit_question(doc_id, topic_id, qid, service.QuestionChange(disabled=False))['disabled'] is False
+                assert banks.edit_question(ctx, doc_id, topic_id, qid, banks.QuestionChange(disabled=False))['disabled'] is False
                 edited_original = exercise.model_copy(update={'stem': 'Revised original ownership question?'})
-                edit = service.edit_question(doc_id, topic_id, qid, service.QuestionChange(draft=edited_original))
+                edit = banks.edit_question(ctx, doc_id, topic_id, qid, banks.QuestionChange(draft=edited_original))
                 assert edit['qid'] != qid and not edit['disabled']
+                assert [path.read_bytes() for path in protected] == before_edit, 'editing must not rewrite source or progress'
+                assert json.loads(batch_file.read_text(encoding='utf-8')) == revised
                 assert f"^ {edit['qid']}\n" in bank.read_text(encoding='utf-8')
-                assert service.get_question_source(doc_id, topic_id, edit['qid'])['source']['sections']
-                assert service.get_question_source(doc_id, topic_id, qid)['source']['sections']
-                attempts = service.answer_store.feedback(service.ANSWERS, doc_id, topic_id, 0)['records']
+                assert banks.get_question_source(ctx, doc_id, topic_id, edit['qid'])['source']['sections']
+                assert banks.get_question_source(ctx, doc_id, topic_id, qid)['source']['sections']
+                attempts = answer_store.feedback(ctx.paths.answers, doc_id, topic_id, 0)['records']
                 assert any(row['qid'] == qid for row in attempts)
                 assert all(row['qid'] != edit['qid'] for row in attempts)
 
-                candidates = service.review_candidates(second['id'])['candidates']
+                candidates = reviews.review_candidates(ctx, second['id'])['candidates']
                 assert len(candidates) == 3 and all(row['verdict'] == 'pending' and row['sources'] for row in candidates)
                 candidate_id = candidates[0]['id']
                 section_id = candidates[0]['sources'][0]['id']
-                full = service.candidate_source(second['id'], candidate_id, section_id)['section']
+                full = reviews.candidate_source(ctx, second['id'], candidate_id, section_id)['section']
                 assert len(full['text']) > 16_384 and 'Each value has one owner' in full['text']
-                review_draft = service.QuestionDraft(stem='Individual retry ownership question?', options=['Ownership', 'Randomness'], answer=0)
+                review_draft = QuestionDraft(stem='Individual retry ownership question?', options=['Ownership', 'Randomness'], answer=0)
+                retry = reviews.CandidateReviewInput(draft=review_draft)
+                # Legacy review credentials alone must not authorize a retry.
+                with patch.dict(os.environ, {'GEN_API_KEY': ''}), patch.object(ctx.paths, 'config_file', root / 'unset.json'):
+                    try:
+                        reviews.start_candidate_review(ctx, second['id'], candidate_id, retry)
+                    except HTTPException as error:
+                        assert error.status_code == 400 and '全局模型' in error.detail, error
+                    else:
+                        raise AssertionError('Re-review started without a global model')
                 Gateway.mode = 'reject'
                 since = len(Gateway.exchanges)
-                review = service.start_candidate_review(second['id'], candidate_id, service.CandidateReviewInput(draft=review_draft))
-                rejected = wait(review['job']['id'])
+                review = reviews.start_candidate_review(ctx, second['id'], candidate_id, retry)
+                rejected = wait(ctx, review['job']['id'])
                 assert rejected['state'] == 'done' and rejected['progress']['written'] == 0, rejected
-                check_trace(rejected, since)
+                check_trace(ctx, rejected, since)
+                assert json.loads(batch_file.read_text(encoding='utf-8')) == revised
                 assert 'Individual retry ownership question?' not in bank.read_text(encoding='utf-8')
-                assert service.review_candidates(second['id'])['candidates'][0]['verdict'] == 'reject'
+                assert reviews.review_candidates(ctx, second['id'])['candidates'][0]['verdict'] == 'reject'
 
                 Gateway.mode = 'ok'
                 since = len(Gateway.exchanges)
                 edited_draft = review_draft.model_copy(update={'stem': 'Approved individual retry ownership question?'})
-                review = service.start_candidate_review(second['id'], candidate_id, service.CandidateReviewInput(draft=edited_draft))
-                approved = wait(review['job']['id'])
+                review = reviews.start_candidate_review(ctx, second['id'], candidate_id, reviews.CandidateReviewInput(draft=edited_draft))
+                approved = wait(ctx, review['job']['id'])
                 assert approved['state'] == 'done' and approved['progress']['written'] == 1, approved
-                check_trace(approved, since)
+                check_trace(ctx, approved, since)
                 assert edited_draft.stem in bank.read_text(encoding='utf-8')
-                approved_candidate = service.review_candidates(second['id'])['candidates'][0]
+                approved_candidate = reviews.review_candidates(ctx, second['id'])['candidates'][0]
                 assert approved_candidate['verdict'] == 'pass'
-                assert service.get_question_source(doc_id, topic_id, approved_candidate['qid'])['source']['sections']
-                short_doc = asyncio.run(upload("rust-short-test.md"))["docId"]
-                short_plan = service.start_plan(service.PlanInput(docId=short_doc, mode="toc", summaries=False))
-                assert wait(short_plan["job"])["state"] == "done"
-                service.import_topics(short_doc, service.ImportTopicsInput(plan=short_plan["planId"]))
+                assert approved_candidate['id'] == candidate_id != approved_candidate['qid']
+                assert reviews.candidate_source(ctx, second['id'], candidate_id, section_id)['section'] == full
+                assert banks.get_question_source(ctx, doc_id, topic_id, approved_candidate['qid'])['source']['sections']
+                review_batch = json.loads(batch_file.read_text(encoding='utf-8'))
+                assert review_batch['qids'] == [approved_candidate['qid']] and review_batch['after'] > batch['after']
+                assert not refill_batch_answered(ctx.paths, doc_id, topic_id)
+                assert generation.start_generate(ctx, request)['jobs'] == []
+                attempt = new_attempt.model_copy(update={'id': 'answer-approved', 'qid': approved_candidate['qid']})
+                assert answers.save_answers(ctx, trigger.model_copy(update={'events': [attempt]}))['written'] == 1
+                assert refill_batch_answered(ctx.paths, doc_id, topic_id)
+                short_doc = asyncio.run(upload(ctx, "rust-short-test.md"))["docId"]
+                short_plan = generation.start_plan(ctx, generation.PlanInput(docId=short_doc, mode="toc", summaries=False))
+                assert wait(ctx, short_plan["job"])["state"] == "done"
+                documents.import_topics(ctx, short_doc, documents.ImportTopicsInput(plan=short_plan["planId"]))
                 Gateway.mode = "under-target"
                 since = len(Gateway.exchanges)
-                short_request = service.GenerateInput(docId=short_doc, plan=short_plan["planId"], topics=[0], per=2)
-                short_job = wait(service.start_generate(short_request)["jobs"][0]["id"])
+                short_request = generation.GenerateInput(docId=short_doc, plan=short_plan["planId"], topics=[0], per=2)
+                short_job = wait(ctx, generation.start_generate(ctx, short_request)["jobs"][0]["id"])
                 assert short_job["state"] == "done" and short_job["progress"]["written"] == 1, short_job
-                assert len(check_trace(short_job, since)) == 7  # Two generation requests, a tool result, and one review request.
-                print('Single-question editing, suspension, restoration, and candidate re-review passed.')
+                assert len(check_trace(ctx, short_job, since)) == 7  # Two generation requests, a tool result, and one review request.
+                print('Single-model routing, editing, suspension, restoration, and candidate re-review passed.')
                 print("Offline worker integration passed (planning, round-trip model and tool traces, retries, refill, answer history).")
         finally:
             gateway.shutdown()

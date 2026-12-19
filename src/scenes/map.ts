@@ -6,11 +6,11 @@ import { BTN_H, button, hoverLabel, iconAction, text } from '../gfx/ui';
 import { paperSurface } from '../gfx/foreground';
 import { playBattleSound } from '../gfx/battle-audio';
 import { drawArtIcon } from '../gfx/art/icons';
-import { BOSS_RADIUS, drawBossSeal, drawMapBoss, drawScrollTurn, legendPaper, mapBackdrop,
+import { BOSS_RADIUS, drawBossSeal, drawMapBoss, drawScrollTurn, legendPaper, mapBackdrop, prepareMapPaper,
   MAP_CURL_BLEED, MAP_PAPER_WIDTH, inkRing, scrollHead } from '../gfx/map-backdrop';
 import { reduceMotion } from '../gfx/motion';
 import { consumeDragY, consumeWheel, hover, onClick } from '../input';
-import { FOES, NODE_META, stageOf } from '../core/model';
+import { FOES, NODE_META, STAGE_ROWS, stageOf } from '../core/model';
 import { G } from '../core/infra';
 import { MAP_COLS, availableNodes } from '../core/map';
 import { enterNode, runSaveFailed } from '../core/journey';
@@ -25,6 +25,7 @@ const ABOVE_BOSS = 290;
 const COL_GAP = 170;
 const ROUTE_CENTER = VW / 2;
 const LEGEND = ['event', 'shop', 'rest', 'fight', 'elite'] as const satisfies readonly NodeType[];
+const LEGEND_PAD = 48;
 const LEGEND_SIZE = { w: 268, h: 410 };
 
 function mapLayout({ y, w, h }: typeof viewport) {
@@ -141,10 +142,18 @@ export function mapCam() {
   return { cam, manual: camManual };
 }
 
+const sheetHeight = (lastRow: number) => ABOVE_BOSS + BOSS_RISE + lastRow * ROW_GAP + BELOW_START;
+
+export function prepareMap() {
+  if (legend) return true;
+  if (prepareMapPaper(sheetHeight(STAGE_ROWS - 1))) legendImage();
+  return false;
+}
+
 export function updateMapBackdrop(dt: number, preview: boolean) {
   const { paper, bottom: viewBottom } = layout;
   const lastRow = Math.max(0, G.map.length - 1);
-  paperHeight = ABOVE_BOSS + BOSS_RISE + lastRow * ROW_GAP + BELOW_START;
+  paperHeight = sheetHeight(lastRow);
   const bottom = viewBottom - Math.max(END_GAP, (paper.h - paperHeight) / 2);
   const headroom = Math.min(44, paper.h * 0.05);
   const range = Math.max(0, (paper.y + headroom + paperHeight - bottom) / ROW_GAP);
@@ -363,19 +372,24 @@ function markerImage(type: NodeType, state: 'current' | 'visited' | 'open' | 'pl
   return image;
 }
 
+function legendImage() {
+  if (legend) return legend;
+  const { w, h } = LEGEND_SIZE;
+  const pad = LEGEND_PAD;
+  legend = document.createElement('canvas');
+  legend.width = (w + 2 * pad) * 2;
+  legend.height = (h + 2 * pad) * 2;
+  const ctx = legend.getContext('2d')!;
+  ctx.setTransform(2, 0, 0, 2, pad * 2, pad * 2);
+  ctx.textBaseline = 'middle';
+  withContext(ctx, paintLegend);
+  return legend;
+}
+
 function drawLegend(preview: boolean) {
   const { x, y, w, h } = layout.legend;
-  const pad = 48;
-  if (!legend) {
-    legend = document.createElement('canvas');
-    legend.width = (w + 2 * pad) * 2;
-    legend.height = (h + 2 * pad) * 2;
-    const ctx = legend.getContext('2d')!;
-    ctx.setTransform(2, 0, 0, 2, pad * 2, pad * 2);
-    ctx.textBaseline = 'middle';
-    withContext(ctx, paintLegend);
-  }
-  g.drawImage(legend, x - pad, y - pad, legend.width / 2, legend.height / 2);
+  const image = legendImage();
+  g.drawImage(image, x - LEGEND_PAD, y - LEGEND_PAD, image.width / 2, image.height / 2);
   const keyY = y + h - 75;
   if (preview) {
     text('路线预览', x + w / 2, keyY, { size: 21, weight: 600, color: MAP.ink, align: 'center' });

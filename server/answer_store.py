@@ -1,16 +1,15 @@
 """The local ledger: events own attempts, runs own archive state."""
 
 import json
-import re
 import sqlite3
 import time
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .study_rules import ANSWER_RUN_LIMIT, RETIRE_MARGIN, is_document_topic
 
-ANSWER_RUN_LIMIT = 50
-RETIRE_MARGIN = 3  # Same rule as BAL.retireAt and hasMastered in the game.
+MAX_SEQ = (1 << 63) - 1
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -63,7 +62,7 @@ def append(db, bank_id, event, at, *, allow_refill=True):
                 total = total + excluded.total, correct = correct + excluded.correct
         """, (bank_id, run_id, cursor.lastrowid, at, int(event['type'] == 'answer'), int(bool(event.get('right')))))
     if (allow_refill and cursor.rowcount and kind == 'answer' and event.get('refill')
-            and re.fullmatch(r't_[a-f0-9]{24}', event['topic'])):
+            and is_document_topic(event['topic'])):
         db.execute("""
             INSERT INTO study_refill_intents VALUES (?, ?, ?)
             ON CONFLICT(bankId, topicId) DO UPDATE SET seq = excluded.seq

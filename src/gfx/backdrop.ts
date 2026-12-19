@@ -1,12 +1,10 @@
-import { g, VH, VW } from './canvas';
+import { createBackdropContext, g, VH, VW } from './canvas';
 import { ART } from './assets';
 import { C, PRESS, withAlpha } from './theme';
 
-let print: HTMLCanvasElement | undefined;
 let archive: HTMLCanvasElement | undefined;
 
 function archivePrint() {
-  if (print) return print;
   const img = ART.arena;
   if (!img.complete || !img.naturalWidth) return;
   const surface = document.createElement('canvas');
@@ -35,7 +33,7 @@ function archivePrint() {
     }
   }
   ctx.putImageData(image, 0, 0);
-  return (print = surface);
+  return surface;
 }
 
 function composeBackdrop(ctx: CanvasRenderingContext2D, surface: HTMLCanvasElement, dim: number) {
@@ -62,13 +60,10 @@ export function archiveBackdrop() {
   if (archive) return archive;
   const surface = archivePrint();
   if (!surface) return;
-  const canvas = document.createElement('canvas');
-  canvas.width = VW;
-  canvas.height = VH;
-  const ctx = canvas.getContext('2d', { alpha: false });
+  const ctx = createBackdropContext();
   if (!ctx) return;
   composeBackdrop(ctx, surface, 0.58);
-  return (archive = canvas);
+  return (archive = ctx.canvas);
 }
 
 /**

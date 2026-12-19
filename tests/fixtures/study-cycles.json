@@ -1,0 +1,68 @@
+[
+  {"qid": "early", "now": 300, "use": {"step": 0, "dueAt": 100}, "expected": "active", "events": [
+    {"id": "early-0", "type": "answer", "right": true, "choice": 1, "answeredAt": 99, "cycleAt": 100},
+    {"id": "early-1", "type": "answer", "right": true, "choice": 1, "answeredAt": 99, "cycleAt": 100},
+    {"id": "early-2", "type": "answer", "right": true, "choice": 1, "answeredAt": 99, "cycleAt": 100}
+  ]},
+  {"qid": "at-deadline", "now": 100, "use": {"step": 0, "dueAt": 100}, "expected": "passed", "events": [
+    {"id": "at-deadline-0", "type": "answer", "right": true, "choice": 1, "answeredAt": 100, "cycleAt": 100},
+    {"id": "at-deadline-1", "type": "answer", "right": true, "choice": 1, "answeredAt": 100, "cycleAt": 100},
+    {"id": "at-deadline-2", "type": "answer", "right": true, "choice": 1, "answeredAt": 100, "cycleAt": 100}
+  ]},
+  {"qid": "review", "now": 300, "use": {"step": 0, "dueAt": 100}, "expected": "active", "events": [
+    {"id": "review-0", "type": "answer", "right": true, "choice": 1, "answeredAt": 100, "cycleAt": 100},
+    {"id": "review-1", "type": "answer", "right": true, "choice": 1, "answeredAt": 100, "cycleAt": 100},
+    {"id": "review-2", "type": "answer", "right": true, "choice": 1, "answeredAt": 101, "cycleAt": 100, "review": true}
+  ]},
+  {"qid": "stale-arrives-last", "now": 300, "use": {"step": 0, "dueAt": 200}, "expected": "passed", "events": [
+    {"id": "stale-arrives-last-0", "type": "answer", "right": true, "choice": 1, "answeredAt": 200, "cycleAt": 200},
+    {"id": "stale-arrives-last-1", "type": "answer", "right": true, "choice": 1, "answeredAt": 200, "cycleAt": 200},
+    {"id": "stale-arrives-last-2", "type": "answer", "right": true, "choice": 1, "answeredAt": 200, "cycleAt": 200},
+    {"id": "stale-arrives-last-3", "type": "answer", "right": true, "choice": 1, "answeredAt": 100, "cycleAt": 100}
+  ]},
+  {"qid": "other-cycle", "now": 300, "use": {"step": 0, "dueAt": 100}, "expected": "active", "events": [
+    {"id": "other-cycle-0", "type": "answer", "right": true, "choice": 1, "answeredAt": 100, "cycleAt": 100},
+    {"id": "other-cycle-1", "type": "answer", "right": true, "choice": 1, "answeredAt": 100, "cycleAt": 100},
+    {"id": "other-cycle-2", "type": "answer", "right": true, "choice": 1, "answeredAt": 200, "cycleAt": 200}
+  ]},
+  {"qid": "no-reset-event", "now": 300, "use": {"step": 0, "dueAt": 100, "resetId": "stale"}, "expected": "active", "events": [
+    {"id": "no-reset-event-0", "type": "answer", "right": true, "choice": 1, "answeredAt": 100, "cycleAt": 100},
+    {"id": "no-reset-event-1", "type": "answer", "right": true, "choice": 1, "answeredAt": 100, "cycleAt": 100},
+    {"id": "no-reset-event-2", "type": "answer", "right": true, "choice": 1, "answeredAt": 100, "cycleAt": 100}
+  ]},
+  {"qid": "reset-only", "now": 300, "use": {"step": 0, "dueAt": 100}, "expected": "active", "events": [
+    {"id": "r1", "type": "reset"},
+    {"id": "reset-only-1", "type": "answer", "right": true, "choice": 1, "answeredAt": 100, "cycleAt": 100},
+    {"id": "reset-only-2", "type": "answer", "right": true, "choice": 1, "answeredAt": 100, "cycleAt": 100},
+    {"id": "reset-only-3", "type": "answer", "right": true, "choice": 1, "answeredAt": 100, "cycleAt": 100}
+  ]},
+  {"qid": "reset-matched", "now": 300, "use": {"step": 0, "dueAt": 100, "resetId": "r2"}, "expected": "passed", "events": [
+    {"id": "r2", "type": "reset"},
+    {"id": "reset-matched-1", "type": "answer", "right": true, "choice": 1, "answeredAt": 100, "cycleAt": 100},
+    {"id": "reset-matched-2", "type": "answer", "right": true, "choice": 1, "answeredAt": 100, "cycleAt": 100},
+    {"id": "reset-matched-3", "type": "answer", "right": true, "choice": 1, "answeredAt": 100, "cycleAt": 100}
+  ]},
+  {"qid": "reset-after-cycle", "now": 300, "use": {"step": 0, "dueAt": 100}, "expected": "active", "events": [
+    {"id": "reset-after-cycle-0", "type": "answer", "right": true, "choice": 1, "answeredAt": 100, "cycleAt": 100},
+    {"id": "reset-after-cycle-1", "type": "answer", "right": true, "choice": 1, "answeredAt": 100, "cycleAt": 100},
+    {"id": "reset-after-cycle-2", "type": "answer", "right": true, "choice": 1, "answeredAt": 100, "cycleAt": 100},
+    {"id": "r3", "type": "reset"},
+    {"id": "reset-after-cycle-4", "type": "answer", "right": true, "choice": 1, "answeredAt": 50}
+  ]},
+  {"qid": "cooling", "now": 99, "use": {"step": 0, "dueAt": 100}, "expected": "cooling", "events": [
+    {"id": "cooling-0", "type": "answer", "right": true, "choice": 1, "answeredAt": 50},
+    {"id": "cooling-1", "type": "answer", "right": true, "choice": 1, "answeredAt": 50},
+    {"id": "cooling-2", "type": "answer", "right": true, "choice": 1, "answeredAt": 50}
+  ]},
+  {"qid": "expired", "now": 100, "use": {"step": 0, "dueAt": 100}, "expected": "active", "events": [
+    {"id": "expired-0", "type": "answer", "right": true, "choice": 1, "answeredAt": 50},
+    {"id": "expired-1", "type": "answer", "right": true, "choice": 1, "answeredAt": 50},
+    {"id": "expired-2", "type": "answer", "right": true, "choice": 1, "answeredAt": 50}
+  ]},
+  {"qid": "unmatched-base", "now": 300, "use": {"step": 0, "dueAt": 100, "resetId": "old"}, "expected": "passed", "events": [
+    {"id": "unmatched-base-0", "type": "answer", "right": true, "choice": 1, "answeredAt": 50},
+    {"id": "unmatched-base-1", "type": "answer", "right": true, "choice": 1, "answeredAt": 50},
+    {"id": "unmatched-base-2", "type": "answer", "right": true, "choice": 1, "answeredAt": 50},
+    {"id": "unmatched-base-3", "type": "answer", "right": true, "choice": 1, "answeredAt": 200, "cycleAt": 200}
+  ]}
+]

@@ -47,20 +47,6 @@ export function allQuestions(): Question[] {
   return flatBankCache.questions;
 }
 
-/**
- * 把几份各自独立、都带 `# 题库名` 的 md 合成一份文本。
- *
- * `parseQuestionBank` 遇到 `# ` 会先把这一行当题库名，所以多份直接拼接时
- * 只会留下最后一个名字。这里剥掉每份的一级标题（不动 `## 主题`），
- * 在最前面挂一个合集名。单份现在也能单独导入：只是题池会薄一些。
- */
-export function mergePacks(texts: string[], name = '合集题库'): string {
-  const body = texts
-    .map((t) => t.replace(/^#[ \t][^\n]*\r?\n/m, ''))
-    .join('\n\n');
-  return `# ${name}\n\n${body}`;
-}
-
 type BankRead = { ok: true; msg: string; bank: QuestionBank } | { ok: false; msg: string; missing?: boolean };
 
 /**
@@ -138,8 +124,12 @@ const remoteSnapshots = new Map<string, { version: number; result: BankRead; sha
 let bankReadVersion = 0;
 let documents: RemoteDocument[] = [];
 export const listDocuments = (): readonly RemoteDocument[] => documents;
+// 上传、确认和删除都可能触发刷新；较早发出的请求不能回滚新的文档清单。
+let documentReadVersion = 0;
 export async function refreshDocuments(): Promise<void> {
-  documents = await remoteDocuments();
+  const version = ++documentReadVersion;
+  const rows = await remoteDocuments();
+  if (rows && version === documentReadVersion) documents = rows;
 }
 /** 服务在不在 / 能不能出题 / 配的是哪个模型。**它不是必需项**：不在的时候玩家照样有完整的内置题库。 */
 let serviceInfoNow: ServiceInfo | null = null;
@@ -175,7 +165,7 @@ export interface BankRow {
   on: boolean;
   /** 随程序走的英语题库不可删除。 */
   builtin: boolean;
-  /** 由本机服务提供（`npm run serve`）：切它要等一次网络往返。 */
+  /** 由本机服务提供（`npm start`）：切它要等一次网络往返。 */
   remote?: boolean;
 }
 
@@ -190,6 +180,23 @@ export function listBanks(): BankRow[] {
     rows.push({ id, name: result.bank.name, ...shape, on: id === on, builtin: false, remote: true });
   }
   return rows;
+}
+
+/** 文档与生成题库共用编号。先列独立题库，再按文档顺序展示已生成和待生成的内容。 */
+export function libraryCatalog(rows: BankRow[]) {
+  const byId = new Map(rows.map(row => [row.id, row]));
+  const linked = documents.map(doc => {
+    const bank = byId.get(doc.docId);
+    byId.delete(doc.docId);
+    return { doc, bank };
+  });
+  const builtin: BankRow[] = [], standalone: BankRow[] = [], tests: BankRow[] = [];
+  for (const bank of byId.values()) {
+    if (bank.builtin) builtin.push(bank);
+    else if (!bank.on && bank.total === 1 && bank.topics === 1 && /^A 库\s*\d{13}$/.test(bank.name)) tests.push(bank);
+    else standalone.push(bank);
+  }
+  return { builtin, standalone, linked, tests };
 }
 
 /** 启动时解析一次内置题库；格式错误就让构建产物失败，不静默少一份。 */
@@ -232,7 +239,8 @@ function forgetRemoteBank(id: string, version: number) {
   return result;
 }
 
-async function readBankSnapshot(id: string): Promise<BankRead> {
+/** 浏览和切换共用同一份带版本的快照，浏览不会改变当前选择。 */
+export async function readBankSnapshot(id: string): Promise<BankRead> {
   if (shipped?.id === id) return readBank(id);
   const version = ++bankReadVersion;
   const result = await readBank(id);
@@ -270,6 +278,13 @@ export async function refreshServiceInfo(): Promise<boolean> {
   return !!serviceInfoNow;
 }
 
+/** 启动、重连或文档变动后，同步服务状态、题库与文档清单。 */
+export async function refreshLibrary(): Promise<number> {
+  if (!(await refreshServiceInfo())) return 0;
+  const [count] = await Promise.all([refreshRemoteBanks(), refreshDocuments()]);
+  return count;
+}
+
 /**
  * 问一次服务：还有哪些题库。
  *
@@ -277,10 +292,9 @@ export async function refreshServiceInfo(): Promise<boolean> {
  * 解析不了的直接不列 —— 列出来玩家点进去也是坏的。
  * 上次用的那份如果正好是服务端的，这会儿才能接上。
  */
-export async function refreshRemoteBanks(): Promise<number> {
-  if (!(await refreshServiceInfo())) return 0;
+async function refreshRemoteBanks(): Promise<number> {
   const version = ++bankReadVersion;
-  const [rows] = await Promise.all([remoteBanks(), refreshDocuments()]);
+  const rows = await remoteBanks();
   if (!rows) return 0;
   const ids = new Set(rows.map(row => row.id).filter(id => id !== shipped?.id));
   for (const [id, snapshot] of remoteSnapshots) {

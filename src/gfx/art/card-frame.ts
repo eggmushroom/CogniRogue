@@ -3,7 +3,6 @@ import { g, withContext } from '../canvas';
 import { cutOutline } from '../foreground';
 import { paperGrain } from '../paper-grain';
 import { CARD_PAPER, PRINT, tone, withAlpha } from '../theme';
-import { drawCardScene } from './basic-scenes';
 import { drawArtIcon, type ArtIconName } from './icons';
 
 type Kind = CardType | 'junk';
@@ -117,7 +116,7 @@ function paintFrame(kind: Kind, icon: ArtIconName, h: number) {
 // 只缓存各类牌共用的镂空边框。精炼、悬停和实时结算均不改变原画或边框。
 const frames = new Map<string, HTMLCanvasElement>();
 
-export function drawCardFrame(id: string, kind: Kind, icon: ArtIconName, h: number, lit: boolean) {
+export function cardFrame(kind: Kind, icon: ArtIconName, h: number) {
   const height = Math.round(h * 2);
   const key = kind + height;
   let frame = frames.get(key);
@@ -129,6 +128,10 @@ export function drawCardFrame(id: string, kind: Kind, icon: ArtIconName, h: numb
     withContext(ctx, () => paintFrame(kind, icon, height / 2));
     frames.set(key, frame);
   }
+  return frame;
+}
+
+export function drawCardFrame(frame: HTMLCanvasElement, scene: HTMLCanvasElement, h: number, lit: boolean) {
   g.save();
   outline(h);
   g.shadowColor = lit ? withAlpha(PRINT.ward, .5) : '#140d08bd';
@@ -139,6 +142,6 @@ export function drawCardFrame(id: string, kind: Kind, icon: ArtIconName, h: numb
     g.lineWidth = 5; g.strokeStyle = PRINT.ward; g.stroke();
   }
   g.restore();
-  drawCardScene(id);
+  g.drawImage(scene, 5, 33, 210, 210 * scene.height / scene.width);
   g.drawImage(frame, -6, -6, 232, frame.height / 2);
 }

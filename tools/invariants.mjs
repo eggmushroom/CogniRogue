@@ -106,6 +106,13 @@ const RULES = [
     ban: /\bG\.stamina\s*(?:[+\-*/]?=|\+\+|--)(?!=)/g,
   },
   {
+    id: 'combat/explicit-inputs',
+    why: '数值与计划层只接受明确输入，不能读取本局单例或消耗宝物；读取现场和提交结果由调用层负责',
+    applies: (rel) => /^src\/core\/(?:combat\/(?:strike|link|[\w-]+-rules|(?:[\w-]+-)?plan)|model\/(?:effects|modifiers))\.ts$/.test(rel),
+    owners: [],
+    ban: /\bG\b|\b(?:defOf|hasPower|rulesOf|usePower|settle)\s*\(|\brulesStatic\s*\(\s*\)/g,
+  },
+  {
     id: 'numeric/single-entry',
     why: '效果原型只在 model/effects.ts 定义、只在 combat/strike.ts 调用；任何第三处调用 resolveEff 都会重新长出「卡面一套数、结算一套数」',
     applies: (rel) => ts(rel) && (rel.startsWith('src/') || rel.startsWith('tools/')),

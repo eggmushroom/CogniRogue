@@ -3,9 +3,10 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import type { AgentQuestionUse, Question } from '../../src/core/model/types';
+import { isDocumentTopic, reviewSchedule } from '../../src/core/model/study';
 import type { GenQuestion } from './emit';
-import { hasSourceBody, headingsOf, sliceLines } from './chunk';
-import { pageRange, type Plan, type PlanTopic } from './plan';
+import { indexSource, type SourceIndex } from './chunk';
+import type { Plan, PlanTopic } from './plan';
 
 export interface SourceSection {
   id: string;
@@ -105,7 +106,7 @@ export type StudySnapshot = {
 type MemoryPart = 'source' | 'questions' | 'progress';
 
 function memoryPath(dir: string, topicId: string, part?: MemoryPart): string {
-  if (!/^t_[a-f0-9]{24}$/.test(topicId)) throw new Error(`Invalid topic ID: ${topicId}`);
+  if (!isDocumentTopic(topicId)) throw new Error(`Invalid topic ID: ${topicId}`);
   return resolve(dir, part ? `${topicId}.${part}.json` : `${topicId}.json`);
 }
 
@@ -129,12 +130,16 @@ export function sourceIndexFile(dir: string, { topicId, topic, source, sections 
 
 /** 暂存新建或发生变化的组件，与题库一起提交。缺少的组件在此时从旧格式迁移。 */
 export function changedTopicMemFiles(dir: string, mem: TopicMem) {
-  const { topicId, knowledge, cursor, stats, agentUses } = mem;
+  const { topicId, cursor, stats, agentUses } = mem;
   return [
     sourceIndexFile(dir, mem),
-    memoryFile(dir, topicId, 'questions', { knowledge }),
+    questionCatalogFile(dir, mem),
     memoryFile(dir, topicId, 'progress', { cursor, stats, agentUses }),
   ].filter(({ target, content }) => !existsSync(target) || readFileSync(target, 'utf8') !== content);
+}
+
+export function questionCatalogFile(dir: string, { topicId, knowledge }: Pick<TopicMem, 'topicId' | 'knowledge'>) {
+  return memoryFile(dir, topicId, 'questions', { knowledge });
 }
 
 export function newTopicMem(topic: string, source: string, topicId = `t_${createHash('sha256').update(`${source}\0${topic}`).digest('hex').slice(0, 24)}`): TopicMem {
@@ -175,83 +180,77 @@ export function syncBankQuestions(mem: TopicMem, questions: readonly Question[])
   }
 }
 
-export function topicIdOf(sourceId: string, source: string, topic: PlanTopic, disambiguate = false): string {
-  const headings = headingsOf(source).filter((heading) => heading.line <= topic.from);
-  const heading = headings.at(-1);
-  const path = headings.reduce<typeof headings>((path, item) => {
-    while (path.length && path.at(-1)!.level >= item.level) path.pop();
-    path.push(item);
-    return path;
-  }, []).map((item) => item.text).join('\0');
-  const duplicates = headings.filter((item) => item.text === (heading?.text ?? topic.title) && item.line <= topic.from).length;
-  const identity = `${sourceId}\0${path || topic.title}\0${duplicates}`
+export function topicIdOf(sourceId: string, source: SourceIndex, topic: PlanTopic, disambiguate = false): string {
+  const heading = source.headingAtOrBefore(topic.from);
+  const identity = `${sourceId}\0${heading?.path.join('\0') ?? topic.title}\0${heading?.occurrence ?? 0}`
     + (disambiguate ? `\0${topic.title}\0${topic.from}` : '');
   return `t_${createHash('sha256').update(identity).digest('hex').slice(0, 24)}`;
 }
 
+/** Before indexing or consuming a plan, each topic must own one distinct memory namespace. */
+export function indexedTopics(plan: Plan) {
+  if (plan.v !== 2 || !Array.isArray(plan.topics) || !plan.topics.length) throw new Error('无效的章节索引，请重新划分文档。');
+  const ids = new Set<string>();
+  for (const topic of plan.topics) {
+    if (typeof topic?.id !== 'string' || !isDocumentTopic(topic.id) || ids.has(topic.id) || typeof topic.title !== 'string' || !topic.title.trim()) {
+      throw new Error('章节编号无效、重复或标题为空，请重新划分文档。');
+    }
+    ids.add(topic.id);
+  }
+  return plan.topics as (PlanTopic & { id: string })[];
+}
+
 /** Both CLI entry points materialize the same sections before starting an agent. */
-export function prepareSections(plan: Plan, sourceId: string, source: string): SectionDocument[] {
-  const files = plan.topics.flatMap((topic) => {
-    topic.id = topicIdOf(sourceId, source, topic, plan.tier === 'agentic');
-    const mem = newTopicMem(topic.title, sourceId, topic.id);
+export function prepareSections(plan: Plan, sourceId: string, source: SourceIndex) {
+  const ids = new Set<string>();
+  for (const topic of plan.topics) {
+    // A fixed-size split can produce multiple units under one heading. Keep existing unique IDs stable.
+    const heading = topicIdOf(sourceId, source, topic, plan.tier === 'agentic');
+    topic.id = ids.has(heading) ? topicIdOf(sourceId, source, topic, true) : heading;
+    ids.add(topic.id);
+  }
+  plan.v = 2;
+  const topics = indexedTopics(plan);
+  const files = topics.flatMap(topic => {
+    const mem: TopicSourceIndex = { topic: topic.title, topicId: topic.id, source: sourceId };
     const documents = indexTopicMemory(mem, source, topic);
     topic.sections = mem.sections;
     return documents;
   });
-  plan.v = 2;
-  return files;
+  return { topics, files };
 }
 
 /** 划分时切出独立原文文件；JIT 后续只凭 ID 读取，不再扫描整本书。 */
-export function indexTopicMemory(mem: TopicMem, source: string, topic: PlanTopic): SectionDocument[] {
-  if (topic.subtopics?.length) {
-    const files = topic.subtopics.map((subtopic) => {
-      const id = sourceSectionId(mem.source, [mem.topicId, 'subtopic', String(subtopic.from), String(subtopic.to)]);
-      const content = sliceLines(source, subtopic.from, subtopic.to).trim();
-      return {
-        section: { id, title: subtopic.title, summary: subtopic.summary, hasBody: hasSourceBody(content), ...pageRange(source, subtopic.from, subtopic.to) },
-        file: { id, content: content + '\n' },
-      };
-    });
-    mem.sections = files.map(({ section }) => section);
-    return files.map(({ file }) => file);
+export function indexTopicMemory(mem: TopicSourceIndex, source: SourceIndex, topic: PlanTopic): SectionDocument[] {
+  const sections: SourceSection[] = [];
+  mem.sections = sections;
+  function section(meta: SourceSection, from: number, to: number): SectionDocument {
+    sections.push({ ...meta, hasBody: source.hasBody(from, to), ...source.pageRange(from, to) });
+    return { id: meta.id, content: source.slice(from, to).trim() + '\n' };
   }
-  const headings = headingsOf(source);
-  const heads = headings.filter((head) => head.line > topic.from && head.line < topic.to);
-  const atTopic = headings.find((head) => head.line === topic.from);
-  const rootLevel = atTopic?.level ?? 0;
-  type Node = { id: string; title: string; parentId?: string; level: number; from: number; path: string[] };
-  const root: Node = { id: '', title: topic.title, level: rootLevel, from: topic.from, path: [mem.topicId] };
-  const nodes: Node[] = [root];
-  const stack: Node[] = [root];
+  if (topic.subtopics?.length) {
+    return topic.subtopics.map(({ title, summary, from, to }) => {
+      const id = sourceSectionId(mem.source, [mem.topicId, 'subtopic', String(from), String(to)]);
+      return section({ id, title, summary }, from, to);
+    });
+  }
+  // 当前学习单元之外的父标题统一落到本单元根节点。只转换相对路径，不再推断层级。
+  const heads = source.headingsIn(topic.from + 1, topic.to);
+  const root = { id: sourceSectionId(mem.source, [mem.topicId]), path: [mem.topicId] };
+  const files = [section({ id: root.id, title: topic.title }, topic.from, heads[0]?.line ?? topic.to)];
+  const nodes = new Map<number, typeof root>();
   const occurrences = new Map<string, number>();
-  const makeId = (path: string[]) => {
+  for (const [i, head] of heads.entries()) {
+    const parent = nodes.get(head.parentLine) ?? root;
+    const path = [...parent.path, head.text];
     const key = path.join('\0');
     const occurrence = (occurrences.get(key) ?? 0) + 1;
     occurrences.set(key, occurrence);
-    return sourceSectionId(mem.source, path, occurrence);
-  };
-  root.id = makeId(root.path);
-  for (const head of heads) {
-    while (stack.length > 1 && stack[stack.length - 1]!.level >= head.level) stack.pop();
-    const parent = stack[stack.length - 1]!;
-    const path = [...parent.path, head.text];
-    const node: Node = { id: makeId(path), title: head.text, parentId: parent.id, level: head.level, from: head.line, path };
-    nodes.push(node);
-    stack.push(node);
+    const id = sourceSectionId(mem.source, path, occurrence);
+    nodes.set(head.line, { id, path });
+    files.push(section({ id, title: head.text, parentId: parent.id }, head.line, heads[i + 1]?.line ?? topic.to));
   }
-  const files = nodes.map((node, index) => {
-    const to = nodes[index + 1]?.from ?? topic.to;
-    const pages = pageRange(source, node.from, to);
-    const content = sliceLines(source, node.from, to).trim();
-    return {
-      metadata: { id: node.id, title: node.title, ...(node.parentId ? { parentId: node.parentId } : {}),
-        hasBody: hasSourceBody(content), ...(pages ?? {}) },
-      file: { id: node.id, content: content + '\n' },
-    };
-  });
-  mem.sections = files.map((entry) => entry.metadata);
-  return files.map((entry) => entry.file);
+  return files;
 }
 
 export function readMemorySection(mem: TopicMem, directory: string, id: string): string | null {
@@ -270,7 +269,7 @@ export function useSourceSections(mem: TopicMem, sections: SourceSection[] | und
     const saved = previous.get(section.id);
     if (saved !== undefined) return { ...section, hasBody: saved };
     const text = readMemorySection(mem, directory, section.id);
-    return text === null ? section : { ...section, hasBody: hasSourceBody(text) };
+    return text === null ? section : { ...section, hasBody: indexSource(text).hasBody() };
   });
 }
 
@@ -342,8 +341,6 @@ export function mergeSnapshot(
 }
 
 /** 审核通过的新题追加到原知识点。重复提交同一题号时保留原记录。 */
-const AGENT_COOLDOWN_DAYS = [1, 3, 7];
-
 export function recordApprovedQuestions(mem: TopicMem, questions: readonly GenQuestion[], now = Date.now()): string[] {
   const used: string[] = [];
   for (const q of questions) {
@@ -360,9 +357,8 @@ export function recordApprovedQuestions(mem: TopicMem, questions: readonly GenQu
     const savedUse = mem.agentUses?.[origin.qid];
     const current = savedUse?.resetId === origin.resetId ? savedUse : undefined;
     if (current?.dueAt !== origin.cycleAt) continue;
-    const step = Math.min(origin.step + 1, AGENT_COOLDOWN_DAYS.length - 1);
     (mem.agentUses ??= Object.create(null))[origin.qid] = {
-      dueAt: now + AGENT_COOLDOWN_DAYS[step]! * 86_400_000, step, cycleAt: origin.cycleAt, resetId: origin.resetId,
+      ...reviewSchedule(now, origin.step), cycleAt: origin.cycleAt, resetId: origin.resetId,
     };
     used.push(origin.qid);
   }

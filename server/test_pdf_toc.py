@@ -2,6 +2,7 @@ import asyncio
 import json
 import tempfile
 import unittest
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
@@ -11,7 +12,8 @@ from starlette.requests import Request
 import pymupdf
 
 from tools.pdf_toc import PdfTocError, parse_pdf_toc
-from server import app as service
+from server import documents, generation, model_config, pdf_document, pdf_import, pdf_plan, pdf_ranges, uploads, workers
+from server.app import create_runtime
 
 
 class PdfTocTests(unittest.TestCase):
@@ -137,27 +139,6 @@ class PdfTocTests(unittest.TestCase):
         with self.assertRaisesRegex(PdfTocError, "密码保护"):
             parse_pdf_toc(protected)
 
-    def test_api_parses_toc_without_creating_import_artifacts(self):
-        with pymupdf.open() as doc:
-            page = doc.new_page()
-            page.insert_text((45, 80), "Contents")
-            page.insert_text((45, 120), "Chapter 1 Introduction .......... 3")
-            data = doc.tobytes()
-
-        async def body():
-            return {"type": "http.request", "body": data, "more_body": False}
-
-        async def direct_worker(function, *args):
-            return function(*args)
-
-        with tempfile.TemporaryDirectory() as tmp, patch.object(service, "DOCS", Path(tmp)), \
-                patch.object(service, "run_in_threadpool", direct_worker):
-            result = asyncio.run(service.parse_document_toc(Request({"type": "http", "headers": []}, body)))
-            self.addCleanup(service.expire_preview, result["previewId"])
-            self.assertEqual(result["source"], "printed")
-            self.assertEqual(result["topics"][0]["title"], "Chapter 1 Introduction")
-            self.assertEqual(list(Path(tmp).iterdir()), [])
-
     def test_numbering_can_recover_flat_children_without_editing_bookmarks(self):
         with pymupdf.open() as doc:
             doc.new_page()
@@ -210,25 +191,6 @@ class PdfTocTests(unittest.TestCase):
         self.assertEqual([c['kind'] for c in result['chapters']], ['unit'])
         self.assertEqual([n['role'] for n in result['supplemental']], ['exercises', 'answers', 'back_matter'])
 
-    def test_api_filename_identifies_book_without_reading_page_text(self):
-        with pymupdf.open() as doc:
-            doc.new_page()
-            doc.set_toc([[1, 'A Tutorial', 1], [1, 'Hello', 1], [1, 'World', 1]])
-            data = doc.tobytes()
-
-        async def body():
-            return {'type': 'http.request', 'body': data, 'more_body': False}
-
-        scope = {'type': 'http', 'headers': [(b'x-doc-name', b'A%20Tutorial.pdf')]}
-        async def direct_worker(function, *args):
-            return function(*args)
-
-        with patch.object(service, 'run_in_threadpool', direct_worker), \
-                patch.object(pymupdf.Page, 'get_text', side_effect=AssertionError('body read')):
-            result = asyncio.run(service.parse_document_toc(Request(scope, body)))
-        self.addCleanup(service.expire_preview, result['previewId'])
-        self.assertEqual([c['title'] for c in result['topics']], ['A Tutorial', 'Hello', 'World'])
-
     def test_printed_orphan_cannot_become_child_of_unrelated_prefix(self):
         with pymupdf.open() as doc:
             page = doc.new_page()
@@ -247,47 +209,13 @@ class PdfTocTests(unittest.TestCase):
             with self.assertRaisesRegex(PdfTocError, '前 20 页'):
                 parse_pdf_toc(doc.tobytes())
 
-    def test_api_reports_missing_toc_instead_of_offering_a_fallback(self):
-        with pymupdf.open() as doc:
-            doc.new_page()
-            data = doc.tobytes()
-
-        async def body():
-            return {"type": "http.request", "body": data, "more_body": False}
-
-        async def direct_worker(function, *args):
-            return function(*args)
-
-        with patch.object(service, "run_in_threadpool", direct_worker), \
-                self.assertRaises(HTTPException) as error:
-            asyncio.run(service.parse_document_toc(Request({"type": "http", "headers": []}, body)))
-        self.assertEqual(error.exception.status_code, 422)
-        self.assertIn('未导入', error.exception.detail)
-        self.assertEqual(service._previews, {})
-
-    def test_api_rejects_invalid_pdf(self):
-        async def body():
-            return {"type": "http.request", "body": b"bad", "more_body": False}
-
-        async def direct_worker(function, *args):
-            return function(*args)
-
-        with patch.object(service, "run_in_threadpool", direct_worker), \
-                self.assertRaises(HTTPException) as error:
-            asyncio.run(service.parse_document_toc(Request({"type": "http", "headers": []}, body)))
-        self.assertEqual(error.exception.status_code, 400)
-
 
 class PdfDirectoryLifecycleTests(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
-        patches = patch.multiple(service, STORE=self.root, DOCS=self.root / 'docs', PLANS=self.root / 'plans',
-                                 GEN_BANKS=self.root / 'banks', JOBS=self.root / 'jobs', ANSWERS=self.root / 'answers',
-                                 jobs={}, document_mutations=set())
-        patches.start()
-        self.addCleanup(patches.stop)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.ctx = create_runtime(self.root)
+        self.enterContext(patch.object(pdf_import, 'TemporaryDirectory', partial(tempfile.TemporaryDirectory, dir=self.root)))
+        self.addCleanup(self.ctx.previews.clear)
 
     @staticmethod
     def pdf(missing=False):
@@ -309,47 +237,101 @@ class PdfDirectoryLifecycleTests(unittest.TestCase):
             return doc.tobytes()
 
     @staticmethod
-    def request(data):
+    def request(data, name=b'course.pdf'):
         async def receive():
             return {'type': 'http.request', 'body': data, 'more_body': False}
-        return Request({'type': 'http', 'headers': [(b'x-doc-name', b'course.pdf')]}, receive)
+        return Request({'type': 'http', 'headers': [(b'x-doc-name', name)]}, receive)
 
-    def preview(self, data):
-        async def direct_worker(fn, *args):
-            return fn(*args)
-        with patch.object(service, 'run_in_threadpool', direct_worker):
-            result = asyncio.run(service.parse_document_toc(self.request(data)))
-        self.addCleanup(service.expire_preview, result['previewId'])
-        return result
+    def preview(self, data, name=b'course.pdf'):
+        return asyncio.run(uploads.parse_document_toc(self.ctx, self.request(data, name)))
+
+    def test_api_parses_toc_without_creating_import_artifacts(self):
+        with pymupdf.open() as doc:
+            page = doc.new_page()
+            page.insert_text((45, 80), "Contents")
+            page.insert_text((45, 120), "Chapter 1 Introduction .......... 3")
+            result = self.preview(doc.tobytes(), b'document.pdf')
+        self.assertEqual(result['source'], 'printed')
+        self.assertEqual(result['topics'][0]['title'], 'Chapter 1 Introduction')
+        self.assertFalse(self.ctx.paths.docs.exists())
+        self.assertFalse(self.ctx.paths.plans.exists())
+
+    def test_api_filename_identifies_book_without_reading_page_text(self):
+        with pymupdf.open() as doc:
+            doc.new_page()
+            doc.set_toc([[1, 'A Tutorial', 1], [1, 'Hello', 1], [1, 'World', 1]])
+            data = doc.tobytes()
+        with patch.object(pymupdf.Page, 'get_text', side_effect=AssertionError('body read')):
+            result = self.preview(data, b'A%20Tutorial.pdf')
+        self.assertEqual([c['title'] for c in result['topics']], ['A Tutorial', 'Hello', 'World'])
+
+    def test_api_reports_missing_toc_instead_of_offering_a_fallback(self):
+        with pymupdf.open() as doc:
+            doc.new_page()
+            with self.assertRaises(HTTPException) as error:
+                self.preview(doc.tobytes())
+        self.assertEqual(error.exception.status_code, 422)
+        self.assertIn('未导入', error.exception.detail)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_api_rejects_invalid_pdf(self):
+        with self.assertRaises(HTTPException) as error:
+            self.preview(b'bad')
+        self.assertEqual(error.exception.status_code, 400)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_eviction_and_expiry_release_files_and_reject_stale_tokens(self):
+        data = self.pdf()
+        with patch.object(pdf_import, 'MAX_PREVIEWS', 1), patch.object(pdf_import, 'monotonic', return_value=0):
+            old = self.preview(data)['previewId']
+            first, = self.root.iterdir()
+            current = self.preview(data)['previewId']
+        self.assertFalse(first.exists())
+        with self.assertRaises(HTTPException) as stale:
+            uploads.confirm_pdf(self.ctx, pdf_import.PdfConfirmation(previewId=old))
+        self.assertEqual(stale.exception.status_code, 409)
+        with patch.object(pdf_import, 'monotonic', return_value=pdf_import.PREVIEW_TTL):
+            with self.assertRaises(HTTPException) as expired:
+                uploads.adjust_pdf(self.ctx, pdf_import.PdfAdjustments(previewId=current))
+        self.assertEqual(expired.exception.status_code, 409)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_expiry_during_confirmation_does_not_publish_a_document(self):
+        token = self.preview(self.pdf())['previewId']
+        with patch.object(pdf_import, 'monotonic', side_effect=[0, float('inf')]):
+            with self.assertRaises(HTTPException) as error:
+                uploads.confirm_pdf(self.ctx, pdf_import.PdfConfirmation(previewId=token, level=2))
+        self.assertEqual(error.exception.status_code, 409)
+        self.assertEqual(list(self.root.iterdir()), [])
 
     def queue(self, result, topic_id):
-        with patch.object(service, 'config', return_value={'key': 'test-only'}), patch.object(service, 'dispatch_jobs'):
-            response = service.start_generate(service.GenerateInput(docId=result['docId'], plan=result['planId'],
+        with patch.object(model_config, 'config', return_value={'key': 'test-only'}), patch.object(self.ctx.runner, 'dispatch'):
+            response = generation.start_generate(self.ctx, generation.GenerateInput(docId=result['docId'], plan=result['planId'],
                                                                      topics=[topic_id]))
-        return service.jobs[response['jobs'][0]['id']]
+        return self.ctx.runner.jobs[response['jobs'][0]['id']]
 
     def test_confirm_reopen_generate_reset_and_delete_keep_one_directory(self):
         data = self.pdf()
-        with patch.object(service.pdf_document, 'parse_pdf_toc', wraps=parse_pdf_toc) as parser:
+        with patch.object(pdf_document, 'parse_pdf_toc', wraps=parse_pdf_toc) as parser:
             with patch.object(pymupdf.Page, 'get_text', side_effect=AssertionError('preview read body')):
                 preview = self.preview(data)
-            self.assertFalse(service.DOCS.exists())
-            confirmation = service.PdfConfirmation(previewId=preview['previewId'], level=2)
-            saved = service.confirm_pdf(confirmation)
+            self.assertFalse(self.ctx.paths.docs.exists())
+            confirmation = pdf_import.PdfConfirmation(previewId=preview['previewId'], level=2)
+            saved = uploads.confirm_pdf(self.ctx, confirmation)
             doc_id = saved['docId']
             with self.assertRaises(HTTPException) as stale:
-                service.confirm_pdf(confirmation)
+                uploads.confirm_pdf(self.ctx, confirmation)
             self.assertEqual(stale.exception.status_code, 409)
             with self.assertRaises(HTTPException) as replan:
-                service.start_plan(service.PlanInput(docId=doc_id))
+                generation.start_plan(self.ctx, generation.PlanInput(docId=doc_id))
             self.assertEqual(replan.exception.status_code, 409)
 
-            original_pdf = service.DOCS / f'{doc_id}.pdf'
-            directory_file = service.PLANS / (saved['planId'] + '.json')
+            original_pdf = self.ctx.paths.docs / f'{doc_id}.pdf'
+            directory_file = self.ctx.paths.plans / (saved['planId'] + '.json')
             original_directory = directory_file.read_bytes()
             self.assertEqual(original_pdf.read_bytes(), data)
             self.assertEqual(list(self.root.rglob('*.md')), [])
-            reopened = service.get_document(doc_id)['plan']
+            reopened = documents.get_document(self.ctx, doc_id)['plan']
             self.assertEqual(reopened['pdf']['structure'], preview['structure'])
             topics = preview['levelOptions']['2']
             self.assertEqual(reopened['topics'], topics)
@@ -357,7 +339,7 @@ class PdfDirectoryLifecycleTests(unittest.TestCase):
             self.assertEqual(reopened['level'], 2)
             selected = topics[0]
             node_id = selected['sourceNodeId']
-            tree_nodes = {n['id']: n for n in service.pdf_document.walk(reopened['pdf']['structure'])}
+            tree_nodes = {n['id']: n for n in pdf_ranges.walk(reopened['pdf']['structure'])}
             chapter = tree_nodes[node_id]
             self.assertEqual(chapter['title'], 'Chapter 1 Foundations')
             self.assertEqual(chapter['pageRange'], {'from': 1, 'to': 3})
@@ -374,10 +356,10 @@ class PdfDirectoryLifecycleTests(unittest.TestCase):
                 return get_text(page, *args, **kwargs)
 
             with patch.object(pymupdf.Page, 'get_text', only_touched_pages):
-                service.prepare_pdf_topic(job)
+                workers.prepare_pdf_topic(self.ctx.paths, job)
             section_plan = json.loads(plan_path.read_text(encoding='utf-8'))
             actual = section_plan['topics'][0]['sections']
-            expected = list(service.pdf_document.walk([chapter]))
+            expected = list(pdf_ranges.walk([chapter]))
             self.assertEqual([s['id'] for s in actual], [n['id'] for n in expected])
             self.assertEqual(actual[0]['directoryPath'], ['Part I'])
             self.assertEqual(actual[0]['directoryRange'], chapter['pageRange'])
@@ -388,26 +370,26 @@ class PdfDirectoryLifecycleTests(unittest.TestCase):
             self.assertIn('Only detail body.', texts[2])
             self.assertNotIn('Adjacent chapter', ''.join(texts))
             self.assertCountEqual([p.stem for p in files.glob('*.md')], [n['id'] for n in expected])
-            with patch.object(service.pdf_document, 'extract_sections', side_effect=AssertionError('cached body reread')):
-                service.prepare_pdf_topic(job)
+            with patch.object(pdf_document, 'extract_sections', side_effect=AssertionError('cached body reread')):
+                workers.prepare_pdf_topic(self.ctx.paths, job)
             self.assertEqual(directory_file.read_bytes(), original_directory)
 
-            service.reset_document(doc_id)
+            documents.reset_document(self.ctx, doc_id)
             self.assertFalse(files.exists())
             self.assertEqual(directory_file.read_bytes(), original_directory)
-            self.assertEqual(service.get_document(doc_id)['plan'], reopened)
+            self.assertEqual(documents.get_document(self.ctx, doc_id)['plan'], reopened)
             self.assertTrue(original_pdf.exists())
-            service.delete_document(doc_id)
+            documents.delete_document(self.ctx, doc_id)
             self.assertFalse(directory_file.exists())
             self.assertFalse(original_pdf.exists())
             parser.assert_called_once()
 
     def test_missing_heading_does_not_block_reliable_page_range_extraction(self):
         result = self.preview(self.pdf(missing=True))
-        saved = service.confirm_pdf(service.PdfConfirmation(previewId=result['previewId'], level=2))
-        plan = service.get_document(saved['docId'])['plan']
+        saved = uploads.confirm_pdf(self.ctx, pdf_import.PdfConfirmation(previewId=result['previewId'], level=2))
+        plan = documents.get_document(self.ctx, saved['docId'])['plan']
         topic = plan['topics'][0]
-        sections = service.pdf_document.extract_sections(service.DOCS / (saved['docId'] + '.pdf'), plan, topic)
+        sections = pdf_document.extract_sections(self.ctx.paths.docs / (saved['docId'] + '.pdf'), plan, topic)
         self.assertIn('Only rule body.', sections[1][1])
         self.assertIn('Only detail body.', sections[2][1])
 
@@ -418,10 +400,10 @@ class PdfDirectoryLifecycleTests(unittest.TestCase):
             doc.new_page().insert_text((40, 50), 'Continuation.\n1.2  Running Python\nNext section.')
             doc.set_toc([[1, 'Programs', 1], [1, 'Running Python', 2]])
             data = self.preview(doc.tobytes())
-        saved = service.confirm_pdf(service.PdfConfirmation(previewId=data['previewId']))
-        plan = service.get_document(saved['docId'])['plan']
-        [(meta, text)] = service.pdf_document.extract_sections(
-            service.DOCS / (saved['docId'] + '.pdf'), plan, plan['topics'][0])
+        saved = uploads.confirm_pdf(self.ctx, pdf_import.PdfConfirmation(previewId=data['previewId']))
+        plan = documents.get_document(self.ctx, saved['docId'])['plan']
+        [(meta, text)] = pdf_document.extract_sections(
+            self.ctx.paths.docs / (saved['docId'] + '.pdf'), plan, plan['topics'][0])
         self.assertEqual(meta['directoryRange'], {'from': 1, 'to': 2})
         self.assertIn('First paragraph.', text)
         self.assertIn('Continuation.', text)
@@ -435,13 +417,11 @@ class PdfDirectoryLifecycleTests(unittest.TestCase):
                 page = doc.new_page()
                 for i, line in enumerate(lines):
                     page.insert_text((40, 50 + i * 25), line)
-                before = set(service._previews)
                 with self.assertRaises(HTTPException) as error:
                     self.preview(doc.tobytes())
                 self.assertEqual(error.exception.status_code, 422)
                 self.assertIn(reason, error.exception.detail)
-                self.assertEqual(set(service._previews), before)
-                self.assertFalse(service.DOCS.exists())
+                self.assertEqual(list(self.root.iterdir()), [])
 
     def test_correct_bookmark_reindexes_inherited_parent_and_keeps_evidence(self):
         data = self.preview(self.pdf())
@@ -449,14 +429,14 @@ class PdfDirectoryLifecycleTests(unittest.TestCase):
         token = data['previewId']
         for changes in ({uid: 3}, {uid: 0}, {'unknown': 1}, {data['structure'][0]['id']: 2}):
             with self.assertRaises(HTTPException):
-                service.adjust_pdf(service.PdfAdjustments(previewId=token, overrides=changes))
+                uploads.adjust_pdf(self.ctx, pdf_import.PdfAdjustments(previewId=token, overrides=changes))
         edits = dict(previewId=token, overrides={uid: 2})
-        with patch.object(service.pdf_document, 'preview', side_effect=AssertionError('reparsed')):
-            views = service.adjust_pdf(service.PdfAdjustments(**edits))
+        with patch.object(pdf_document, 'preview', side_effect=AssertionError('reparsed')):
+            views = uploads.adjust_pdf(self.ctx, pdf_import.PdfAdjustments(**edits))
             self.assertEqual(views['levelOptions']['1'][0]['pageFrom'], 2)
-            self.assertEqual(service.adjust_pdf(service.PdfAdjustments(previewId=token))['levelOptions']['1'][0]['pageFrom'], 1)
-            saved = service.confirm_pdf(service.PdfConfirmation(**edits))
-        plan = json.loads((service.PLANS / (saved['planId'] + '.json')).read_text())
+            self.assertEqual(uploads.adjust_pdf(self.ctx, pdf_import.PdfAdjustments(previewId=token))['levelOptions']['1'][0]['pageFrom'], 1)
+            saved = uploads.confirm_pdf(self.ctx, pdf_import.PdfConfirmation(**edits))
+        plan = json.loads((self.ctx.paths.plans / (saved['planId'] + '.json')).read_text())
         root = plan['pdf']['structure'][0]
         child = root['children'][0]
         self.assertEqual((root['pdfPage'], child['pdfPage'], child['page']), (2, 2, 1))
@@ -477,13 +457,16 @@ class PdfDirectoryLifecycleTests(unittest.TestCase):
         token = data['previewId']
         for offsets in ({preface['id']: 1}, {first['id']: 6}, {restart['id']: 2}):
             with self.assertRaises(HTTPException):
-                service.confirm_pdf(service.PdfConfirmation(previewId=token, offsets=offsets))
+                uploads.confirm_pdf(self.ctx, pdf_import.PdfConfirmation(previewId=token, offsets=offsets))
         edits = dict(previewId=token, offsets={first['id']: 1}, overrides={notes['id']: 6})
         for _ in range(2):
-            views = service.adjust_pdf(service.PdfAdjustments(**edits))
+            views = uploads.adjust_pdf(self.ctx, pdf_import.PdfAdjustments(**edits))
             self.assertEqual([t['pageFrom'] for t in views['levelOptions']['1']], [1, 4, 7, 10, 14])
-        saved = service.confirm_pdf(service.PdfConfirmation(**edits, selectedIds=[first['id']]))
-        plan = json.loads((service.PLANS / (saved['planId'] + '.json')).read_text())
+            self.assertEqual([t['pageFrom'] for t in views['levelOptions']['2']], [1, 6, 7, 10, 14])
+        original = uploads.adjust_pdf(self.ctx, pdf_import.PdfAdjustments(previewId=token))
+        self.assertEqual(original['levelOptions'], data['levelOptions'])
+        saved = uploads.confirm_pdf(self.ctx, pdf_import.PdfConfirmation(**edits, selectedIds=[first['id']]))
+        plan = json.loads((self.ctx.paths.plans / (saved['planId'] + '.json')).read_text())
         self.assertEqual(len(plan['topics']), 1)
         roots = plan['pdf']['structure']
         self.assertEqual(roots[0]['pageRange'], {'from': 1, 'to': 4})
@@ -494,7 +477,7 @@ class PdfDirectoryLifecycleTests(unittest.TestCase):
     def test_segment_breaks_on_unlabelled_pages_and_changed_offset(self):
         entries = [dict(id=str(i), pdfPage=p, printedPage=n, rangeSource='link', children=[])
                    for i, (p, n) in enumerate([(2, 1), (4, 3), (6, 4), (7, 5), (8, None), (9, 7), (11, 9)])]
-        self.assertEqual(service.pdf_document.offset_groups(dict(pageLabels=[], structure=entries)),
+        self.assertEqual(pdf_plan.offset_groups(dict(pageLabels=[], structure=entries)),
                          {'0': ['0', '1'], '2': ['2', '3'], '5': ['5', '6']})
 
     def test_decode_unicode_label_and_separate_tight_section_number(self):
@@ -522,19 +505,19 @@ class PdfDirectoryLifecycleTests(unittest.TestCase):
         token = result['previewId']
         for pages in [{}, {a: 2}, {a: 1, b: 3}, {a: 3, b: 2}, {a: 2, b: 4}, {a: 2, b: 3, 'other': 3}]:
             with self.assertRaises(HTTPException) as error:
-                service.confirm_pdf(service.PdfConfirmation(previewId=token, pages=pages))
+                uploads.confirm_pdf(self.ctx, pdf_import.PdfConfirmation(previewId=token, pages=pages))
             self.assertEqual(error.exception.status_code, 422)
-            self.assertFalse(service.DOCS.exists())
+            self.assertFalse(self.ctx.paths.docs.exists())
         with self.assertRaises(HTTPException):
-            service.confirm_pdf(service.PdfConfirmation(previewId=token, pages={a: 2, b: 3}, selectedIds=['bad']))
-        saved = service.confirm_pdf(service.PdfConfirmation(previewId=token, pages={a: 2, b: 3}))
-        plan = service.get_document(saved['docId'])['plan']
+            uploads.confirm_pdf(self.ctx, pdf_import.PdfConfirmation(previewId=token, pages={a: 2, b: 3}, selectedIds=['bad']))
+        saved = uploads.confirm_pdf(self.ctx, pdf_import.PdfConfirmation(previewId=token, pages={a: 2, b: 3}))
+        plan = documents.get_document(self.ctx, saved['docId'])['plan']
         first = plan['pdf']['structure'][0]
         self.assertIsNone(first['page'])
         self.assertEqual(first['pdfPage'], 2)
         self.assertEqual(first['pageRange'], {'from': 2, 'to': 3})
         self.assertEqual(plan['topics'][0]['pageTo'], 3)
-        sections = service.pdf_document.extract_sections(service.DOCS / (saved['docId'] + '.pdf'), plan, plan['topics'][0])
+        sections = pdf_document.extract_sections(self.ctx.paths.docs / (saved['docId'] + '.pdf'), plan, plan['topics'][0])
         self.assertIn('A paragraph.', sections[0][1])
         self.assertNotIn('Limits', sections[0][1])
 
@@ -548,6 +531,23 @@ class PdfDirectoryLifecycleTests(unittest.TestCase):
             self.assertEqual(result['missingPages'], [])
             self.assertEqual(result['structure'][0]['pdfPage'], 2)
 
+    def test_printed_span_exceeds_document_requires_manual_positions(self):
+        with pymupdf.open() as doc:
+            for _ in range(3):
+                doc.new_page()
+            doc[0].insert_text((40, 50), 'Contents\nChapter 1 .... 1\nChapter 2 .... 99')
+            result = self.preview(doc.tobytes())
+        missing = result['missingPages']
+        self.assertEqual([n['printed'] for n in missing], [1, 99])
+        self.assertTrue(all('跨度' in n['reason'] for n in missing))
+        token = result['previewId']
+        with self.assertRaises(HTTPException) as exc:
+            uploads.confirm_pdf(self.ctx, pdf_import.PdfConfirmation(previewId=token))
+        self.assertEqual(exc.exception.status_code, 422)
+        pages = {missing[0]['id']: 2, missing[1]['id']: 3}
+        saved = uploads.confirm_pdf(self.ctx, pdf_import.PdfConfirmation(previewId=token, pages=pages))
+        self.assertEqual([t['pageFrom'] for t in documents.get_document(self.ctx, saved['docId'])['plan']['topics']], [2, 3])
+
     def test_printed_page_anchor_maps_pages_after_front_matter(self):
         with pymupdf.open() as doc:
             for _ in range(6):
@@ -556,9 +556,9 @@ class PdfDirectoryLifecycleTests(unittest.TestCase):
             result = self.preview(doc.tobytes())
         self.assertEqual(result['source'], 'printed')
         self.assertEqual(len(result['missingPages']), 2)
-        saved = service.confirm_pdf(service.PdfConfirmation(
+        saved = uploads.confirm_pdf(self.ctx, pdf_import.PdfConfirmation(
             previewId=result['previewId'], pageAnchor={'printed': 1, 'pdf': 4}))
-        plan = service.get_document(saved['docId'])['plan']
+        plan = documents.get_document(self.ctx, saved['docId'])['plan']
         roots = plan['pdf']['structure']
         self.assertEqual([node['pdfPage'] for node in roots], [4, 6])
         self.assertEqual([node['pageRange'] for node in roots],
@@ -593,9 +593,9 @@ class PdfDirectoryLifecycleTests(unittest.TestCase):
         token = data['previewId']
         for pages in ({}, {c['id']: 9}, {c['id']: 0}):
             with self.assertRaises(HTTPException):
-                service.confirm_pdf(service.PdfConfirmation(previewId=token, pages=pages, selectedIds=[b['id']]))
-        saved = service.confirm_pdf(service.PdfConfirmation(previewId=token, selectedIds=[a['id'], d['id']]))
-        plan = service.get_document(saved['docId'])['plan']
+                uploads.confirm_pdf(self.ctx, pdf_import.PdfConfirmation(previewId=token, pages=pages, selectedIds=[b['id']]))
+        saved = uploads.confirm_pdf(self.ctx, pdf_import.PdfConfirmation(previewId=token, selectedIds=[a['id'], d['id']]))
+        plan = documents.get_document(self.ctx, saved['docId'])['plan']
         self.assertEqual(plan['pdf']['structure'], data['structure'])
         self.assertEqual([t['title'] for t in plan['topics']], ['A', 'D'])
 
@@ -627,9 +627,9 @@ class PdfDirectoryLifecycleTests(unittest.TestCase):
         self.assertEqual(b['pageRange'], {'from': 5, 'to': 8})
         self.assertEqual(data['topics'][0]['missingPageIds'], [first['id'], last['id']])
         self.assertEqual(data['levelOptions']['2'][1]['missingPageIds'], [last['id']])
-        saved = service.confirm_pdf(service.PdfConfirmation(previewId=data['previewId'],
+        saved = uploads.confirm_pdf(self.ctx, pdf_import.PdfConfirmation(previewId=data['previewId'],
                                     pages={first['id']: 2, last['id']: 4}, selectedIds=[a['id']]))
-        children = service.get_document(saved['docId'])['plan']['pdf']['structure'][0]['children']
+        children = documents.get_document(self.ctx, saved['docId'])['plan']['pdf']['structure'][0]['children']
         self.assertEqual([n['pdfPage'] for n in children], [2, 3, 4])
         self.assertEqual([n['page'] for n in children], [1, 3, 8])
 
@@ -643,9 +643,9 @@ class PdfDirectoryLifecycleTests(unittest.TestCase):
         self.assertIsNone(group['pdfPage'])
         first = group['children'][0]['id']
         self.assertEqual([t['missingPageIds'] for t in data['topics']], [[first], [first], []])
-        saved = service.confirm_pdf(service.PdfConfirmation(previewId=data['previewId'],
+        saved = uploads.confirm_pdf(self.ctx, pdf_import.PdfConfirmation(previewId=data['previewId'],
                                     pages={first: 3}, selectedIds=[a['id']]))
-        self.assertEqual(service.get_document(saved['docId'])['plan']['topics'][0]['pageTo'], 3)
+        self.assertEqual(documents.get_document(self.ctx, saved['docId'])['plan']['topics'][0]['pageTo'], 3)
 
     def test_shared_boundary_shallow_leaf_and_selection(self):
         with pymupdf.open() as doc:
@@ -663,9 +663,9 @@ class PdfDirectoryLifecycleTests(unittest.TestCase):
         uid = units[2]['sourceNodeId']
         for ids in [[], [uid, uid], [roots[1]['id']]]:
             with self.assertRaises(HTTPException):
-                service.confirm_pdf(service.PdfConfirmation(previewId=data['previewId'], level=2, selectedIds=ids))
-        saved = service.confirm_pdf(service.PdfConfirmation(previewId=data['previewId'], level=2, selectedIds=[uid]))
-        plan = service.get_document(saved['docId'])['plan']
+                uploads.confirm_pdf(self.ctx, pdf_import.PdfConfirmation(previewId=data['previewId'], level=2, selectedIds=ids))
+        saved = uploads.confirm_pdf(self.ctx, pdf_import.PdfConfirmation(previewId=data['previewId'], level=2, selectedIds=[uid]))
+        plan = documents.get_document(self.ctx, saved['docId'])['plan']
         self.assertEqual(plan['topics'], [units[2]])
         self.assertEqual(plan['pdf']['structure'], roots)
 
@@ -679,15 +679,15 @@ class PdfDirectoryLifecycleTests(unittest.TestCase):
                 self.assertEqual(len(data['missingPages']), 2)
                 self.assertTrue(all(n['pageRange'] is None for n in data['structure']))
                 with self.assertRaises(HTTPException):
-                    service.confirm_pdf(service.PdfConfirmation(previewId=data['previewId']))
+                    uploads.confirm_pdf(self.ctx, pdf_import.PdfConfirmation(previewId=data['previewId']))
         with pymupdf.open() as doc:
             doc.new_page()
             doc.set_toc([[1, 'A', 1]])
             data = self.preview(doc.tobytes())
-        saved = service.confirm_pdf(service.PdfConfirmation(previewId=data['previewId']))
-        plan = service.get_document(saved['docId'])['plan']
-        with self.assertRaisesRegex(service.pdf_document.LocationError, '正文'):
-            service.pdf_document.extract_sections(service.DOCS / (saved['docId'] + '.pdf'), plan, plan['topics'][0])
+        saved = uploads.confirm_pdf(self.ctx, pdf_import.PdfConfirmation(previewId=data['previewId']))
+        plan = documents.get_document(self.ctx, saved['docId'])['plan']
+        with self.assertRaisesRegex(pdf_document.LocationError, '正文'):
+            pdf_document.extract_sections(self.ctx.paths.docs / (saved['docId'] + '.pdf'), plan, plan['topics'][0])
 
     def test_internal_link_and_label_conflict(self):
         with pymupdf.open() as doc:
@@ -706,9 +706,9 @@ class PdfDirectoryLifecycleTests(unittest.TestCase):
             self.assertEqual(node['locationStatus'], 'conflict')
             self.assertIsNone(node['pdfPage'])
             with self.assertRaises(HTTPException):
-                service.confirm_pdf(service.PdfConfirmation(previewId=data['previewId'],
+                uploads.confirm_pdf(self.ctx, pdf_import.PdfConfirmation(previewId=data['previewId'],
                                     pageAnchor={'printed': 1, 'pdf': 2}))
-            service.confirm_pdf(service.PdfConfirmation(previewId=data['previewId'], pages={node['id']: 2}))
+            uploads.confirm_pdf(self.ctx, pdf_import.PdfConfirmation(previewId=data['previewId'], pages={node['id']: 2}))
 
     def test_margin_segments_survive_save_and_feed_agent_without_reparsing(self):
         with pymupdf.open() as doc:
@@ -727,11 +727,11 @@ class PdfDirectoryLifecycleTests(unittest.TestCase):
         self.assertEqual((preface['pdfPage'], first['pdfPage'], last['pdfPage']), (2, 6, 65))
         self.assertEqual(first['page'], 1)
         self.assertEqual(first['children'][0]['mappingIndex'], 1)
-        with patch.object(service.pdf_document, 'parse_pdf_toc', side_effect=AssertionError('reparsed')):
-            saved = service.confirm_pdf(service.PdfConfirmation(previewId=result['previewId'], selectedIds=[first['id']]))
-            plan = service.get_document(saved['docId'])['plan']
+        with patch.object(pdf_document, 'parse_pdf_toc', side_effect=AssertionError('reparsed')):
+            saved = uploads.confirm_pdf(self.ctx, pdf_import.PdfConfirmation(previewId=result['previewId'], selectedIds=[first['id']]))
+            plan = documents.get_document(self.ctx, saved['docId'])['plan']
             self.assertEqual(plan['pdf']['pageMapping'], mapping)
-            sections = service.pdf_document.extract_sections(service.DOCS / (saved['docId'] + '.pdf'), plan, plan['topics'][0])
+            sections = pdf_document.extract_sections(self.ctx.paths.docs / (saved['docId'] + '.pdf'), plan, plan['topics'][0])
         meta = sections[0][0]
         self.assertEqual((meta['printedPage'], meta['rangeSource'], meta['endBeforeId']), (1, 'sampled_offset', last['id']))
         self.assertEqual(sections[1][0]['parentId'], first['id'])
@@ -780,7 +780,7 @@ class PdfDirectoryLifecycleTests(unittest.TestCase):
 
     def test_direct_pdf_upload_cannot_accidentally_call_text_conversion(self):
         with self.assertRaises(HTTPException) as refused:
-            asyncio.run(service.upload_doc(self.request(b''), 'course.pdf'))
+            asyncio.run(uploads.upload_doc(self.ctx, self.request(b''), 'course.pdf'))
         self.assertEqual(refused.exception.status_code, 400)
 
 

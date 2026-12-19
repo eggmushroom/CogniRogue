@@ -16,7 +16,7 @@ import {
   endTurn, enterNode, forgetCard, initBank, openCardPick, restHeal,
   skipReward, startRun, startStudy, takeCard, ackPower, toggleCard, submitCombo, upgradeCard, cardKind,
   resetStageMemory,
-  moveOf, cancelPanel, isUpgraded, setScheduler,
+  moveOf, rulesStatic, cancelPanel, isUpgraded, setScheduler,
   buyShopOffer, leaveShop, shopOfferBlocker,
 } from '../src/core';
 
@@ -174,9 +174,9 @@ function bestNode(): string | null {
  * 穿透 / 回血 / 抽牌加分。只用于模拟玩家的取卡选择，不是游戏规则。
  */
 function cardScore(c: CardDef): number {
-  const { out, grant, edge } = planCardStrike(c.id, {}, {
+  const { out, grant, edge } = planCardStrike(c, {
     ...EMPTY_LINK, block: 8, drawnThisTurn: 5, drawnThisBattle: 15, selfPaidThisBattle: 4, strikesThisTurn: 3,
-  });
+  }, rulesStatic());
   return out.hits.reduce((n, h) => n + h, 0) + out.blk * 0.8 + (out.pierce ? 2 : 0)
     + out.heal * 2 + Math.min(3, out.healPer) * out.hits.length + out.draw * 4
     - out.selfHp * 5 + edge * 6
@@ -188,9 +188,10 @@ function planCombo() {
   const move = G.enemy ? moveOf(G.enemy) : null;
   const incoming = move?.k === 'atk' ? Math.max(0, G.enemy!.dmg + (move.add ?? 0)) * (move.times ?? 1) : 0;
   const defend = incoming > G.block;
+  const rules = rulesStatic();
   return G.hand.flatMap((id, idx) => {
     if (!canAsk(id)) return [];
-    const { out, grant, edge } = planCardStrike(id);
+    const { out, grant, edge } = planCardStrike(defOf(id), G, rules);
     const damage = out.hits.reduce((total, hit) => total + hit, 0);
     if (out.selfHp >= G.hp && damage < (G.enemy?.hp ?? 0)) return [];
     const setup = Boolean(grant || edge);

@@ -68,7 +68,8 @@ def serve(data: Path, listener: socket.socket, executable: str | None) -> None:
     import uvicorn
     from starlette.middleware.trustedhost import TrustedHostMiddleware
     from starlette.responses import PlainTextResponse
-    from server.app import app, DESKTOP
+    from server.app import app
+    from server.runtime import DESKTOP
 
     port = listener.getsockname()[1]
     url = f'http://{HOST}:{port}'

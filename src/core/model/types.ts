@@ -153,7 +153,7 @@ export type PowerId =
  *
  * stagecheck 会检查声明 `always` 的宝物是否真的进了 `rulesOf`，否则构建失败。
  */
-export type PowerScope = 'always' | 'fight' | 'stage' | 'run' | 'instant';
+type PowerScope = 'always' | 'fight' | 'stage' | 'run' | 'instant';
 
 export interface PowerDef {
   id: PowerId;
@@ -184,7 +184,7 @@ export interface Pack {
  */
 export type CardId = string;
 
-export type MoveKind = 'atk' | 'def' | 'jam' | 'buff';
+type MoveKind = 'atk' | 'def' | 'jam' | 'buff';
 
 export interface Move {
   k: MoveKind;
@@ -378,7 +378,7 @@ export interface PracticeRun {
   lastQuestion?: string;
 }
 
-export interface EndlessTest {
+interface EndlessTest {
   kills: number;
   firstCorrect: number;
 }
@@ -399,7 +399,6 @@ export interface ReportData {
   mode: string;
   runOk: number;
   runBad: number;
-  deckSize: number;
   mastery: number;
   rows: ReportRow[];
   growth: RunGrowth;
@@ -412,15 +411,10 @@ export interface ReportData {
 export type CardPickFrom = { k: 'rest' } | { k: 'event'; ev: EventDef };
 export type CardPickMode = 'up' | 'rm' | 'copy';
 
-/** 单行输入的草稿值。 */
-export interface EditField {
-  value: string;
-}
-
 export interface ModelForm {
-  base: EditField;
-  model: EditField;
-  key: EditField;
+  baseUrl: string;
+  model: string;
+  key: string;
   /** 密钥是否明文。 */
   reveal: boolean;
   connection: boolean;
@@ -519,7 +513,7 @@ export type Panel =
   | { k: 'event'; ev: EventDef }
   | { k: 'deck'; resume?: StopPanel }
   | { k: 'pile'; kind: 'draw' | 'discard' }
-  | { k: 'help'; fromSettings?: { msg: string; ok: boolean } }
+  | { k: 'help'; page?: number; fromSettings?: { msg: string; ok: boolean } }
   | { k: 'growth'; from?: ReportData; level?: number }
   | { k: 'pack'; msg: string; ok: boolean; loading?: boolean;
     page?: BankPage;
@@ -530,7 +524,6 @@ export type Panel =
 
 export interface BankPage {
   bankId: string;
-  bank: QuestionBank;
   topic?: string;
   question?: string;
   questionSource?: QuestionSourceView;
@@ -545,7 +538,7 @@ export interface QuestionSource {
 
 export interface QuestionSourceSection { id: string; title: string; text: string; pages: number[] }
 
-export type QuestionSourceReader = { id: string; title: string; documentName: string } & (
+type QuestionSourceReader = { id: string; title: string; documentName: string } & (
   { state: 'loading' | 'empty' | 'error' } | { state: 'ready'; section: QuestionSourceSection }
 );
 
@@ -576,25 +569,39 @@ export interface PdfEdits {
   overrides: Record<string, number>;
 }
 
+/** 服务端提供原始目录和各层投影；本地只额外记录当前层级与尚未提交的修改。 */
+export interface PdfDirectory {
+  previewId: string;
+  pageCount: number;
+  source: 'bookmark' | 'printed';
+  structure: PdfNode[];
+  offsetGroups: Record<string, string[]>;
+  maxLevel: number;
+  levelOptions: Record<string, PlanTopicView[]>;
+  missingPages: Array<{ id: string; title: string; printed: number | string | null; canMap: boolean; reason?: string }>;
+}
+
+export type PdfPageAnchor = { printed: number; pdf: number };
+
+export interface PdfPreview extends PdfDirectory {
+  label: string;
+  level: number;
+  edits: PdfEdits;
+  pages: Record<string, number>;
+}
+
 /** 预览与题库复用同一份主题清单；只有已导入的计划可以提交出题。 */
 export interface PlanView {
   docId: string;
   name: string;
   pdfWarning?: string;
   pdfDirectory?: boolean;
-  pdfPreview?: {
-    structure: PdfNode[]; offsetGroups: Record<string, string[]>; edits: PdfEdits;
-    label: string; previewId: string; pageCount: number; level: number; maxLevel: number;
-    source: 'bookmark' | 'printed';
-    levelOptions: Record<string, PlanTopicView[]>;
-    missingPages: Array<{ id: string; title: string; printed: number | string | null; canMap: boolean; reason?: string }>;
-    pages: Record<string, number>;
-  };
+  pdfPreview?: PdfPreview;
   /** 这一份计划是怎么切出来的：目录 / 模型 / 固定大小。 */
   tier: 'toc' | 'agentic' | 'fixed' | '';
   agenticWindow: number;
   agenticOverlapChars: number;
-  agenticOverlapInput?: EditField;
+  agenticOverlapInput?: string;
   chars: number;
   topics: PlanTopicView[];
   /** 回落原因之类的说明。空数组 = 一切按计划。 */
@@ -641,8 +648,6 @@ export interface GameState {
   combo: Combo | null;
   /** 学习模式：本回合已问过的题不能再分给另一张牌。 */
   studyAskedThisTurn: Set<string>;
-  /** 仍有未掌握题，但本回合都已经问过；下回合再练。 */
-  studyTurnBlocked: boolean;
   /** 本回合已出过的牌，下回合才参与洗牌，避免抽牌无限重抽自己。 */
   spentCards: CardId[];
   turn: number;
@@ -697,7 +702,7 @@ export interface GameState {
   onceRun: Partial<Record<PowerId, boolean>>;
   /** 索引贴留下的格挡：`endTurn` 记，`startTurn` 兑现。 */
   carryBlock: number;
-  /** 抛光布让精炼多给几点；`statOf` 读它。放 G 上是为了不反向依赖 `rulesOf`。 */
+  /** 抛光布让精炼多给几点；`defOf` 读它。放 G 上是为了不反向依赖 `rulesOf`。 */
   upGrade: number;
   /** 本局靠答对额外抽到的张数，只给结算页用 */
   answerDraws: number;

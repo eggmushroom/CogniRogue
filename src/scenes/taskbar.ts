@@ -3,8 +3,9 @@ import { ARCHIVE, C, font, FONT_NUM } from '../gfx/theme';
 import { bar, BTN_H_SM, iconAction, action, text } from '../gfx/ui';
 import { hover, onBlock, onClick, onDismiss, consumeModalWheel } from '../input';
 import { remoteReviewCandidates, type ReviewCandidate } from '../core/library/remote';
-import { jobTraceUrl, retryGeneration, type JobActivity, type JobState } from '../core/library';
-import { generationLabel, generationStep, jobFailureReason, jobsSnapshot, refreshJobsSoon, registerJobs } from './jobstate';
+import { jobTraceUrl, type JobActivity, type JobState } from '../core/library';
+import { isActiveJob, jobRetryState, jobsSnapshot, refreshJobsSoon, retryJob } from '../core/library/jobs';
+import { generationLabel, generationStep, jobFailureReason } from './job-labels';
 import { DrawerMotion } from '../gfx/motion';
 import { drawScribe, scribeOf } from '../gfx/art/scribe';
 import { drawArtIcon } from '../gfx/art/icons';
@@ -29,8 +30,6 @@ function loadReviewState(id: string) {
   return state;
 }
 const TASK_SCROLL = 'tasks:list';
-const retrying = new Set<string>();
-let retryError: { id: string; text: string } | undefined;
 const motion = new DrawerMotion();
 
 export const taskbarOpen = () => motion.visible(opened);
@@ -44,7 +43,6 @@ function openTaskbar() {
 export function openTaskDetail(id: string) {
   openTaskbar();
   if (selected !== id) {
-    retryError = undefined;
     reviewState = undefined;
     diagnostics = false;
   }
@@ -52,20 +50,8 @@ export function openTaskDetail(id: string) {
 }
 
 async function retryTask(job: JobState) {
-  if (retrying.has(job.id)) return;
-  retrying.add(job.id);
-  retryError = undefined;
-  try {
-    const result = await retryGeneration(job.id);
-    if (result.ok && result.job) {
-      registerJobs([result.job]);
-      if (opened && selected === job.id) openTaskDetail(result.job.id);
-    } else if (opened && selected === job.id) {
-      retryError = { id: job.id, text: result.error ?? '任务未提交，请稍后再试。' };
-    }
-  } finally {
-    retrying.delete(job.id);
-  }
+  const next = await retryJob(job.id);
+  if (next && opened && selected === job.id) openTaskDetail(next.id);
 }
 
 export function closeTaskbar(immediate = false) {
@@ -257,24 +243,24 @@ function drawDrawer() {
   const x = drawerLeft(), y = viewport.y + 78, w = DRAWER_WIDTH, h = viewport.h - 146;
   // Keep active work visible even when recent finished jobs would fill the drawer.
   const rows = jobsSnapshot();
-  const jobs = [...rows.filter((job) => job.state === 'running'), ...rows.filter((job) => job.state === 'queued'),
-    ...rows.filter((job) => job.state === 'done' || job.state === 'fail')];
+  const runningJobs = rows.filter(job => job.state === 'running');
+  const queuedJobs = rows.filter(job => job.state === 'queued');
+  const jobs = [...runningJobs, ...queuedJobs, ...rows.filter(job => !isActiveJob(job))];
   if (selected && !jobs.some((job) => job.id === selected)) selected = '';
   // 空白处仍属于抽屉；后注册的按钮热区会覆盖这层拦截。
   onBlock(x, y, w, h, '任务抽屉面板');
 
-  const running = jobs.filter((job) => job.state === 'running').length;
-  const queued = jobs.filter((job) => job.state === 'queued').length;
+  const running = runningJobs.length, queued = queuedJobs.length;
   const summary = [running ? `${running} 项运行中` : '', queued ? `${queued} 项排队中` : ''].filter(Boolean).join(' · ');
   const selectedJob = jobs.find((job) => job.id === selected);
   menuFrame(x, y, w, h, '后台任务', { icon: 'tasks', sub: selectedJob ? undefined : summary, exit: taskbarExit(), pad: 24, compact: true });
   if (selectedJob) {
     drawDetail(selectedJob, y + 100);
-    const canReview = selectedJob.taskType === 'generate'
-      && (selectedJob.state === 'done' || selectedJob.state === 'fail');
-    const canRetry = selectedJob.state === 'fail' && selectedJob.taskType === 'generate' && selectedJob.topicId;
+    const successor = jobs.find(job => job.retryOfJobId === selectedJob.id);
+    const canRetry = !!successor || selectedJob.canRetry;
+    const retry = jobRetryState(selectedJob.id);
     const lastJob = selectedJob.retryOfJobId && jobs.some((job) => job.id === selectedJob.retryOfJobId);
-    const review = canReview
+    const review = selectedJob.canReview
       ? reviewState?.id === selectedJob.id ? reviewState : loadReviewState(selectedJob.id)
       : undefined;
     const showReview = review && review.rows?.length !== 0;
@@ -282,8 +268,7 @@ function drawDrawer() {
     const controlsW = (canRetry ? 137 : 0) + (showReview ? 116 : 0) + (lastJob ? 137 : 0);
     let bx = x + w - 24 - controlsW + 12;
     if (canRetry) {
-      const successor = jobs.find((job) => job.retryOfJobId === selectedJob.id);
-      const pending = retrying.has(selectedJob.id);
+      const pending = retry?.pending;
       action(bx, rowY, 125, BTN_H_SM, successor ? '查看重试任务' : pending ? '正在提交…' : '重试这个主题',
         successor ? () => openTaskDetail(successor.id) : () => void retryTask(selectedJob),
         'primary', { size: 16, disabled: pending });
@@ -303,8 +288,8 @@ function drawDrawer() {
     if (lastJob) {
       action(bx, rowY, 125, BTN_H_SM, '查看上次任务', () => openTaskDetail(selectedJob.retryOfJobId!), 'ghost', { size: 16 });
     }
-    if (retryError?.id === selectedJob.id) {
-      text(retryError.text, x + 24, rowY - 26, { size: 15, color: C.red, maxW: w - 48 });
+    if (retry?.error) {
+      text(retry.error, x + 24, rowY - 26, { size: 15, color: C.red, maxW: w - 48 });
     }
     const traceId = selectedJob.traceId;
     if (traceId) {
@@ -312,7 +297,7 @@ function drawDrawer() {
       action(x + 24, footerY, 128, BTN_H_SM, diagnostics ? '收起详情' : '技术详情',
         () => { diagnostics = !diagnostics; }, 'ghost', { size: 15, mark: diagnostics ? 'collapse' : 'expand' });
       if (!diagnostics) return;
-      text('Trace ID  ' + traceId, x + 24, rowY - (retryError?.id === selectedJob.id ? 52 : 24),
+      text('Trace ID  ' + traceId, x + 24, rowY - (retry?.error ? 52 : 24),
         { size: 14, family: FONT_NUM, color: C.ink2, maxW: w - 48 });
       action(x + w - 278, footerY, 132, BTN_H_SM, '复制 Trace ID', () => {
         void navigator.clipboard?.writeText(traceId).catch(() => {});
@@ -342,7 +327,7 @@ function drawDrawer() {
 
 export function drawTaskbar(dt: number, onOpen: () => void, showHandle = true) {
   const jobs = jobsSnapshot();
-  const pending = jobs.filter((job) => job.state === 'running' || job.state === 'queued').length;
+  const pending = jobs.filter(isActiveJob).length;
   if (opened) onDismiss(viewport.x, viewport.y, viewport.w, viewport.h, () => closeTaskbar(), '任务抽屉遮罩');
   if (showHandle) drawHandle(pending, onOpen);
   motion.draw(opened, dt, 1, drawDrawer);

@@ -1,7 +1,7 @@
 import { fillViewport, g, VH, VW } from './canvas';
 import { C, font, FONT_NUM, PRINT, withAlpha } from './theme';
 import { defOf, JUNK_ID } from '../core/cards/registry';
-import { planStrike } from '../core/combat/strike';
+import { planStrike } from '../core/combat/preview';
 import { drawCard } from './ui';
 import { drawRanged, drawSiphon, isRanged, rangedInk, SIPHON_TAIL, sustained } from './hero-ranged';
 import { drawDrones, droneEmitter, type Formation } from './hero-drones';
@@ -93,7 +93,7 @@ export function damageText(x: number, y: number, n: number, color = '#ff9a92', s
   });
 }
 
-export function burst(
+function burst(
   x: number, y: number, color: string, n = 16,
   opts: { speed?: number; size?: number; grav?: number; life?: number; spread?: number; angle?: number } = {},
 ) {
@@ -119,7 +119,7 @@ export function burst(
   }
 }
 
-export function ring(
+function ring(
   x: number, y: number, color: string, radius = 90, life = 0.4, thin = false,
 ) {
   particles.push({
@@ -128,7 +128,7 @@ export function ring(
   });
 }
 
-export function slash(x: number, y: number, angle: number, color = '#fff6e0', len = 260) {
+function slash(x: number, y: number, angle: number, color = '#fff6e0', len = 260) {
   slashes.push({ x, y, angle, life: 0.26, max: 0.26, len, color, width: 10 });
 }
 
@@ -741,7 +741,7 @@ export const enemyBusy = () => poseT < poseDuration;
 export const enemyActCount = () => debris.length + (enemyBusy() ? 1 : 0)
   + strikes.filter((s) => s.target === 'hero').length;
 
-export interface EnemyActSpec {
+interface EnemyActSpec {
   /** 攻击段由 `enemyStrike` 一段一事件地演，不再在这里成组编排。 */
   k: Exclude<EnemyActKind, 'atk'>;
   n: number;

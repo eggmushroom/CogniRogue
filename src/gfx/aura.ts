@@ -5,7 +5,7 @@ import { withAlpha } from './theme';
 
 const TAU = Math.PI * 2;
 
-export interface GroundOpts {
+interface GroundOpts {
   x: number;
   y: number;
   /** 光池横半径；纵向默认按 0.26 压扁，看起来才像躺在地上 */

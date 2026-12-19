@@ -1,4 +1,4 @@
-import { g, withContext } from '../canvas';
+import { withContext } from '../canvas';
 import { paperGrain } from '../paper-grain';
 import { paintScene } from './card-plates';
 
@@ -6,7 +6,7 @@ import { paintScene } from './card-plates';
 const WIDTH = 320, HEIGHT = 160, HEAD = 16;
 const artCache = new Map<string, HTMLCanvasElement>();
 
-export function drawCardScene(id: string) {
+export function cardScene(id: string) {
   let scene = artCache.get(id);
   if (!scene) {
     scene = document.createElement('canvas');
@@ -17,5 +17,5 @@ export function drawCardScene(id: string) {
     ctx.fillStyle = paperGrain(ctx); ctx.fillRect(0, -HEAD, WIDTH, HEAD + HEIGHT);
     artCache.set(id, scene);
   }
-  g.drawImage(scene, 5, 33, 210, 210 * (HEAD + HEIGHT) / WIDTH);
+  return scene;
 }

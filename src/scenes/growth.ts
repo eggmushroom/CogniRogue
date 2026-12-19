@@ -4,7 +4,8 @@ import { drawArtIcon } from '../gfx/art/icons';
 import { paperFace, paperSurface } from '../gfx/foreground';
 import { hover, onClick } from '../input';
 import { bar, cutRule, drawCard, text } from '../gfx/ui';
-import { GROWTH_TIERS, defOf, growthLevel, rulesStatic } from '../core/cards';
+import { GROWTH_TIERS, growthLevel, resolveCard, rulesStatic } from '../core/cards';
+import { EMPTY_LINK } from '../core/combat/link';
 import { planCardStrike } from '../core/combat/strike';
 import { G } from '../core/infra/state';
 import type { Panel } from '../core/model';
@@ -14,9 +15,10 @@ import { MENU_H, MENU_W, MENU_X, MENU_Y } from './overlay/common';
 
 const baseRules = rulesStatic([]);
 const tiers = GROWTH_TIERS.map(tier => ({
-  ...tier, cards: tier.ids.map(id => ({
-    face: defOf(id), effects: planCardStrike(id, { noBoost: true }, undefined, baseRules).out,
-  })),
+  ...tier, cards: tier.ids.map(id => {
+    const face = resolveCard(id, 0);
+    return { face, effects: planCardStrike(face, EMPTY_LINK, baseRules).out };
+  }),
 }));
 
 export function drawGrowth(p: Extract<Panel, { k: 'growth' }>) {

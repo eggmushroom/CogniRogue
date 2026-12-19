@@ -32,7 +32,7 @@ def for_job(job: dict[str, Any]) -> dict[str, str]:
     message = "\n".join(errors or lines[-1:])
     for code, pattern in (
         ("balance", r"insufficient[_ ](?:account[_ ])?(?:balance|quota)|余额不足"),
-        ("configuration", r"REVIEW_API_KEY|GEN_API_KEY|模型配置"),
+        ("configuration", r"GEN_API_KEY|模型配置"),
         ("auth", r"HTTP 401\b|invalid_api_key|incorrect api key"),
         ("forbidden", r"HTTP 403\b"),
         ("rate-limit", r"HTTP 429\b|rate.?limit|too many requests"),
@@ -45,7 +45,7 @@ def for_job(job: dict[str, Any]) -> dict[str, str]:
         if re.search(pattern, message, re.I):
             if code == "invalid-bank":
                 stage = "commit"
-            elif code == "configuration" and stage != "plan" and "REVIEW_API_KEY" in message:
+            elif code == "configuration" and job["taskType"] == "review":
                 stage = "review"
             return {"stage": stage, "code": code}
     return {"stage": stage, "code": "unknown"}

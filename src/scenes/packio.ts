@@ -1,6 +1,7 @@
+import { isDocumentTopic } from '../core/model/study';
 import { G, panelOf } from '../core/infra';
 import {
-  activeBankId, readBank, removeServiceBank, useBank, type BankRow,
+  activeBankId, readBankSnapshot, removeServiceBank, useBank, type BankRow,
 } from '../core/library';
 import { remoteQuestionSource, remoteSourceSection } from '../core/library/remote';
 import type { BankPage, Question } from '../core/model';
@@ -9,10 +10,10 @@ export async function openBank(id: string) {
   const p = panelOf('pack');
   if (!p || p.loading) return;
   p.loading = true;
-  const result = await readBank(id);
+  const result = await readBankSnapshot(id);
   if (G.panel !== p) return;
   G.panel = { k: 'pack', ok: result.ok, msg: result.ok ? '' : result.msg,
-    page: result.ok ? { bankId: id, bank: result.bank } : undefined };
+    page: result.ok ? { bankId: id } : undefined };
 }
 
 export async function selectBank() {
@@ -26,7 +27,6 @@ export async function selectBank() {
   p.loading = false;
   p.ok = result.ok;
   p.msg = result.ok ? '' : result.msg;
-  if (result.ok) page.bank = result.bank;
 }
 
 export function openBankTopic(topic: string) {
@@ -41,9 +41,11 @@ export function closeQuestionSource(page: BankPage) {
   }
 }
 
+export const canManageQuestion = (fromDocument: boolean, q: Question) => fromDocument && isDocumentTopic(q.topic);
+
 export async function openQuestionSource(page: BankPage, q: Question, fromDocument: boolean) {
   if (panelOf('pack')?.page !== page || page.question !== q.qid) return;
-  if (!fromDocument || !/^t_[a-f0-9]{24}$/.test(q.topic)) {
+  if (!canManageQuestion(fromDocument, q)) {
     page.questionSource = { qid: q.qid, state: 'empty' };
     return;
   }
@@ -76,8 +78,8 @@ export function backInLibrary() {
     page.sourceReader = undefined;
     return;
   }
-  const { bankId, bank, topic } = page;
-  G.panel = { k: 'pack', ok: true, msg: '', page: topic ? { bankId, bank, lastTopic: topic } : undefined };
+  const { bankId, topic } = page;
+  G.panel = { k: 'pack', ok: true, msg: '', page: topic ? { bankId, lastTopic: topic } : undefined };
 }
 
 export function askToDeleteBank(row: BankRow, fromDocument: boolean) {

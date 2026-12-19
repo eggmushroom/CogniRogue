@@ -1,16 +1,17 @@
-import { FOES, mechAmt } from '../model/data';
+import { foeRules } from './foe-rules';
+import { BAL, FOES } from '../model/data';
 import type { CardId, Foe, MapNode } from '../model/types';
 import { G, resetBattleFields } from '../infra/state';
 import { pick, shuffle } from '../infra/util';
-import { runPool } from '../library/stage';
+import { runPool, studyTurnBlocked } from '../library/stage';
 import { floorOf } from '../map/gen';
 import { shuffleOptions } from '../library/question';
 import { defOf } from '../cards/registry';
-import { clearOnceUsed, onceThisFight } from '../cards/powers';
+import { usePower } from '../cards/charges';
 import { cardKind } from '../cards/kinds';
-import { startTurn } from './deck';
+import { canPlanTurn, startTurn } from './deck';
 import { makeFoe } from './foe';
-import { replayCombo } from './answer';
+import { judgeAnswer, replayCombo } from './answer';
 import { drawBattleQuestions, takeQuestion } from './questions';
 
 /** 战斗开局和有序出牌队列。 */
@@ -35,10 +36,7 @@ export function beginBattle(e: Foe) {
 
   drawBattleQuestions();
   // fog：本场每回合少抽一张。记在场上，手牌上限 / 动画读同一个数。
-  G.drawCut = e.mech === 'fog' ? mechAmt(e) : 0;
-
-  // 增益跨战斗保留，但「一场一次」的账必须清，否则那张牌从第二场起不再响。
-  clearOnceUsed();
+  G.drawCut = foeRules(e).drawCut?.(e) ?? 0;
 
   // 开局格挡在 startTurn 里给（那里才知道是不是第一回合）：写在这里会被 startTurn 清零
   startTurn();
@@ -46,16 +44,11 @@ export function beginBattle(e: Foe) {
 
 /** 基础牌和知识牌共用题池；学习局空池时可直接结算。杂念始终不能进队列。 */
 export const canAsk = (id: CardId | null | undefined): boolean =>
-  Boolean(id && !G.studyTurnBlocked && cardKind(defOf(id)) !== 'junk'
+  Boolean(id && !studyTurnBlocked() && cardKind(defOf(id)) !== 'junk'
     && (G.practice?.study || runPool().length));
 
-function canPlan() {
-  return G.screen === 'battle' && !!G.enemy && G.panel.k === 'none'
-    && !G.busy && !G.pending && !G.combo;
-}
-
 export function toggleCard(idx: number): boolean {
-  if (!canPlan()) return false;
+  if (!canPlanTurn()) return false;
   const at = G.selected.indexOf(idx);
   if (at >= 0) {
     G.selected.splice(at, 1);
@@ -67,7 +60,7 @@ export function toggleCard(idx: number): boolean {
 }
 
 export function canSubmitCombo(): boolean {
-  return canPlan() && G.stamina > 0 && G.selected.length > 0 && G.selected.every((idx) => canAsk(G.hand[idx]));
+  return canPlanTurn() && G.stamina > 0 && G.selected.length > 0 && G.selected.every((idx) => canAsk(G.hand[idx]));
 }
 
 export function submitCombo(): boolean {
@@ -85,12 +78,27 @@ export function submitCombo(): boolean {
 
 /** 单张也是同一条队列；供调试、模拟与规则探针使用。 */
 export function askCard(idx: number): boolean {
-  if (!canPlan() || G.stamina <= 0 || !canAsk(G.hand[idx])) return false;
+  if (!canPlanTurn() || G.stamina <= 0 || !canAsk(G.hand[idx])) return false;
   G.selected = [idx];
   return submitCombo();
 }
 
-export function nextComboQuestion() {
+/** 错题允许停在原题面复核；推进只消费一次已判定的答题记录。 */
+export function advanceAnswer() {
+  const line = G.combo;
+  if (G.panel.k !== 'question' || G.busy || line?.phase !== 'answer') return;
+  if (line.slots[line.at] !== G.panel.idx || !line.cards[line.at]?.response) return;
+  line.at += 1;
+  G.panel = { k: 'none' };
+  nextComboQuestion();
+}
+
+/** 无交互的模拟和规则检查直接推进。 */
+export function answer(choice: number) {
+  if (judgeAnswer(choice)) advanceAnswer();
+}
+
+function nextComboQuestion() {
   if (G.screen !== 'battle' || G.busy || G.panel.k !== 'none' || G.combo?.phase !== 'answer') return;
   const line = G.combo;
   if (line.at >= line.cards.length || G.stamina <= 0) return replayCombo(line);
@@ -99,7 +107,7 @@ export function nextComboQuestion() {
   const q = takeQuestion();
   if (!q) {
     if (G.practice?.study) {
-      if (G.studyTurnBlocked) {
+      if (studyTurnBlocked()) {
         // 题量不足不是答错：没配到题的牌回到手牌，不耗体力、不进弃牌堆。
         line.slots.length = line.at;
         line.cards.length = line.at;
@@ -112,7 +120,7 @@ export function nextComboQuestion() {
   }
   let view = shuffleOptions(q);
   // 放大镜只在这一场第一次有足够选项时生效。
-  if (view.options.length >= 3 && onceThisFight('loupe')) {
+  if (view.options.length >= BAL.loupeMinOptions && usePower('loupe')) {
     const source = view;
     const wrongs = source.options.map((_, i) => i).filter((i) => i !== source.answer);
     const drop = wrongs[Math.floor(Math.random() * wrongs.length)];

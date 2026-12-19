@@ -10,7 +10,10 @@ interface QStat {
   reviewStep?: number;
   reviewDueAt?: number;
   resetId?: string;
+  /** 旧存档只保留最后一个周期；新记录按到期时间分组，迟到的事件不覆盖别的周期。 */
   regularCycle?: { at: number; margin: number };
+  cycleMargins?: Record<number, number>;
+  regularMargin?: number;
 }
 export interface StageMemEntry {
   ok: number;

@@ -4,7 +4,7 @@ import arenaUrl from '../../assets/arena.jpg';
  * 资源表。立绘已经全部改为 `creatures.ts` 里的矢量造型，
  * 这里只剩场景背景图 `arena`，由 `backdrop.ts` 载入后做版画化处理。
  */
-export interface Art {
+interface Art {
   arena: HTMLImageElement;
 }
 

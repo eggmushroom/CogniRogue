@@ -9,30 +9,46 @@ import { join } from 'node:path';
  * 模型那一段验不了"生成得好不好"，但"切得对不对"必须验 —— 切错了，
  * 再好的模型也只是在错误的上下文里编题。
  */
+import { listDocuments, refreshDocuments } from '../../src/core/library/bank';
 import {
-  DEFAULT_BUDGET, blocksOf, chunkMarkdown, paragraphsOf, readSection, sliceLines, splitText, tocText,
+  DEFAULT_BUDGET, blocksOf, paragraphsOf, indexSource, splitText, tocPreview,
 } from './chunk';
 import {
-  AGENTIC_MERGE_MAX_CHARS, agenticPlan, firstSentence, pageRange, titledPlan, tocPlan,
+  AGENTIC_MERGE_MAX_CHARS, agenticPlan, firstSentence, titledPlan, tocPlan,
 } from './plan';
 import type { PlanTopic } from './plan';
 import { AGENTIC_OVERLAP_CHARS, AGENTIC_WINDOW, MAX_AGENTIC_WINDOW, MIN_AGENTIC_WINDOW } from '../../src/core/model/plan';
-import { appendPack, checkPack, knowledgeIdByQid, countByTopic, emitPack } from './emit';
+import { appendPack, checkPack, knowledgeIdByQid, reviseQuestion, emitPack } from './emit';
 import { parseQuestionBank, questionId } from '../../src/core/library/parse';
-import { sendAnswers, serviceBase, setServiceBase } from '../../src/core/library/remote';
-import { tickJobs, watchJob } from '../../src/scenes/jobstate';
+import { remoteBankData, remoteBanks, remoteDocument, remoteQuestionSource, sendAnswers, serviceBase, serviceInfo, setServiceBase } from '../../src/core/library/remote';
+import { tickJobs, watchJob } from '../../src/core/library/jobs';
 import { generateTopic } from './generate';
 import { generateRefill } from './refill';
-import { LlmRequestError, modelFailureCode, openAiLlm, reviewConfigFromEnv, type Llm } from './llm';
+import { LlmRequestError, modelFailureCode, openAiLlm, type Llm } from './llm';
 import { parseReviewReply, reviewQuestion, reviewQuestions } from './review';
 import { changedTopicMemFiles, readTopicMem, sourceIndexFile } from './memory';
-import { initialGenerationContext, indexTopicMemory, mergeSnapshot, newTopicMem, readMemorySection, recordApprovedQuestions, sourceSectionId, syncBankQuestions, topicIdOf, useSourceSections } from './memory';
+import { initialGenerationContext, indexedTopics, indexTopicMemory, prepareSections, mergeSnapshot, newTopicMem, readMemorySection, recordApprovedQuestions, sourceSectionId, syncBankQuestions, topicIdOf, useSourceSections } from './memory';
 
 let fails = 0;
 const ok = (cond: boolean, msg: string) => {
   console.log(`${cond ? '✓' : '✗'} ${msg}`);
   if (!cond) fails += 1;
 };
+
+// An indexed plan must never silently bind two learning units to the same memory or feedback.
+{
+  const source = '# Header\npart one\npart two\n';
+  const topics = [1, 2].map(from => ({ title: 'Header', from, to: from + 1, chars: 8, summary: '', summarized: 'none' as const }));
+  const plan: import('./plan').Plan = { v: 1, name: 'fixed', tier: 'fixed', size: 8, depth: 2, chars: source.length, notes: [], topics };
+  const book = indexSource(source);
+  const { topics: [first, second] } = prepareSections(plan, 'book', book);
+  ok(first.id !== second.id && first.id === topicIdOf('book', book, first), '同一标题下的多段独立建索引，保留原有主题 ID');
+  for (const bad of [{ id: first.id }, { id: 'wrong' }, { title: '  ' }]) {
+    let rejected = false;
+    try { indexedTopics({ ...plan, topics: [first, { ...second, ...bad }] }); } catch { rejected = true; }
+    ok(rejected, '已保存的无效主题不能重新分配编号：' + JSON.stringify(bad));
+  }
+}
 
 // A successful retry still needs both request attempts under the same question span.
 {
@@ -102,15 +118,6 @@ const ok = (cond: boolean, msg: string) => {
     'Trace：JIT 返回非 SSE 的异常响应也记录正文');
 }
 
-// 审核配置留空时安全回退到生成模型；显式审核配置仍可逐项覆盖。
-const fallbackReview = reviewConfigFromEnv({ GEN_API_KEY: 'gen-key', GEN_BASE_URL: 'https://gen.example/v1', GEN_MODEL: 'gen-model' });
-ok(fallbackReview.apiKey === 'gen-key' && fallbackReview.baseUrl === 'https://gen.example/v1' && fallbackReview.model === 'gen-model',
-  '审核未单独配置时沿用生成模型凭据、地址和模型');
-const overrideReview = reviewConfigFromEnv({ GEN_API_KEY: 'gen-key', GEN_BASE_URL: 'https://gen.example/v1', GEN_MODEL: 'gen-model',
-  REVIEW_API_KEY: 'review-key', REVIEW_BASE_URL: 'https://review.example/v1', REVIEW_MODEL: 'review-model' });
-ok(overrideReview.apiKey === 'review-key' && overrideReview.baseUrl === 'https://review.example/v1' && overrideReview.model === 'review-model',
-  '审核独立配置优先于生成模型配置');
-
 // 审核输出限定为一个字符 0/1；任何额外内容均不得放行。
 ok(parseReviewReply('1', 'q_demo').verdict === 'pass' && parseReviewReply('0', 'q_demo').verdict === 'reject',
   '审核契约：只接受 0/1 并映射为通过/拒绝');
@@ -134,7 +141,7 @@ const unavailable = await reviewQuestion({ ask: async () => { throw new Error('t
 ok(unavailable.verdict === 'pending' && unavailable.issue === 'request-failed', '请求失败不计为模型拒绝');
 {
   const fetch = globalThis.fetch;
-  const cfg = { apiKey: 'review-key-for-test', baseUrl: 'http://test.invalid/v1', model: 'stub', jsonMode: false, retries: 0 };
+  const cfg = { apiKey: 'review-key-for-test', baseUrl: 'http://test.invalid/v1', model: 'stub', retries: 0 };
   const attempts = async (retries = 0) => {
     const result = await reviewQuestion(openAiLlm({ ...cfg, retries }), reviewFixture);
     // main.ts writes the review result directly into each question's JSON report.
@@ -266,16 +273,17 @@ const BOOK = lines(
   'Dijkstra 要求边权非负。',
 );
 
-const doc = chunkMarkdown(BOOK);
-const indexPlan = tocPlan(BOOK, { name: '测试', depth: 1, size: 4000 })!;
-const indexed = newTopicMem(indexPlan.topics[0].title, 'book.md', topicIdOf('book.md', BOOK, indexPlan.topics[0]!));
+const bookSource = indexSource(BOOK);
+const indexPlan = tocPlan(bookSource, { name: '测试', depth: 1, size: 4000 })!;
+const indexed = newTopicMem(indexPlan.topics[0].title, 'book.md', topicIdOf('book.md', bookSource, indexPlan.topics[0]!));
 const sharedParentSource = '# 文档\n\n## 章节\n\n正文';
+const parentSource = indexSource(sharedParentSource);
 const siblingTopicA: PlanTopic = { title: '甲主题', from: 2, to: 3, chars: 2, summary: '', summarized: 'none' };
 const siblingTopicB: PlanTopic = { title: '乙主题', from: 3, to: 4, chars: 2, summary: '', summarized: 'none' };
-ok(topicIdOf('book.md', sharedParentSource, siblingTopicA, true) !== topicIdOf('book.md', sharedParentSource, siblingTopicB, true),
+ok(topicIdOf('book.md', parentSource, siblingTopicA, true) !== topicIdOf('book.md', parentSource, siblingTopicB, true),
   '同一父标题下不同 agentic 主题生成不同 ID');
 const sectionDir = mkdtempSync(join(tmpdir(), 'cognirogue-jit-'));
-const sectionFiles = indexTopicMemory(indexed, BOOK, indexPlan.topics[0]);
+const sectionFiles = indexTopicMemory(indexed, bookSource, indexPlan.topics[0]);
 for (const file of sectionFiles) writeFileSync(join(sectionDir, `${file.id}.md`), file.content, 'utf8');
 const sectionId = indexed.sections!.find((section) => section.title === '1.1 二分查找')!.id;
 ok(!Object.keys(indexed.knowledge).length && indexed.sections!.length === 3,
@@ -286,7 +294,7 @@ ok(readMemorySection(indexed, sectionDir, sourceSectionId('book.md', ['第一章
   'ID 不属于当前主题时不会读取其他主题');
 indexed.knowledge.binary = { label: 'binary', stem: '二分', gen: 2, questions: {} };
 indexed.cursor = 1;
-indexTopicMemory(indexed, BOOK, indexPlan.topics[0]);
+indexTopicMemory(indexed, bookSource, indexPlan.topics[0]);
 ok(indexed.knowledge.binary.gen === 2 && indexed.cursor === 1, '重新划分保留学习记忆与增量游标');
 ok(initialGenerationContext(indexed).text.includes(`1.1 二分查找 | ${sectionId}`), '主题记忆提供标题与文件 ID 对照表');
 {
@@ -347,11 +355,12 @@ ok(initialGenerationContext(indexed).text.includes(`1.1 二分查找 | ${section
   for (const file of [legacyPath, source.target, catalogPath, progressPath]) unlinkSync(file);
 }
 const repeated = '# Root\n## Same\nFirst passage.\n## Same\nSecond passage.';
-const repeatedPlan = tocPlan(repeated, { name: 'Root', depth: 2, size: 4000 })!;
-const repeatedMem1 = newTopicMem('Same', 'repeat.md', topicIdOf('repeat.md', repeated, repeatedPlan.topics[0]!));
-const repeatedMem2 = newTopicMem('Same', 'repeat.md', topicIdOf('repeat.md', repeated, repeatedPlan.topics[1]!));
-const repeatedFiles1 = indexTopicMemory(repeatedMem1, repeated, repeatedPlan.topics[0]!);
-const repeatedFiles2 = indexTopicMemory(repeatedMem2, repeated, repeatedPlan.topics[1]!);
+const repeatedSource = indexSource(repeated);
+const repeatedPlan = tocPlan(repeatedSource, { name: 'Root', depth: 2, size: 4000 })!;
+const repeatedMem1 = newTopicMem('Same', 'repeat.md', topicIdOf('repeat.md', repeatedSource, repeatedPlan.topics[0]!));
+const repeatedMem2 = newTopicMem('Same', 'repeat.md', topicIdOf('repeat.md', repeatedSource, repeatedPlan.topics[1]!));
+const repeatedFiles1 = indexTopicMemory(repeatedMem1, repeatedSource, repeatedPlan.topics[0]!);
+const repeatedFiles2 = indexTopicMemory(repeatedMem2, repeatedSource, repeatedPlan.topics[1]!);
 ok(repeatedMem1.topicId !== repeatedMem2.topicId && repeatedFiles1[0]!.id !== repeatedFiles2[0]!.id
   && repeatedFiles1[0]!.content.includes('First passage.') && repeatedFiles2[0]!.content.includes('Second passage.'), '同名主题有不同 ID 与记忆文件');
 {
@@ -362,8 +371,9 @@ ok(repeatedMem1.topicId !== repeatedMem2.topicId && repeatedFiles1[0]!.id !== re
     '## 生命周期', '生命周期约束引用有效的范围。',
   ].join('\n');
   const mem = newTopicMem('所有权', 'rust.md');
-  const chapter = tocPlan(source, { name: mem.topic, depth: 1, size: 4000 })!.topics[0]!;
-  const files = indexTopicMemory(mem, source, chapter);
+  const indexedSource = indexSource(source);
+  const chapter = tocPlan(indexedSource, { name: mem.topic, depth: 1, size: 4000 })!.topics[0]!;
+  const files = indexTopicMemory(mem, indexedSource, chapter);
   const [root, borrowing, mutable, immutable, lifetime] = mem.sections!;
   const mutableId = `${mem.topicId}:${borrowing.id}:${mutable.id}`;
   const immutableId = `${mem.topicId}:${borrowing.id}:${immutable.id}`;
@@ -395,10 +405,6 @@ ok(repeatedMem1.topicId !== repeatedMem2.topicId && repeatedFiles1[0]!.id !== re
   ok(first.targets.size === 3 && !first.targets.has('legacy-mixed') && !first.text.includes('小节旧题'),
     '首次建库索引仅来自可考小节，已有题和学习记录不进入上下文');
 }
-const paths = doc.toc.map((e) => e.path.join(' > '));
-
-ok(doc.title === '第一章 复杂度', `一级标题当书名（${doc.title}）`);
-
 // 单主题答题流水进入记忆一次；同一批记录重试不会重复计数。
 const answerMem = newTopicMem('第一章 复杂度', 'book.md', 't_aaaaaaaaaaaaaaaaaaaaaaaa');
 const answerKnowledgeId = 'k_aaaaaaaaaaaaaaaaaaaaaaaa';
@@ -593,6 +599,10 @@ const reloadedPack = parseQuestionBank(emitPack('增量测试', [{ topic: stored
 syncBankQuestions(stored, reloadedPack.byTopic[stored.topicId]!);
 ok(stored.knowledge[generated.knowledgeId]!.questions[generated.qid]?.sectionIds?.[0] === targetedSectionId,
   '下一次生成从题库回补旧题时不会擦掉记忆中的原文章节 ID');
+
+const paths = bookSource.headings.map((e) => e.path.join(' > '));
+
+ok(bookSource.title === '第一章 复杂度', `一级标题当书名（${bookSource.title}）`);
 ok(paths.length === 5 && paths[0] === '第一章 复杂度' && paths[1] === '第一章 复杂度 > 1.1 二分查找'
   && paths[4] === '第二章 图 > 2.1 最短路',
   `目录按标题层级展开（${paths.length} 条：${paths.join(' / ')}）`);
@@ -600,63 +610,43 @@ ok(paths.length === 5 && paths[0] === '第一章 复杂度' && paths[1] === '第
 // 代码块里的 # 一旦被当成标题，这一整段代码就会从正文里消失、还多出一个假章节
 ok(!paths.some((p) => p.includes('代码注释')),
   '代码块里的 # 没有变成标题');
-ok(doc.chunks.some((c) => c.text.includes('const mid = (lo + hi) >> 1;')),
-  '代码块整块留在正文里');
+const preview = tocPreview(bookSource);
+ok(preview.includes('## 1.1 二分查找') && !preview.includes('代码注释') && !preview.includes('const mid'),
+  '目录诊断只展示真实标题，不混入正文或代码');
+ok(tocPreview(indexSource('# ' + '长'.repeat(800))).length === 600, '诊断输出限制在 600 字');
 
-// 前言没有标题，但它也是内容：丢了就是静默少读一段
-ok(doc.chunks.some((c) => c.path.length === 0 && c.text.includes('前言')),
-  '第一个标题之前的正文没有丢');
-
-// 最要紧的一条：切分只能搬动文本，不能弄丢任何一行
-const all = doc.chunks.map((c) => c.text).join('\n');
-const content = BOOK.split('\n').filter((l) => l.trim() && !/^#{1,6}\s/.test(l));
-const lost = content.filter((l) => !all.includes(l.trim()));
-ok(lost.length === 0, `每一行正文都落在某个块里（丢 ${lost.length} 行${lost[0] ? `：${lost[0]}` : ''}）`);
-
-// 超预算的一节按段落装箱：块数变多，但每块都在预算内
-const fat = lines('# 大章', '', ...Array.from({ length: 12 }, (_, i) => `第 ${i} 段讲一件事，${'很长的说明'.repeat(6)}。`).flatMap((p) => [p, '']));
-const split = chunkMarkdown(fat, 200);
-const fatParts = split.chunks.filter((c) => c.path[0] === '大章');
-ok(fatParts.length > 1 && fatParts.every((c) => c.size <= 200),
-  `超预算的一节被切成 ${fatParts.length} 块，最大 ${Math.max(...fatParts.map((c) => c.size))} 字（预算 200）`);
-ok(split.toc.find((e) => e.path[0] === '大章')?.parts === fatParts.length,
-  '目录里的块数与实际切出来的块数一致');
-
-// 单段就超预算时只能按行装，仍然不许切断任何一行
+const firstChapter = indexPlan.topics[0];
+const chapterText = bookSource.slice(firstChapter.from, firstChapter.to);
+ok(chapterText.includes('二分查找') && chapterText.includes('渐进下界') && !chapterText.includes('第二章 图'),
+  '按计划行范围取到全部子节，不越过下一章');
+const parts = splitText(BOOK, DEFAULT_BUDGET);
+ok(parts[0].includes('前言') && parts.some(p => p.includes('const mid = (lo + hi) >> 1;')),
+  '正文分块保留前言和代码');
+const fat = Array.from({ length: 12 }, (_, i) => `第 ${i} 段讲一件事，${'很长的说明'.repeat(6)}。`);
+const fatParts = splitText(fat.join('\n\n'), 200);
+ok(fatParts.length > 1 && fatParts.every(p => p.length <= 200) && fatParts.join('\n\n') === fat.join('\n\n'),
+  '超预算章节按段分块，所有段落按原顺序保留');
 const oneLine = 'x'.repeat(500);
-const hard = chunkMarkdown(['# 硬章', '', oneLine].join('\n'), 200);
-ok(hard.chunks.filter((c) => c.path[0] === '硬章').every((c) => c.text.split('\n').every((l) => oneLine.includes(l))),
-  '单段超预算：按行装，不切断行');
-
-// 没有任何标题的笔记也要能读，否则"吞一本散记"直接废掉
-const flat = chunkMarkdown(lines('一段话。', '', '另一段话。'), 100);
-ok(flat.toc.length === 0 && flat.chunks.length >= 1 && flat.chunks.every((c) => c.path.length === 0),
-  `无标题文档回落到单层（${flat.chunks.length} 块）`);
-
-// 纯函数：同样的输入必须给出同样的块，否则 diff 没法 review
-ok(JSON.stringify(chunkMarkdown(BOOK)) === JSON.stringify(chunkMarkdown(BOOK)),
-  '同一份输入切两次，结果逐字相同');
-
-// JIT 取数：按路径拿到这一节连同子节
-const ch1 = readSection(BOOK, ['第一章 复杂度']);
-ok(!!ch1 && ch1.includes('二分查找') && ch1.includes('渐进下界'),
-  '按路径取一章 = 这一节 + 所有子节');
-ok(readSection(BOOK, ['不存在的章']) === null, '取不到的路径返回 null 而不是编一段');
-
-// 书里的章常常只有一行标题，内容全在子节里。只取本节自己的块会拿到空串，
-// 而模型照样会"出题"——只是凭空编。所以交给模型的正文必须整章取。
-ok(doc.chunks.filter((c) => c.path.join('>') === '第一章 复杂度').length === 0,
-  '章的正文为空（内容都在子节里）——取数不能只取本节');
-ok(splitText(ch1 ?? '', DEFAULT_BUDGET).length >= 1 && (ch1 ?? '').includes('折半'),
-  '整章按预算切开后有正文可喂（不是空串）');
-
-ok(tocText(doc).includes('1.1 二分查找') && tocText(doc).includes('字'),
-  '目录能渲染成 agent 读的一段文字');
-
-ok(chunkMarkdown('').chunks.length === 0, '空文档不产生块');
+ok(splitText(oneLine, 200)[0] === oneLine, '单行超预算时不切断原文');
+ok(tocPreview(indexSource('无标题的笔记')) === '' && splitText('无标题的笔记', 100)[0] === '无标题的笔记',
+  '无标题笔记仍可按正文取数');
+ok(splitText('', DEFAULT_BUDGET).length === 0, '空文档不产生块');
 ok(DEFAULT_BUDGET === 6000, `默认预算是 6000 字（${DEFAULT_BUDGET}）`);
 
 // ── 输出层：模型写内容，代码保证格式 ──
+{
+  const q = { qid: 'q_original', knowledgeId: 'concept', stem: '示例题？', options: ['一', '二'], answer: 1 };
+  const same = { answer: q.answer, options: q.options, stem: q.stem, noShuffle: false, explain: '' };
+  ok(reviseQuestion(q, same).qid === q.qid, '默认字段和属性顺序不会产生新版本');
+  const changed = reviseQuestion(q, { ...same, explain: '不同解析' });
+  ok(changed.qid !== q.qid && changed.qid === reviseQuestion(q, { ...q, explain: '不同解析' }).qid, '相同修改产生稳定版本号');
+  const text = emitPack('版本', [{ topic: '本章', questions: [q] }]);
+  const valid = (change: Partial<typeof same> & { disabled?: boolean }, topic = '本章') =>
+    checkPack(text, [{ topic, questions: [{ ...q, ...change }] }]).ok;
+  ok(valid({}) && !valid({ noShuffle: true }) && !valid({ disabled: true }) && !valid({ explain: '不同解析' })
+    && !valid({}, '其他章'), '反解析校验覆盖固定顺序、停用状态、解析、题目归属');
+}
+
 const packText = emitPack('自检题库', [{
   topic: '复杂度',
   questions: [
@@ -723,6 +713,31 @@ ok(generationRules.length === 2 && generationRules[0] === generationRules[1]
   && generationRules[0].includes('优先覆盖') && !generationRules[0].includes('复练')
   && asked.every((message) => !message.includes('"questions"')),
   '兼容模式各轮共享同一套规则，用户消息只承载数据');
+const requests: boolean[] = [];
+const missingSourceJob = {
+  topic: '复杂度', context: freshContext, candidateLimit: 2,
+  read: () => { throw new Error('非法调用不应读取文件'); },
+  onModelRequest: (loaded: boolean) => requests.push(loaded),
+};
+const badToolResult = await generateTopic(missingSourceJob, {
+  ask: async () => { throw new Error('不应退回兼容协议'); },
+  tool: async (_, messages) => {
+    if (messages.length === 1) return { text: '', calls: [
+      { id: 'malformed', name: 'read_source', arguments: '{' },
+      { id: 'unknown', name: 'other', arguments: JSON.stringify({ sectionId: sortSectionId }) },
+    ] };
+    ok(messages[1]?.role === 'assistant' && messages[2]?.toolCallId === 'malformed' && messages[3]?.toolCallId === 'unknown'
+      && messages.slice(2).every(m => m.role === 'tool' && m.content.includes('读取失败')), '无效工具调用也按顺序逐一回执');
+    return { text: '{"questions":[]}', calls: [] };
+  },
+});
+ok(!badToolResult.reads.length && requests.join() === 'false,false'
+  && badToolResult.dropped[0]?.reason.includes('未通过 read_source'), '无效工具回执不能充当已读证据');
+requests.length = 0;
+const missingCompat = await generateTopic({ ...missingSourceJob, read: () => null }, {
+  ask: async () => JSON.stringify({ read: ['missing'] }),
+});
+ok(requests.length === 1 && missingCompat.dropped[0]?.reason.includes('读不到'), '兼容模式下没有可读原文时立即停止');
 // Tool-calling agent asks the service for one exact section; the untouched chapter never enters context.
 const toolContexts: string[] = [];
 const toolRules: string[] = [];
@@ -798,7 +813,7 @@ const appended = appendPack(basePack, deltaPack);
 const appendedCheck = checkPack(appended);
 ok(appendedCheck.ok && appendedCheck.count === 3
   && (appended.match(/^## 甲$/gm) ?? []).length === 1
-  && Object.keys(countByTopic(appended)).join(',') === '甲,乙'
+  && Object.keys(parseQuestionBank(appended).byTopic).join(',') === '甲,乙'
   && appended.includes('### 旧题') && appended.includes('### 新题'),
 '增量追加：保留旧题、合并同名主题且不改主题顺序');
 
@@ -845,28 +860,29 @@ const PLAN_DOC = lines(
 );
 
 // 段落：空行分组、代码块不拆、标题自成一段
-const paras = paragraphsOf(PLAN_DOC);
+const planSource = indexSource(PLAN_DOC);
+const paras = paragraphsOf(planSource);
 ok(paras.some((p) => p.text.includes('const mid') && p.text.includes('const x')),
   '段落：代码块里的空行没有把它拆成两段');
 ok(paras.every((p) => p.text.trim().length > 0 && p.to > p.from),
   `段落：${paras.length} 段都有正文、区间都不为空`);
 ok(paras.some((p) => p.text.startsWith('## 1.2')), '段落：标题单独成段（切点可以落在标题前）');
-ok(JSON.stringify(paragraphsOf(PLAN_DOC)) === JSON.stringify(paragraphsOf(PLAN_DOC)),
+ok(JSON.stringify(paragraphsOf(planSource)) === JSON.stringify(paragraphsOf(planSource)),
   '段落：同一份文档切两次结果逐字相同');
 
 // 默认层：段落装箱，绝不切段落
-const blocks = blocksOf(PLAN_DOC, 120);
+const blocks = blocksOf(planSource, 120);
 ok(blocks.length >= 3, `默认划分：120 字目标切出 ${blocks.length} 节`);
 ok(blocks.every((b) => {
-  const text = sliceLines(PLAN_DOC, b.from, b.to);
+  const text = planSource.slice(b.from, b.to);
   return text.includes('const mid') === text.includes('const x');
 }), '默认划分：每一节要么整块含代码，要么整块不含（没在段落中间下刀）');
 ok(blocks.every((b) => b.chars > 0 && b.title.length > 0), '默认划分：每节都有名字和正文');
-ok(JSON.stringify(blocksOf(PLAN_DOC, 120)) === JSON.stringify(blocksOf(PLAN_DOC, 120)),
+ok(JSON.stringify(blocksOf(planSource, 120)) === JSON.stringify(blocksOf(planSource, 120)),
   '默认划分：纯函数，两次结果相同');
 
 // 目录层
-const tocPlaned = tocPlan(PLAN_DOC, { name: '上卷', depth: 2, size: 4000 })!;
+const tocPlaned = tocPlan(planSource, { name: '上卷', depth: 2, size: 4000 })!;
 ok(!!tocPlaned && tocPlaned.topics.length === 3,
   `目录划分：第 2 级标题切出 ${tocPlaned.topics.length} 节`);
 ok(tocPlaned.topics[0].title === '1.1 二分查找' && tocPlaned.topics[2].title === '1.3 哈希表',
@@ -875,14 +891,23 @@ ok(tocPlaned.topics.every((t, i, arr) => i === 0 || t.from === arr[i - 1].to),
   '目录划分：相邻节的区间首尾相接，没有空档也不重叠');
 ok(tocPlaned.topics[0].chars > 0 && tocPlaned.topics[0].chars < tocPlaned.chars,
   '目录划分：单节字数已统计，且小于全文');
-ok(tocPlan(PLAN_DOC, { name: 'x', depth: 3, size: 4000 }) === null,
+ok(tocPlan(planSource, { name: 'x', depth: 3, size: 4000 }) === null,
   '目录划分：该层级没有标题时返回 null（交给上层回落）');
+{
+  const source = indexSource('# 教材\n#### 甲\n甲正文\n#### 乙\n乙正文\n##### 例\n例题');
+  const plan = tocPlan(source, { name: '教材', depth: 1, size: 4000 })!;
+  const { topics: [chapter] } = prepareSections(plan, 'skip.md', source);
+  const [root, a, b, example] = chapter.sections!;
+  ok(source.headings.map(t => t.path.join('/')).join('|') === '教材|教材/甲|教材/乙|教材/乙/例'
+    && a.parentId === root.id && b.parentId === root.id && example.parentId === b.id,
+    '跳级标题按真实父节点归属，目录索引和题目原文索引一致');
+}
 const deeperOnly = '# 文档\n\n### 第一节\n\n内容一\n\n### 第二节\n\n内容二';
-const autoDeep = titledPlan(deeperOnly, { name: 'x', depth: 2, size: 4000 });
+const autoDeep = titledPlan(indexSource(deeperOnly), { name: 'x', depth: 2, size: 4000 });
 ok(autoDeep?.tier === 'toc' && autoDeep.depth === 3 && autoDeep.topics.length === 2,
   '自动划分：缺少二级标题时选择可用的三级标题');
 const repeatedHeadingLevels = '# 文档\n\n## 唯一章节\n\n### 子节一\n\n内容一\n\n### 子节二\n\n内容二';
-const autoSubsections = titledPlan(repeatedHeadingLevels, { name: 'x', depth: 2, size: 4000 });
+const autoSubsections = titledPlan(indexSource(repeatedHeadingLevels), { name: 'x', depth: 2, size: 4000 });
 ok(autoSubsections?.depth === 3 && autoSubsections.topics.length === 2,
   '自动划分：单个章节标题下优先使用多个子节标题');
 ok(AGENTIC_WINDOW === 8000 && MIN_AGENTIC_WINDOW === 2000 && MAX_AGENTIC_WINDOW === 20000,
@@ -893,11 +918,14 @@ ok(firstSentence('# 1. 入门指南\nch01-getting-started.md\n正文说明了 Ru
   '摘要：编号标题、页锚点和源文件名不冒充首句');
 
 const paged = `<!-- cognirogue-page: 4 -->\n# 一节\n正文\n<!-- cognirogue-page: 5 -->\n续文\n`;
-ok(JSON.stringify(pageRange(paged, 1, 6)) === JSON.stringify({ pageFrom: 4, pageTo: 5 }),
+const pageSource = indexSource(paged);
+ok(JSON.stringify(pageSource.pageRange(1, 6)) === JSON.stringify({ pageFrom: 4, pageTo: 5 }),
   `PDF 页锚点：计划行区间映射到原页 4-5`);
-ok(pageRange(PLAN_DOC, 0, 2) === null, `Markdown 没有 PDF 页范围`);
+ok(planSource.pageRange(0, 2) === null, `Markdown 没有 PDF 页范围`);
+ok(pageSource.pageRange(3, 4) === null && pageSource.pageRange(2, 4)?.pageTo === 4
+  && pageSource.pageRange(4, 6)?.pageFrom === 5, '页标不算正文，区间起点继承所在页，末尾页标不扩展页范围');
 const pageMem = newTopicMem('PDF 章节', 'book.pdf.md');
-indexTopicMemory(pageMem, paged, { title: 'PDF 章节', from: 1, to: 6, chars: 10, summary: '', summarized: 'none' });
+indexTopicMemory(pageMem, pageSource, { title: 'PDF 章节', from: 1, to: 6, chars: 10, summary: '', summarized: 'none' });
 ok(pageMem.sections![0].pageFrom === 4 && pageMem.sections![0].pageTo === 5
   && initialGenerationContext(pageMem).text.includes('PDF 第 4-5 页'), '未出题的 PDF 主题记忆保存物理页表');
 
@@ -942,7 +970,8 @@ const agenticLlm: Llm = {
     ] });
   },
 };
-const agented = (await agenticPlan(flatDoc, { name: '散记', depth: 2, size: 4000 }, agenticLlm))!;
+const flatSource = indexSource(flatDoc);
+const agented = (await agenticPlan(flatSource, { name: '散记', depth: 2, size: 4000 }, agenticLlm))!;
 ok(!!agented && agented.tier === 'agentic' && agented.agenticWindow === AGENTIC_WINDOW
   && agented.agenticOverlapChars === AGENTIC_OVERLAP_CHARS && agented.topics.length === 2,
   `模型划分：按模型给的切点分成 ${agented.topics.length} 节`);
@@ -971,7 +1000,7 @@ const windowDoc = [
 const customWindowOpts = { name: '带页码的教材', depth: 2, size: 4000, agenticWindow: 2000, agenticOverlapChars: 200 };
 const runChunkFixture = (result: typeof mergedTopics, requests: string[] = []) => {
   let window = 0;
-  return agenticPlan(windowDoc, customWindowOpts, {
+  return agenticPlan(indexSource(windowDoc), customWindowOpts, {
     ask: async (_system, user) => {
       requests.push(user);
       return JSON.stringify(user.startsWith('# 原文顺序中的') ? { topics: result } : localReplies[window++]);
@@ -995,7 +1024,7 @@ ok(customWindowPlan.agenticChunks?.map((chunk) => `${chunk.summary}:${chunk.page
   && constants.pageTo === 4 && shared.pageFrom === 4 && shared.pageTo === 5 && mutable.pageFrom === 5,
   '二级聚合：保留块摘要，页锚点不会把前一段误算到下一页');
 const memForChunks = newTopicMem(borrowing.title, 'sample.pdf.md');
-const indexedChunks = indexTopicMemory(memForChunks, windowDoc, borrowing);
+const indexedChunks = indexTopicMemory(memForChunks, indexSource(windowDoc), borrowing);
 ok(indexedChunks.length === 2 && indexedChunks[0].content.includes('共享借用开篇')
   && indexedChunks[0].content.includes('共享借用续篇') && !indexedChunks[0].content.includes('介绍可变借用')
   && indexedChunks[1].content.includes('介绍可变借用') && indexedChunks[0].id !== indexedChunks[1].id
@@ -1011,7 +1040,7 @@ for (const { windowSize, configuredOverlapChars } of [
   const newBody = '乙'.repeat(windowSize - overlapSize - 2);
   const overlapDoc = ['甲'.repeat(windowSize - overlapSize - 2), overlapTail, newBody, '丙'.repeat(20)].join('\n\n');
   const overlapRequests: string[] = [];
-  const overlapPlan = (await agenticPlan(overlapDoc, {
+  const overlapPlan = (await agenticPlan(indexSource(overlapDoc), {
     ...customWindowOpts, agenticWindow: windowSize, agenticOverlapChars: configuredOverlapChars,
   }, {
     ask: async (_system, user) => {
@@ -1033,7 +1062,7 @@ for (const { windowSize, configuredOverlapChars } of [
     `二级聚合：${windowSize} 字窗口的重叠上下文不计入最终原文`);
 }
 const noOverlapRequests: string[] = [];
-const noOverlapPlan = await agenticPlan(['甲'.repeat(1898), '乙'.repeat(100), '丙'.repeat(1900)].join('\n\n'),
+const noOverlapPlan = await agenticPlan(indexSource(['甲'.repeat(1898), '乙'.repeat(100), '丙'.repeat(1900)].join('\n\n')),
   { ...customWindowOpts, agenticOverlapChars: 0 }, {
     ask: async (_system, user) => {
       noOverlapRequests.push(user);
@@ -1045,7 +1074,7 @@ ok(noOverlapPlan?.agenticOverlapChars === 0 && noOverlapRequests.length === 2
   && noOverlapPlan.agenticChunks?.every((chunk) => chunk.contextFrom === chunk.from) === true,
   '二级聚合：显式 0 字符关闭重叠，即使上一窗尾段可放入');
 for (const agenticOverlapChars of [-1, customWindowOpts.agenticWindow + 1, 10.5]) {
-  const rejected = await agenticPlan(flatDoc, { ...customWindowOpts, agenticOverlapChars }, agenticLlm)
+  const rejected = await agenticPlan(flatSource, { ...customWindowOpts, agenticOverlapChars }, agenticLlm)
     .then(() => false, (error: unknown) => error instanceof RangeError);
   ok(rejected, `模型划分：拒绝无效的重叠字符数 ${agenticOverlapChars}`);
 }
@@ -1069,7 +1098,7 @@ for (const { label, topics, error } of malformedMerges) {
 
 let budgetCalls = 0;
 const manyChunks = Array.from({ length: 25 }, () => Array(6).fill('文'.repeat(300)).join('\n\n')).join('\n\n');
-const budgetError = await agenticPlan(manyChunks, customWindowOpts, {
+const budgetError = await agenticPlan(indexSource(manyChunks), customWindowOpts, {
   ask: async () => {
     budgetCalls += 1;
     return JSON.stringify({ summary: '块摘要', topics: [{ title: '窗口主题', summary: '主题摘要', start: 1,
@@ -1082,7 +1111,7 @@ ok(budgetCalls === 25 && budgetError.includes(String(AGENTIC_MERGE_MAX_CHARS))
 
 let rejectedWindow = false;
 try {
-  await agenticPlan(flatDoc, { name: '越界', depth: 2, size: 4000, agenticWindow: 20001 }, agenticLlm);
+  await agenticPlan(flatSource, { name: '越界', depth: 2, size: 4000, agenticWindow: 20001 }, agenticLlm);
 } catch (error) {
   rejectedWindow = error instanceof RangeError;
 }
@@ -1091,7 +1120,7 @@ ok(rejectedWindow, '模型划分：拒绝超出范围的窗口参数');
 // 模型不老实就整份放弃，让上层回落 —— 不做半份计划
 const badLlm: Llm = { ask: async () => '{"topics":[{"title":"","start":0}]}' };
 let invalidMapRejected = false;
-try { await agenticPlan(flatDoc, { name: '散记', depth: 2, size: 4000 }, badLlm); }
+try { await agenticPlan(flatSource, { name: '散记', depth: 2, size: 4000 }, badLlm); }
 catch { invalidMapRejected = true; }
 ok(invalidMapRejected, '二级聚合：局部输出不符合结构时拒绝生成计划');
 
@@ -1165,11 +1194,18 @@ const originalFetch = globalThis.fetch;
 const originalBase = serviceBase();
 try {
   const calls: string[] = [];
+  setServiceBase('file:');
+  globalThis.fetch = async (url) => { calls.push(String(url)); throw new Error('offline'); };
+  ok(!await serviceInfo() && !calls.length, '离线版不探测本机服务');
+  setServiceBase('http://offline-service.test');
+  ok(!await serviceInfo() && !await serviceInfo() && calls.length === 1, '服务离线时短暂复用失败结果');
+  calls.length = 0;
   setServiceBase('http://stale-service.test');
   globalThis.fetch = async (url) => {
     calls.push(String(url));
     return Response.json({ ok: true, version: '0.9' });
   };
+  ok(!await serviceInfo(), '旧服务的健康响应不能作为可用的模型状态');
   const staleAccepted = await sendAnswers({ v: 2, bankId: 'words', events: [] });
   ok(!staleAccepted && calls.length === 1 && calls[0]!.endsWith('/api/health'),
     '旧服务即使接受了旧答题接口也不会确认并清除待同步记录');
@@ -1182,13 +1218,42 @@ try {
       ? Response.json({ ok: true, apiVersion: 1 })
       : Response.json({ ok: true, written: 0 });
   };
-  ok(await sendAnswers({ v: 2, bankId: 'words', events: [] }) && calls.length === 2
+  const [info, concurrent, accepted] = await Promise.all([
+    serviceInfo(), serviceInfo(), sendAnswers({ v: 2, bankId: 'words', events: [] }),
+  ]);
+  ok(info?.ok === true && concurrent?.ok === true && calls.filter(url => url.endsWith('/api/health')).length === 1,
+    '并发状态刷新和版本校验共享一次健康请求');
+  ok(accepted && calls.length === 2
     && calls[0]!.endsWith('/api/health') && calls[1]!.endsWith('/api/answers'),
     '新服务通过 API 契约探测后才接收答题事件');
 
+  globalThis.fetch = async () => Response.json([{ docId: 'book' }]);
+  await refreshDocuments();
+  globalThis.fetch = async () => Response.json({ docId: 'book' });
+  ok((await remoteDocument('book'))?.docId === 'book' && await remoteDocument('other') === undefined,
+    '只接收与请求编号一致的文档快照');
+  for (const reply of [() => new Response(null, { status: 503 }), () => new Response('{', { headers: { 'content-type': 'application/json' } }),
+    () => { throw new Error('offline'); }]) {
+    globalThis.fetch = async () => reply();
+    await refreshDocuments();
+    ok(listDocuments()[0]?.docId === 'book' && await remoteBanks() === null
+      && await remoteDocument('book') === undefined && await remoteBankData('book') === undefined,
+      '服务不可用或响应中断时保留文档列表，不将题库和文档视为已删除');
+  }
+  globalThis.fetch = async () => new Response('## Markdown');
+  ok((await remoteBankData('book'))?.text === '## Markdown', '纯文本题库不按 JSON 解析');
+  globalThis.fetch = async () => new Response(null, { status: 404 });
+  ok(await remoteDocument('book') === null && await remoteBankData('book') === null
+    && await remoteQuestionSource('book', 'topic', 'qid') === undefined, '只有文档和题库详情用 404 确认删除');
+  globalThis.fetch = async () => Response.json({ source: null });
+  ok(await remoteQuestionSource('book', 'topic', 'qid') === null, '明确无出处和读取失败可区分');
+  globalThis.fetch = async () => Response.json([]);
+  await refreshDocuments();
+  ok(listDocuments().length === 0 && (await remoteBanks())?.length === 0, '成功返回空列表时清除旧快照');
+
   let detailRequests = 0;
   let phase: 'offline' | 'running' | 'done' = 'offline';
-  const job = { id: 'job-plan', taskType: 'plan', title: '目录解析', ms: 0, tail: '' };
+  const job = { id: 'job-plan', taskType: 'plan', canRetry: false, canReview: false, title: '目录解析', ms: 0, tail: '' };
   globalThis.fetch = async (url) => {
     if (String(url).endsWith('/api/jobs')) {
       return phase === 'offline' ? new Response(null, { status: 503 }) : Response.json([{ ...job, state: phase }]);

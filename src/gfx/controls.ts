@@ -8,7 +8,7 @@ import { locationPin } from './art/route';
 import { reduceMotion } from './motion';
 import { pointer } from '../input';
 
-export type ControlTone = keyof typeof CONTROL;
+type ControlTone = keyof typeof CONTROL;
 
 export const holding = (lit: boolean) => lit && pointer.down && pointer.dragDist < 8;
 export const pressOffset = (lit: boolean) => holding(lit) && !reduceMotion() ? 2 : 0;

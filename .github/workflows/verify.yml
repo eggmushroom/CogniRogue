@@ -30,6 +30,9 @@ jobs:
       - run: npm run start:check
       - run: npm run build
       - run: npm run jobcheck
+      - name: Player journeys (local Chrome)
+        if: runner.os == 'Linux'
+        run: npm run smoke
       - if: runner.os == 'Windows'
         run: uv run --cache-dir .cache/uv --frozen python -m tools.package_windows
       - if: runner.os == 'Windows'

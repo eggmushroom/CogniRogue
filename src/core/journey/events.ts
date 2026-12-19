@@ -4,9 +4,9 @@ import { G } from '../infra/state';
 import { healHp, loseHp, lowerMaxHp, raiseMaxHp } from '../infra/write';
 import { emit } from '../infra/events';
 import { pick, roll, shuffle } from '../infra/util';
-import { availableRewardCards } from '../cards/pack';
 import { baseIdOf, deckCopies, defOf, isUpgraded, upgradedId } from '../cards/registry';
-import { canOnceStage, onceThisStage, rulesStatic } from '../cards/powers';
+import { canUsePower, usePower } from '../cards/charges';
+import { obtainableCards, rulesStatic } from '../cards/powers';
 import { curFloor } from '../map/gen';
 import { finishNode } from './nodes';
 
@@ -63,9 +63,8 @@ const FX = {
 
 /** 事件和战后奖励使用同一个解锁范围与副本上限。 */
 function eventCardPool(match?: (card: CardDef) => boolean) {
-  const copies = deckCopies();
-  const cap = rulesStatic().maxCopies;
-  return availableRewardCards().filter(c => (copies[c.id] ?? 0) < cap && (!match || match(c)));
+  const cards = obtainableCards();
+  return match ? cards.filter(match) : cards;
 }
 
 function grantCard(up: boolean, match?: (card: CardDef) => boolean): CardDef | null {
@@ -147,12 +146,12 @@ export function eventOptionBlocker(opt: EventOpt): string | null {
 export function restWanted(): number {
   const floorBonus = Math.floor((curFloor() - 1) / BAL.restFloorStep);
   return Math.max(1, Math.round(rulesStatic().restHp)) + floorBonus
-    + (canOnceStage('atlas') ? BAL.atlasHeal : 0);
+    + (canUsePower(G, 'atlas') ? BAL.atlasHeal : 0);
 }
 
 export function restHeal() {
   const wanted = restWanted();
-  onceThisStage('atlas');
+  usePower('atlas');
   healBy(wanted);
   finishNode();
 }
@@ -195,7 +194,7 @@ export function previewUpgrade(i: number): boolean {
   const id = G.deck[i];
   const p = G.panel;
   if (!id || isUpgraded(id) || p.k !== 'cardpick' || p.mode !== 'up') return false;
-  G.panel = { ...p, pick: i };
+  p.pick = i;
   return true;
 }
 
@@ -203,7 +202,7 @@ export function previewUpgrade(i: number): boolean {
 export function cancelPreview() {
   const p = G.panel;
   if (p.k !== 'cardpick' || p.pick === undefined) return;
-  G.panel = { k: 'cardpick', mode: p.mode, from: p.from };
+  delete p.pick;
 }
 
 export function upgradeCard(i: number) {
@@ -799,7 +798,7 @@ export function ackCardGet() {
 }
 
 /** 选牌收尾时结算待付的代价与收益。取消走 `cancelPanel`，那里直接清零。 */
-export function settlePendingCost(): string {
+function settlePendingCost(): string {
   const cost = G.pendingCost;
   const heal = G.pendingHeal;
   G.pendingCost = 0;

@@ -40,7 +40,7 @@ interface AnswerEvent {
   archived: boolean;
 }
 
-export interface AnswerUpload {
+interface AnswerUpload {
   v: 2 | 3 | 4 | 5;
   bankId: string;
   events: AnswerEvent[];

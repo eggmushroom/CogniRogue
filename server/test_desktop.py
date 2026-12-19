@@ -2,11 +2,11 @@
 import os
 from pathlib import Path
 import tempfile
-import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from server import app, desktop
+from server import desktop, job_process
+from server.app import create_runtime
 
 
 class DesktopTests(unittest.TestCase):
@@ -34,11 +34,11 @@ class DesktopTests(unittest.TestCase):
         process, thread = Mock(), Mock()
         running = {'state': 'running', '_thread': thread, '_process': process, 'lines': [], 'lock_doc': 'a'}
         queued = {'state': 'queued', 'lock_doc': 'b'}
-        with patch.multiple(app, jobs={'a': running, 'b': queued}, service_stop=threading.Event(),
-                            study_refill_wakeup=threading.Event(), refill_thread=None), \
-             patch.object(app, 'terminate_job_process') as terminate:
-            thread.join.side_effect = lambda **kwargs: app.dispatch_jobs()
-            app.shutdown()
+        runner = create_runtime(Path(self.enterContext(tempfile.TemporaryDirectory()))).runner
+        runner.jobs.update(a=running, b=queued)
+        with patch.object(job_process, 'terminate_job_process') as terminate:
+            thread.join.side_effect = lambda **kwargs: runner.dispatch()
+            runner.shutdown()
             terminate.assert_called_once_with(process)
             self.assertTrue(running['_cancel_requested'])
             self.assertEqual(thread.join.call_count, 2)

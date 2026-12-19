@@ -12,8 +12,12 @@
  * --overlap 指定模型分章的重叠字符数，设为 0 时关闭重叠。
  * --no-merge 跳过全局合并；--no-summaries 保留首句摘要并跳过全局合并。
  */
+import { indexSource } from './chunk';
+import { parseOptions } from './cli';
 import { basename, resolve } from 'node:path';
-import { AGENTIC_OVERLAP_CHARS, AGENTIC_WINDOW, MAX_AGENTIC_WINDOW, MIN_AGENTIC_WINDOW } from '../../src/core/model/plan';
+import {
+  AGENTIC_OVERLAP_CHARS, AGENTIC_WINDOW, MAX_AGENTIC_WINDOW, MIN_AGENTIC_WINDOW, validAgenticOverlap, validAgenticWindow,
+} from '../../src/core/model/plan';
 import { readFileSync } from 'node:fs';
 import { commitFiles } from './files';
 import { traced, tracedSync } from './trace';
@@ -21,7 +25,7 @@ import { prepareSections, sourceIndexFile } from './memory';
 import { configFromEnv, openAiLlm } from './llm';
 import type { Llm } from './llm';
 import {
-  PLAN_DEPTH, PLAN_SIZE, agenticPlan, firstSentence, fixedPlan, pageRange, planText, titledPlan, tocPlan,
+  PLAN_DEPTH, PLAN_SIZE, agenticPlan, firstSentence, fixedPlan, planText, titledPlan, tocPlan,
 } from './plan';
 import type { Plan, PlanOpts } from './plan';
 
@@ -51,35 +55,18 @@ const USAGE = `用法：npm run plan -- --src=<文档.md> [--out=plan.json] [--m
 function parseArgs(argv: string[]): Opts | null {
   const known = new Set(['src', 'out', 'mode', 'depth', 'size', 'window', 'overlap', 'name', 'complete', 'memory', 'sections', 'document']);
   const flags = new Set(['no-merge', 'no-summaries']);
-  const val: Record<string, string> = {};
-  const on = new Set<string>();
-
-  for (const a of argv) {
-    const m = /^--([a-z-]+)(?:=(.*))?$/.exec(a);
-    if (!m) throw new Error(`认不出的参数：${a}`);
-    const [, key, v] = m;
-    if (flags.has(key)) { on.add(key); continue; }
-    if (!known.has(key)) throw new Error(`认不出的参数：--${key}`);
-    if (v === undefined) throw new Error(`--${key} 需要值，写法是 --${key}=…`);
-    val[key] = v;
-  }
+  const { val, on, num } = parseOptions(argv, known, flags);
   if (!val.src) { console.log(USAGE); return null; }
 
-  const num = (k: string, d: number) => {
-    if (val[k] === undefined) return d;
-    const n = Number(val[k]);
-    if (!Number.isInteger(n) || n <= 0) throw new Error(`--${k} 要正整数，拿到 ${val[k]}`);
-    return n;
-  };
   const mode = (val.mode ?? 'auto') as Mode;
   if (!['auto', 'toc', 'fixed', 'agentic'].includes(mode)) throw new Error(`--mode 只能是 auto / toc / fixed / agentic`);
   const window = num('window', AGENTIC_WINDOW);
-  if (window < MIN_AGENTIC_WINDOW || window > MAX_AGENTIC_WINDOW) {
+  if (!validAgenticWindow(window)) {
     throw new Error(`--window 必须在 ${MIN_AGENTIC_WINDOW} 到 ${MAX_AGENTIC_WINDOW} 之间`);
   }
 
   const overlap = val.overlap ?? String(AGENTIC_OVERLAP_CHARS);
-  if (!/^\d+$/.test(overlap) || Number(overlap) > window) {
+  if (!/^\d+$/.test(overlap) || !validAgenticOverlap(Number(overlap), window)) {
     throw new Error(`--overlap 必须是 0 到 ${window} 的整数（字符数）`);
   }
 
@@ -119,8 +106,8 @@ async function main(): Promise<void> {
   if (!parsed) return;
   const opts = parsed;
 
-  const md = readFileSync(resolve(opts.src), 'utf8');
-  if (!md.trim()) {
+  const md = indexSource(readFileSync(resolve(opts.src), 'utf8'));
+  if (!md.text.trim()) {
     console.error('✗ 源文档是空的。');
     process.exitCode = 1;
     return;
@@ -181,7 +168,7 @@ async function main(): Promise<void> {
     ...topic,
     ...(topic.summarized === 'none' || !opts.summaries
       ? { summary: firstSentence(planText(md, topic)), summarized: 'none' } : {}),
-    ...(plan?.tier === 'agentic' ? {} : pageRange(md, topic.from, topic.to)),
+    ...(plan?.tier === 'agentic' ? {} : md.pageRange(topic.from, topic.to)),
   });
   plan.topics = plan.topics.map((topic) => ({
     ...annotate(topic),
@@ -193,7 +180,7 @@ async function main(): Promise<void> {
   const files: Array<{ target: string; content: string }> = [];
   const source = resolve(opts.src);
   const sectionDir = opts.sections ?? (opts.memory ? resolve(opts.memory, 'sections') : `${out}.sections`);
-  const sections = prepareSections(plan, source, md);
+  const { files: sections } = prepareSections(plan, source, md);
   files.push(...sections.map((section) => ({
       target: resolve(sectionDir, `${section.id}.md`), content: section.content,
   })));
@@ -204,6 +191,7 @@ async function main(): Promise<void> {
   if (opts.document) {
     const document = JSON.parse(readFileSync(opts.document, 'utf8'));
     document.planId = basename(out, '.json');
+    document.importedPlanId = '';
     files.push({ target: resolve(opts.document), content: JSON.stringify(document, null, 2) + '\n' });
   }
   progress('commit', planningSteps + 1, '正在保存划分计划与主题记忆');

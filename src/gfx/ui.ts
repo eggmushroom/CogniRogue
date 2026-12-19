@@ -4,7 +4,8 @@ import { ARCHIVE, C, CARD_PAPER, CONTROL, PRESS, PRINT, font, FONT_TITLE, FONT_U
 import { paperFace, paperSurface } from './foreground';
 import { controlFace, routeButton, toolIcon } from './controls';
 import { effFace } from '../core/model';
-import { drawCardFrame } from './art/card-frame';
+import { cardFrame, drawCardFrame } from './art/card-frame';
+import { cardScene } from './art/basic-scenes';
 import { CARD_TYPE_META, cardKind, cardType } from '../core/cards';
 import { cardRuleOf, dynamicAmount } from '../core/cards/synergy';
 import type { CardDef, EffOut } from '../core/model';
@@ -27,7 +28,7 @@ export function text(
 }
 
 /** 单行截断，避免卡面文字溢出。 */
-export function squeeze(s: string, maxW: number): string {
+function squeeze(s: string, maxW: number): string {
   if (g.measureText(s).width <= maxW) return s;
   let lo = 0;
   let hi = s.length;
@@ -49,39 +50,7 @@ export function cutRule(x: number, y: number, w: number, color: string = C.lineH
   g.restore();
 }
 
-export function panel(
-  x: number, y: number, w: number, h: number,
-  opts: { r?: number; radius?: number; fill?: string; stroke?: string; accent?: string } = {},
-) {
-  g.save();
-  const r = Math.max(0, opts.radius ?? Math.min(3, opts.r ?? 3));
-  roundRect(x, y, w, h, r);
-  g.fillStyle = opts.fill ?? C.panel;
-  g.fill();
-  g.shadowBlur = 0;
-  if (opts.stroke !== 'none') {
-    g.strokeStyle = opts.stroke ?? C.line;
-    g.lineWidth = 1;
-    g.stroke();
-  }
-  if (opts.accent) {
-    const edge = opts.accent;
-    g.strokeStyle = withAlpha(edge, 0.26);
-    g.strokeRect(x + 6.5, y + 6.5, w - 13, h - 13);
-    cutRule(x + 16, y + 7, Math.min(64, w / 4), edge, 0.8);
-    g.beginPath();
-    for (let i = 0; i < 8; i++) {
-      const px = x + w - 12 - i * 4;
-      g.moveTo(px, y + h - 7);
-      g.lineTo(px - 4, y + h - 12);
-    }
-    g.stroke();
-  }
-
-  g.restore();
-}
-
-export type BtnKind = 'primary' | 'ghost' | 'danger';
+type BtnKind = 'primary' | 'ghost' | 'danger';
 /**
  * 按钮高度只有两档：面板主操作 44、行内小按钮 32。
  * 之前全站散着 26/32/34/36/40/42/44/46/48/50/54/56 十二种，同一块面板里都对不齐。
@@ -406,25 +375,32 @@ function cardEffectLines(effects: CardDef['effects'], face: FaceView, applied: b
   return lines;
 }
 
+/** 预排版与实际绘制共用静态素材；伤害、格挡等数值只在绘制时读取。 */
+export function prepareCardFace(card: CardDef, w: number, h: number, up: boolean) {
+  const kind = cardKind(card) === 'junk' ? 'junk' : cardType(card);
+  const s = w / 220;
+  const bodyW = w - 2 * 17 * s;
+  const layout = cardTextLayout(card, w, s, bodyW, up);
+  const frame = cardFrame(kind, CARD_SEALS[kind].icon, h / s);
+  return { kind, s, bodyW, layout, frame, scene: cardScene(card.id) } as const;
+}
+
 /** 手牌、奖励、牌组共用一种卡面；颜色按三类，不泄露知识归属。 */
 export function drawCard(
   x: number, y: number, w: number, h: number,
   card: CardDef, out: EffOut, opts: CardOpts = {},
 ) {
-  const junk = cardKind(card) === 'junk';
-  const kind = junk ? 'junk' : cardType(card);
-  const s = w / 220;
-  const pad = 17 * s;
-  const left = x + pad;
-  const bodyW = w - 2 * pad;
+  const { kind, s, bodyW, layout, frame, scene } = prepareCardFace(card, w, h, opts.up ?? false);
+  const junk = kind === 'junk';
+  const left = x + 17 * s;
   const mid = x + w / 2;
   const ink = '#f2e6cd';
   g.save();
   g.textBaseline = 'middle';
-  const { nameFont, title, rules } = cardTextLayout(card, w, s, bodyW, opts.up ?? false);
+  const { nameFont, title, rules } = layout;
   g.save();
   g.translate(x, y); g.scale(s, s);
-  drawCardFrame(card.id, kind, CARD_SEALS[kind].icon, h / s, !!opts.highlighted);
+  drawCardFrame(frame, scene, h / s, !!opts.highlighted);
   g.restore();
 
   g.textAlign = 'center';

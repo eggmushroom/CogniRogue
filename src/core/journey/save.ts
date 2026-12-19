@@ -48,7 +48,7 @@ let saveFailedRun: string | undefined;
 
 export const runSaveFailed = (): boolean => saveFailedRun === G.runId;
 
-export type SaveInfo = { stage: number; stageName: string; floor: number; hp: number; maxHp: number };
+type SaveInfo = { stage: number; stageName: string; floor: number; hp: number; maxHp: number };
 
 /** 记账表压成 id 串 */
 function usedIds(table: Partial<Record<PowerId, boolean>>): PowerId[] {

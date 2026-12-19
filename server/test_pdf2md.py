@@ -9,7 +9,8 @@ import pymupdf
 from fastapi import HTTPException
 from starlette.requests import Request
 
-from server import app as service
+from server import documents, uploads
+from server.app import create_runtime
 from tools.pdf2md import PdfImportError, convert_pdf
 
 
@@ -128,39 +129,40 @@ class PdfExtractionTests(unittest.TestCase):
 
 
 class PdfUploadTests(unittest.TestCase):
+    def setUp(self):
+        self.ctx = create_runtime(Path(self.enterContext(tempfile.TemporaryDirectory())))
+
     def upload(self, data):
         async def request_body():
             return {"type": "http.request", "body": data, "more_body": False}
 
-        return asyncio.run(service.upload_doc(Request({"type": "http", "headers": [(b"x-pdf-import", b"text")]}, request_body), "sample.PDF"))
+        return asyncio.run(uploads.upload_doc(self.ctx, Request({"type": "http", "headers": [(b"x-pdf-import", b"text")]}, request_body), "sample.PDF"))
 
     def test_real_worker_preserves_partial_report_and_does_not_leave_failed_uploads(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(service, "DOCS", Path(tmp)):
-            for data, message in ((pdf_bytes("scan", toc=[[1, "Chapter", 1]]), "OCR"),
-                                  (b"%PDF-1.7\nbroken data", "无法读取 PDF")):
-                with self.subTest(message=message), self.assertRaises(HTTPException) as error:
-                    self.upload(data)
-                self.assertEqual(error.exception.status_code, 400)
-                self.assertIn(message, error.exception.detail)
-                self.assertEqual(list(Path(tmp).iterdir()), [])
+        for data, message in ((pdf_bytes("scan", toc=[[1, "Chapter", 1]]), "OCR"),
+                              (b"%PDF-1.7\nbroken data", "无法读取 PDF")):
+            with self.subTest(message=message), self.assertRaises(HTTPException) as error:
+                self.upload(data)
+            self.assertEqual(error.exception.status_code, 400)
+            self.assertIn(message, error.exception.detail)
+            self.assertEqual(list(self.ctx.paths.docs.iterdir()), [])
 
-            result = self.upload(pdf_bytes("text", "scan", "blank", "vector"))
-            report = result["pdfExtraction"]
-            self.assertEqual(report, {"pageCount": 4, "imagePages": [2], "unreadablePages": [4], "blankPages": [3]})
-            self.assertEqual(service.get_document(result["docId"])["pdfExtraction"], report)
-            self.assertEqual(service.list_documents()[0]["pdfExtraction"], report)
-            self.assertEqual({path.suffix for path in Path(tmp).iterdir()}, {".pdf", ".md", ".json"})
-            self.assertIn("Readable body 1.", (Path(tmp) / f"{result['docId']}.md").read_text(encoding="utf-8"))
+        result = self.upload(pdf_bytes("text", "scan", "blank", "vector"))
+        report = result["pdfExtraction"]
+        self.assertEqual(report, {"pageCount": 4, "imagePages": [2], "unreadablePages": [4], "blankPages": [3]})
+        self.assertEqual(documents.get_document(self.ctx, result["docId"])["pdfExtraction"], report)
+        self.assertEqual(documents.list_documents(self.ctx)[0]["pdfExtraction"], report)
+        self.assertEqual({path.suffix for path in self.ctx.paths.docs.iterdir()}, {".pdf", ".md", ".json"})
+        self.assertIn("Readable body 1.", (self.ctx.paths.docs / f"{result['docId']}.md").read_text(encoding="utf-8"))
 
     def test_worker_timeout_and_crash_are_not_bad_input_or_success(self):
         for worker, status, message in (
             (AsyncMock(side_effect=subprocess.TimeoutExpired("pdf2md.py", 90)), 408, "超时"),
             (AsyncMock(return_value=subprocess.CompletedProcess([], 3, "", "crash")), 500, "本机服务"),
         ):
-            with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp, \
-                    patch.object(service, "DOCS", Path(tmp)), patch.object(service, "run_in_threadpool", worker):
+            with self.subTest(status=status), patch.object(uploads, "run_in_threadpool", worker):
                 with self.assertRaises(HTTPException) as error:
                     self.upload(b"test data")
                 self.assertEqual(error.exception.status_code, status)
                 self.assertIn(message, error.exception.detail)
-                self.assertEqual(list(Path(tmp).iterdir()), [])
+                self.assertEqual(list(self.ctx.paths.docs.iterdir()), [])

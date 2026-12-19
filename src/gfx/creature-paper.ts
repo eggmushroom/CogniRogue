@@ -210,8 +210,30 @@ export function rivet() {
 /* ── 剪纸合成 ─────────────────────────────────────────────── */
 
 const LAYER_CAP = 2048;
-let inkLayer: HTMLCanvasElement | undefined;
-let stockLayer: HTMLCanvasElement | undefined;
+// 战场同时画主角和敌人。按实际采样尺寸各留一对，避免大幅静态立绘撑大后续每一帧。
+const cutoutLayers = new Map<number, { ink: CanvasRenderingContext2D; stock: CanvasRenderingContext2D }>();
+
+function paperLayer(pixels: number) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = pixels;
+  const ctx = canvas.getContext('2d')!;
+  ctx.lineJoin = 'round';
+  return ctx;
+}
+
+function paperLayers(pixels: number) {
+  const cached = cutoutLayers.get(pixels);
+  if (cached) {
+    cached.ink.resetTransform();
+    cached.ink.clearRect(0, 0, pixels, pixels);
+    cached.stock.clearRect(0, 0, pixels, pixels);
+    return cached;
+  }
+  if (cutoutLayers.size === 2) cutoutLayers.delete(cutoutLayers.keys().next().value!);
+  const pair = { ink: paperLayer(pixels), stock: paperLayer(pixels) };
+  cutoutLayers.set(pixels, pair);
+  return pair;
+}
 
 /** 把灯芯、镜片和宝石画成有颜色的印墨，亮色留在轮廓里面。 */
 export function inkAccent(d: string, color: string, strength = 1) {
@@ -232,22 +254,9 @@ export function drawPaperCutout(o: { size: number }, r: { x: number; y: number }
   const scale = Math.min(density * 1.5, LAYER_CAP / (half * 2));
   const pixels = Math.max(8, Math.ceil(half * 2 * scale));
 
-  inkLayer ??= document.createElement('canvas');
-  stockLayer ??= document.createElement('canvas');
-  const ink = inkLayer.getContext('2d')!;
-  const stock = stockLayer.getContext('2d')!;
-  for (const ctx of [ink, stock]) {
-    // 两个角色的尺寸不同，复用较大的画布，避免每帧重新分配。
-    if (ctx.canvas.width < pixels || ctx.canvas.height < pixels) {
-      ctx.canvas.width = ctx.canvas.height = pixels;
-    }
-    ctx.resetTransform();
-    // 缩小取样区域时也清掉周围旧像素，避免线性采样把上一张剪纸带到图层边上。
-    ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-  }
+  const { ink, stock } = paperLayers(pixels);
   ink.setTransform(scale, 0, 0, scale, -x * scale, -y * scale);
   stock.fillStyle = stock.strokeStyle = PAPER_EDGE;
-  ink.lineJoin = stock.lineJoin = 'round';
   const pass: PaperPass = { stock, hatching, hit: false };
   if (hitAt) {
     // 将前景画布上的光标逆变换到离屏纸层，和当前各部件的绘制路径比较。
@@ -267,13 +276,13 @@ export function drawPaperCutout(o: { size: number }, r: { x: number; y: number }
     stock.resetTransform();
   }
 
-  stock.drawImage(inkLayer, 0, 0, pixels, pixels, 0, 0, pixels, pixels);
+  stock.drawImage(ink.canvas, 0, 0);
   g.save();
   g.shadowColor = 'rgba(18,12,10,0.62)';
   g.shadowOffsetX = density * 3.5;
   g.shadowOffsetY = density * 5;
   g.shadowBlur = density * 3.5;
-  g.drawImage(stockLayer, 0, 0, pixels, pixels, x, y, pixels / scale, pixels / scale);
+  g.drawImage(stock.canvas, 0, 0, pixels, pixels, x, y, pixels / scale, pixels / scale);
   g.restore();
   return pass.hit;
 }

@@ -17,7 +17,7 @@ export function boostFromPreparation(p?: CardPreparation): StrikeBoost | null {
   return b.mul !== 1 || b.add || b.hits || b.guardMul !== 1 ? b : null;
 }
 
-export function boostText({ mul, add, hits, guardMul = 1 }: StrikeBoost): string {
+function boostText({ mul, add, hits, guardMul = 1 }: StrikeBoost): string {
   const attack = [
     add ? `每次 +${add} 伤` : '',
     mul !== 1 ? `伤害 ×${mul}` : '',

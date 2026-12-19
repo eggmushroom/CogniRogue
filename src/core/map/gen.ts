@@ -9,7 +9,7 @@ import { joinRows } from './routes';
  * 只负责拓扑和可达性；节点颜色在 `NODE_META`，图标在 `gfx/art/icons`，
  * 怎么画在 `scenes/map.ts`。
  */
-export const MAP_ROWS = STAGE_ROWS;
+const MAP_ROWS = STAGE_ROWS;
 /** 新局的全流程层数。 */
 export const FLOOR_MAX = STAGE_ROWS * STAGES.length;
 

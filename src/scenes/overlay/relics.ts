@@ -13,6 +13,11 @@ import { menuFace, menuFrame, overflowAffordance, PANEL_W, scrollArea } from './
 
 type RelicPanel = Extract<Panel, { k: 'relics' }>;
 
+export function drawRelics(panel: RelicPanel) {
+  if (panel.focus) return drawRelicDetail(POWER_BY_ID[panel.focus.id], panel);
+  drawRelicList(panel);
+}
+
 export const RELIC_SCOPE: Record<PowerDef['scope'], string> = {
   always: '持有时生效',
   fight: '每场一次',
@@ -78,7 +83,7 @@ function drawSpecimen(p: PowerDef, cx: number, cy: number) {
   g.restore();
 }
 
-export function drawRelicDetail(p: PowerDef, panel: RelicPanel) {
+function drawRelicDetail(p: PowerDef, panel: RelicPanel) {
   const exit = panelExit();
   const w = 448, cx = VW / 2, x = cx - w / 2;
   const spent = panel.from ? '' : relicSpent(p);
@@ -135,7 +140,7 @@ function drawRelicItem(p: PowerDef, x: number, y: number, w: number) {
   g.restore();
 }
 
-export function drawRelicList(panel: RelicPanel) {
+function drawRelicList(panel: RelicPanel) {
   const ids = panel.from?.powers ?? G.powers;
   const cols = Math.min(3, Math.max(1, ids.length)), pad = 40, gap = 14;
   const w = cols === 3 ? PANEL_W.stage : cols === 2 ? 824 : PANEL_W.narrow;

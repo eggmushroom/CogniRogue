@@ -81,6 +81,7 @@ def stage_game(bundle: Path) -> None:
         "LICENSE": "LICENSE",
         "data/sources/SOURCES.md": "SOURCES.md",
         "dist/index.html": "dist/index.html",
+        "src/core/model/study-rules.json": "src/core/model/study-rules.json",
         "packs/words.md": "packs/words.md",
         "pyproject.toml": "pyproject.toml",
         "tools/pdf2md.py": "tools/pdf2md.py",

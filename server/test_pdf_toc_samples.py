@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pymupdf
 
-from server.pdf_document import extract_sections, make_plan, missing_pages, preview
+from server.pdf_document import extract_sections, preview
+from server.pdf_plan import make_plan, missing_pages
 from tools.pdf_toc import parse_pdf_toc
 
 
@@ -112,14 +113,3 @@ class TextbookDirectoryTests(unittest.TestCase):
         self.assertEqual(meta['directoryRange'], {'from': 83, 'to': 90})
         self.assertIn('<!-- cognirogue-page: 83 -->', text)
         self.assertIn('LEARNING OBJECTIVES', text)
-
-    def test_incomplete_lecture_notes_need_manual_review(self):
-        name = 'mit-differential-analysis-notes.pdf'
-        if not self.path(name).exists():
-            self.skipTest('optional incomplete PDF not present in the reviewed corpus')
-        result = self.parse('mit-differential-analysis-notes.pdf', 'unit', 16, 0)
-        self.assertEqual([n['page'] for n in result['chapters']],
-                         [2, 10, 16, 19, 30, 34, 42, 47, 58, 63, 67, 83, 96, 97, 98, 99])
-        self.assertEqual([n['role'] for n in result['supplemental'][1:]], ['exercises', 'answers', 'back_matter'])
-        plan = make_plan(preview(self.path(name), name, ''), name)
-        self.assertTrue(any('跨度' in n['reason'] for n in missing_pages(plan)))

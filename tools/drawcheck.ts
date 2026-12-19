@@ -2,11 +2,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  drawReviewQuestion, drawStudyQuestion, drawTestQuestion, hasMastered, isStudyTurnBlocked, lastResult,
+  drawReviewQuestion, resolveStudyTurn, drawTestQuestion, hasMastered, lastResult,
 } from '../src/core/library/draw';
 import type { QuestionProgress } from '../src/core/library/draw';
 import { newStudyQuestions } from '../src/core/library/pool';
 import type { Question } from '../src/core/model/types';
+const drawStudyQuestion = (...args: Parameters<typeof resolveStudyTurn>) => resolveStudyTurn(...args).question;
 const q = (qid: string, topic = '1'): Question => ({ qid, topic, q: qid, options: ['A', 'B'], answer: 0, explain: '' });
 const wrong = { ok: 0, bad: 1, lastRight: false };
 const right = { ok: 1, bad: 0, lastRight: true };
@@ -15,6 +16,17 @@ const readMemory = (stats: Partial<Record<string, QuestionProgress>>) =>
   (topic: string, qid: string) => stats[topic + ':' + qid];
 const state = (progressOf = readMemory({})) => ({
   answered: 0, battle: 3, lastAsked: {}, picked: {}, askedThisTurn: new Set<string>(), progressOf, now: 0,
+});
+
+test('复习槽与出牌许可共用到期边界，包括常规题都已问过的回合', () => {
+  const pool = [q('used'), q('review')];
+  const base = state(readMemory({ '1:used': wrong, '1:review': mastered }));
+  base.askedThisTurn.add('used');
+  assert.deepEqual(resolveStudyTurn(pool, { ...base, answered: 4, now: 99 }), { kind: 'blocked', until: 100 });
+  assert.equal(resolveStudyTurn(pool, { ...base, answered: 3, now: 100 }).kind, 'blocked');
+  assert.equal(resolveStudyTurn(pool, { ...base, answered: 4, now: 100 }).question, pool[1]);
+  assert.deepEqual(resolveStudyTurn(pool.slice(1), { ...base, now: 99 }), { kind: 'direct', until: 100 });
+  assert.equal(resolveStudyTurn(pool.slice(1), { ...base, now: 100 }).question, pool[1]);
 });
 
 test('学习按队列章节顺序覆盖未答题；出题本身不写作答状态', () => {
@@ -57,11 +69,11 @@ test('同回合不重复；题池太小时下回合可以再练；掌握后不�
   const base = state(readMemory({ '1:one': wrong }));
   const asked = new Set(['one']);
   assert.equal(drawStudyQuestion(one, { ...base, askedThisTurn: asked }), undefined);
-  assert.equal(isStudyTurnBlocked(one, asked, base.progressOf), true);
+  assert.equal(resolveStudyTurn(one, { ...base, askedThisTurn: asked }).kind, 'blocked');
   assert.equal(drawStudyQuestion(one, { ...base, lastAsked: { one: 3 }, lastQuestion: 'one' }), one[0]);
   const allMastered = readMemory({ '1:one': mastered });
   assert.equal(drawStudyQuestion(one, { ...base, progressOf: allMastered }), undefined);
-  assert.equal(isStudyTurnBlocked(one, asked, allMastered), false);
+  assert.equal(resolveStudyTurn(one, { ...base, askedThisTurn: asked, progressOf: allMastered }).kind, 'direct');
   assert.equal(hasMastered({ ok: 2, bad: 0 }), false);
   assert.equal(hasMastered({ ok: 2, bad: 2 }), false);
   assert.equal(hasMastered({ ok: 3, bad: 1 }), false);
@@ -81,7 +93,7 @@ test('到期旧题限量回流；常规题用完后可直接复练，且同回�
   assert.equal(drawStudyQuestion([old, fresh], { ...base, now: 100, answered: 4 }), old);
   assert.equal(drawStudyQuestion([old], { ...base, now: 100 }), old);
   assert.equal(drawStudyQuestion([old], { ...base, now: 100, askedThisTurn: new Set(['old']) }), undefined);
-  assert.equal(isStudyTurnBlocked([old, fresh], new Set(['fresh']), base.progressOf, { now: 100, answered: 4 }), false);
+  assert.equal(resolveStudyTurn([old, fresh], { ...base, askedThisTurn: new Set(['fresh']), now: 100, answered: 4 }).question, old);
 });
 
 test('补题按题号去重，留在已有未答题之后；剩余题见底时可继续出题', () => {
@@ -96,8 +108,8 @@ test('补题按题号去重，留在已有未答题之后；剩余题见底时�
   assert.equal(drawStudyQuestion(updated, base), queued);
   const read = readMemory({ '1:old': wrong, '2:queued': right });
   const asked = new Set(['old', 'queued']);
-  assert.equal(isStudyTurnBlocked(pool, asked, read), true);
-  assert.equal(isStudyTurnBlocked(updated, asked, read), false);
+  assert.equal(resolveStudyTurn(pool, { ...base, askedThisTurn: asked, progressOf: read }).kind, 'blocked');
+  assert.equal(resolveStudyTurn(updated, { ...base, askedThisTurn: asked, progressOf: read }).kind, 'question');
   assert.equal(drawStudyQuestion(updated, { ...base, progressOf: read, askedThisTurn: asked }), added);
 });
 

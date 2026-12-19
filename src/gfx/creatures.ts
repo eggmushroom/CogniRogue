@@ -14,7 +14,7 @@ import { drawToolHead, launchesTool } from './hero-projectile';
 import type { HeroMove, enemyPose } from './fx';
 import { PRINT as P, withAlpha } from './theme';
 
-export interface CreaturePose {
+interface CreaturePose {
   x: number;
   y: number;
   size: number;

@@ -1,15 +1,15 @@
 /**
- * 对配置的真实审核模型运行固定的 10 道正反例回归集。
- * 运行：npm run reviewcheck（默认沿用 GEN_*；可用 REVIEW_* 单独覆盖）。
+ * 用全局模型运行固定的 10 道正反例回归集。
+ * 运行：npm run reviewcheck（与出题共用 GEN_* 配置）。
  * 这是联网评估，不纳入默认离线 verify。
  */
-import { openAiLlm, reviewConfigFromEnv } from './llm';
+import { configFromEnv, openAiLlm } from './llm';
 import { reviewQuestion } from './review';
 import type { ReviewCandidate } from './review';
 
-const cfg = reviewConfigFromEnv();
+const cfg = configFromEnv();
 if (!cfg.apiKey || !cfg.baseUrl || !cfg.model) {
-  console.error('缺少生成模型配置；请设置 GEN_API_KEY（及可选的 GEN_BASE_URL、GEN_MODEL），或配置完整的 REVIEW_*。');
+  console.error('缺少模型配置，请设置 GEN_API_KEY（及可选的 GEN_BASE_URL、GEN_MODEL）。');
   process.exit(2);
 }
 
@@ -31,7 +31,7 @@ const cases: Case[] = [
   { name: 'missing-evidence', expected: 'reject', question: { stem: '对一个包含 n 个元素的有序数组执行二分查找，其时间复杂度是？', options: ['O(log n)', 'O(n)'], answer: 0, explain: '每次排除一半，故为 O(log n)。', sources: [] } },
 ];
 
-const llm = openAiLlm({ ...cfg, timeoutMs: 45_000, retries: 0 });
+const llm = openAiLlm({ ...cfg, retries: 0 });
 let matched = 0;
 for (const [index, item] of cases.entries()) {
   const result = await reviewQuestion(llm, { ...item.question, qid: `eval_${index + 1}` });

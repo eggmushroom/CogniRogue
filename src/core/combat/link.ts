@@ -1,11 +1,10 @@
-import { G } from '../infra/state';
 import { baseIdOf } from '../cards/registry';
 import { boostFromPreparation, dynamicAmount } from '../cards/synergy';
 import { baseAmount } from '../model/effects';
 import type { Rules } from '../cards/powers';
 import type { CardAmount, CardDef, CardId, CardResource, StrikeBoost } from '../model/types';
 
-export interface LinkState {
+export type LinkState = Readonly<{
   block: number;
   drawnThisTurn: number;
   strikesThisTurn: number;
@@ -14,8 +13,8 @@ export interface LinkState {
   selfPaidThisBattle: number;
   edge: number;
   cardPlays: Readonly<Record<string, number>>;
-  nextBoost: StrikeBoost | null;
-}
+  nextBoost: Readonly<StrikeBoost> | null;
+}>;
 
 export const EMPTY_LINK: LinkState = {
   block: 0, drawnThisTurn: 0, strikesThisTurn: 0, selfPaidThisTurn: 0, edge: 0,
@@ -48,7 +47,7 @@ export function liveAmounts(card: CardDef, state: LinkState) {
   };
 }
 
-export function boostGranted(card: CardDef, ownBlock: number, rules: Rules, repeat: number): StrikeBoost | null {
+export function boostGranted(card: CardDef, ownBlock: number, rules: Readonly<Rules>, repeat: number): StrikeBoost | null {
   const base = boostFromPreparation(card.effects.prepare);
   // 毛笔重复牌自己的蓄势；种纸和缎带仍按打出一张牌触发一次。
   return normalBoost(
@@ -66,19 +65,11 @@ function normalBoost(mul: number, add: number, hits: number, guardMul: number): 
 }
 
 /** 先兑现已有加成再存本张产出；攻击与格挡互不消费。 */
-export function nextBoostOf(old: StrikeBoost | null, attack: boolean, block: boolean, grant: StrikeBoost | null) {
+export function nextBoostOf(old: Readonly<StrikeBoost> | null, attack: boolean, block: boolean, grant: StrikeBoost | null) {
   return normalBoost(
     (attack ? 1 : old?.mul ?? 1) * (grant?.mul ?? 1),
     (attack ? 0 : old?.add ?? 0) + (grant?.add ?? 0),
     (attack ? 0 : old?.hits ?? 0) + (grant?.hits ?? 0),
     (block ? 1 : old?.guardMul ?? 1) * (grant?.guardMul ?? 1),
   );
-}
-
-export function commitLink(id: CardId, next: StrikeBoost | null, count: number, edge: number) {
-  const key = baseIdOf(id);
-  G.cardPlays[key] = (G.cardPlays[key] ?? 0) + 1;
-  G.nextBoost = next;
-  G.strikesThisTurn += count;
-  G.edge += edge;
 }

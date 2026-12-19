@@ -1,5 +1,5 @@
 /** 卡库检查：形状、精炼和卡牌文案都从可执行的定义派生。 */
-import { PACK, BASICS, EFFS } from '../src/core';
+import { PACK, BASICS, EFFS, resolveCard, rulesStatic } from '../src/core';
 import type { CardAmount } from '../src/core';
 import { cardRuleOf, dynamicAmount } from '../src/core/cards/synergy';
 import { EMPTY_LINK } from '../src/core/combat/link';
@@ -88,13 +88,14 @@ const invalid = cards.filter(({ effects: e }) =>
   || !pos(e.prepare?.blockMultiplier ?? 1) || !pos(e.prepare?.damageMultiplier ?? 1));
 ok(!invalid.length, `次数是正整数，效果都有合法数值${invalid.length ? '：' + invalid.map((c) => c.name).join('、') : ''}`);
 
+const rules = rulesStatic([]);
 const seed = {
   ...EMPTY_LINK, block: 8, drawnThisTurn: 7, strikesThisTurn: 6, selfPaidThisTurn: 4,
   drawnThisBattle: 20, selfPaidThisBattle: 8,
   cardPlays: Object.fromEntries(cards.map((c) => [c.id, 2])),
 };
 const flat = cards.filter((c) => {
-  const { out, grant, edge } = planCardStrike(c.id, {}, seed);
+  const { out, grant, edge } = planCardStrike(c, seed, rules);
   return !out.hits.length && !out.blk && !out.draw && !out.heal && !grant && !edge;
 });
 ok(!flat.length, '没有没有产出的牌');
@@ -103,7 +104,7 @@ const signature = new Map<string, string>();
 const duplicates: string[] = [];
 for (const c of PACK.cards) {
   const e = c.effects;
-  const { out, grant, edge } = planCardStrike(c.id, { noBoost: true });
+  const { out, grant, edge } = planCardStrike(c, EMPTY_LINK, rules);
   const { key: _art, ...value } = out;
   const sig = JSON.stringify([value, grant, edge, dynamicAmount(e.attack?.damage), dynamicAmount(e.block)]);
   if (signature.has(sig)) duplicates.push(`${signature.get(sig)}/${c.name}`);
@@ -112,7 +113,7 @@ for (const c of PACK.cards) {
 ok(!duplicates.length, `知识卡不存在同效果换名牌${duplicates.length ? '：' + duplicates.join('、') : ''}`);
 
 const stat = (id: string) => {
-  const { out, grant, edge } = planCardStrike(id, {}, seed);
+  const { out, grant, edge } = planCardStrike(resolveCard(id, 0), seed, rules);
   return out.hits.reduce((n, h) => n + h, 0) + out.blk + out.heal * 2 + out.healPer * out.hits.length
     + out.draw * 3 - out.selfHp * 2 + edge * 4
     + (grant ? grant.add + (grant.mul - 1) * 5 + grant.hits * 3 + ((grant.guardMul ?? 1) - 1) * 5 : 0);

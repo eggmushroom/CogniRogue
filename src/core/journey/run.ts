@@ -1,69 +1,49 @@
 import { BAL, FOES, MODE_BY_ID, STAGES, STAGE_ROWS } from '../model/data';
 import type { CardId, HomeReturnPanel, ModeId, PowerId, Question, QuestionBank } from '../model/types';
-import { G, newRunState, resetBattleFields } from '../infra/state';
+import { G, newRunState, resetBattleFields, clearStageOnce } from '../infra/state';
 import { pick, shuffle } from '../infra/util';
 import { grantGold, raiseMaxHp, refillHp } from '../infra/write';
 import { basicDeck } from '../cards/basics';
 import { validTestDeck } from '../cards/test-deck';
-import { applyInstant, clearStageOnce, rulesOf } from '../cards/powers';
-import { activeBankId, bankSnapshot, bankTopicTitle, sourceBank } from '../library/bank';
+import { applyInstant, rulesOf } from '../cards/powers';
+import { activeBankId, bankSnapshot, sourceBank } from '../library/bank';
 import { newStudyQuestions } from '../library/pool';
 import { buildRunPool, isRetired, neverAnswered, runLabel, studyTopicLabel } from '../library/stage';
 import { wrongCount } from '../library/stagemem';
 import { availableNodes, floorOf, genStage } from '../map/gen';
-import { beginBattle, makeFoe, refreshStudyTurnAvailability, setSettleHandler, startBattle } from '../combat';
+import { beginBattle, makeFoe, setSettleHandler, startBattle } from '../combat';
 import { drawEvent } from './events';
 import { openReward, openPowerDrop } from './rewards';
 import { openShop } from './shop';
 import { endRun } from './report';
 import { settleBattleGrowth } from './growth';
 import { clearRun, saveRun } from './save';
-import { orderedStudyTopics } from './chapters';
+import { chapterQuestions, orderedStudyTopics, randomChapters, selectedChapters } from './chapters';
 
 // combat 只标出 G.pending，结算由这里接管
 // 注册发生在 journey 加载时，战斗代码不再反向 import journey。
 setSettleHandler(settlePending);
-
-/** 没指定主题时随机抽 `BAL.topicsMin`–`BAL.topicsMax` 个：这就是「从所有主题里随机抽」那条路。 */
-function pickTopics(): string[] {
-  const all = Object.keys(sourceBank().byTopic).filter(topic => sourceBank().byTopic[topic]?.some(q => !q.disabled));
-  if (!all.length) return [];
-  const want = BAL.topicsMin + Math.floor(Math.random() * (BAL.topicsMax - BAL.topicsMin + 1));
-  return shuffle(all).slice(0, Math.min(want, all.length));
-}
 
 function newRunId() {
   return `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 function initializeRun(mode: ModeId | null, startPowers: PowerId[], topics: string[], bankId: string,
-  { rows, testDeck }: { rows?: number; testDeck?: readonly CardId[] } = {}) {
+  { rows, testDeck, stageTopic = runLabel(topics) }: { rows?: number; testDeck?: readonly CardId[]; stageTopic?: string } = {}) {
   Object.assign(G, newRunState(), {
     screen: 'map', mode, deck: testDeck ? [...testDeck] : basicDeck(),
     map: testDeck ? [] : genStage(1, rows), powers: startPowers,
-    topics, stageTopic: runLabel(topics), runBankId: bankId, runId: newRunId(),
+    topics, stageTopic, runBankId: bankId, runId: newRunId(),
   });
   for (const id of startPowers) applyInstant(id);
 }
 
-let scannedStudyBank: { bank: QuestionBank; pool: Question[]; nextReturnAt: number } | undefined;
-
-function scanStudyBank(bank: QuestionBank, pool: Question[], now = Date.now()) {
-  let nextReturnAt = Infinity;
-  if (G.practice?.study) {
-    for (const topic of G.topics) {
-      for (const { dueAt } of Object.values(bank.agentQuestions?.[topic] ?? {})) {
-        if (dueAt > now) nextReturnAt = Math.min(nextReturnAt, dueAt);
-      }
-    }
-  }
-  scannedStudyBank = { bank, pool, nextReturnAt };
-}
+let scannedStudyBank: { bank: QuestionBank; pool: Question[] } | undefined;
 
 /** 保留完整塔通用入口，供旧挑战、模拟和调试使用。 */
 export function startRun(mode: ModeId | null = null, extraPowers: PowerId[] = [], topics?: string[], pool?: Question[], bankId = activeBankId()) {
   const powers = [...new Set([...(mode ? MODE_BY_ID[mode].powers : []), ...extraPowers])];
-  const picked = (topics?.length ? topics : pickTopics()).slice(0, BAL.topicsMax);
+  const picked = (topics?.length ? topics : randomChapters(sourceBank())).slice(0, BAL.topicsMax);
   clearRun();
   initializeRun(mode, powers, picked, bankId);
   if (pool) {
@@ -76,12 +56,12 @@ export function startStudy(bankId = activeBankId()): boolean {
   const bank = bankSnapshot(bankId);
   if (!bank) return false;
   const topics = orderedStudyTopics(bank);
-  const pool = topics.flatMap(topic => shuffle(bank.byTopic[topic].filter(q => !q.disabled)));
+  const pool = topics.flatMap(topic => shuffle(chapterQuestions(bank, topic)));
   if (!pool.length) return false;
   initializeRun('study', MODE_BY_ID.study.powers.slice(), topics, bankId);
   G.runQuestions = pool;
   G.practice = { study: true, battle: 0, lastAsked: {} };
-  scanStudyBank(bank, pool);
+  scannedStudyBank = { bank, pool };
   G.stageTopic = studyTopicLabel();
   saveRun();
   return true;
@@ -92,10 +72,15 @@ export function syncStudyQuestions(): number {
   if ((!G.practice && !G.endless) || (G.screen !== 'map' && G.screen !== 'battle')
     || G.combo || G.busy || G.pending || G.panel.k === 'question') return 0;
   const bank = bankSnapshot(G.runBankId);
+  if (!bank) return 0;
   const pool = G.runQuestions;
-  const now = Date.now();
-  // 每帧检查安全时机；只有题库或断点实际变化时才遍历题目。
-  if (!bank || (scannedStudyBank?.bank === bank && scannedStudyBank.pool === pool && now < scannedStudyBank.nextReturnAt)) return 0;
+  const added = scannedStudyBank?.bank === bank && scannedStudyBank.pool === pool ? 0 : syncQuestionPool(bank, pool);
+  if (G.practice?.study) G.stageTopic = studyTopicLabel();
+  return added;
+}
+
+/** 冷却到期只改变可用性。只有题库或断点变化才重新合并题池。 */
+function syncQuestionPool(bank: QuestionBank, pool: Question[]): number {
   const disabled = new Set(Object.values(bank.byTopic).flatMap(questions => questions.filter(q => q.disabled).map(q => q.qid)));
   const retained = pool.filter(q => !disabled.has(q.qid));
   const added = G.practice?.study ? newStudyQuestions(pool, G.topics, bank.byTopic).filter(q => !q.disabled) : [];
@@ -105,27 +90,22 @@ export function syncStudyQuestions(): number {
     G.runCursor = pool.slice(0, G.runCursor).filter(q => !disabled.has(q.qid)).length;
     if (G.screen === 'map') saveRun();
   }
-  if (G.practice?.study) {
-    G.stageTopic = studyTopicLabel();
-    if (G.screen === 'battle') refreshStudyTurnAvailability();
-  }
-  scanStudyBank(bank, G.runQuestions, now);
+  scannedStudyBank = { bank, pool: G.runQuestions };
   return added.length;
 }
 
 export function startReview(topics: readonly string[]): boolean {
   const bank = sourceBank();
   const bankId = activeBankId();
-  const picked = [...new Set(topics)].filter(topic => bank.byTopic[topic]?.some(q => !q.disabled)).slice(0, BAL.topicsMax);
+  const { picked, label } = selectedChapters(bank, topics);
   if (!picked.length) return false;
   const priority = (q: Question) => isRetired(q, bankId) ? 3
     : wrongCount(q.topic, q.qid, bankId) ? 0 : neverAnswered(q, bankId) ? 2 : 1;
-  const pool = shuffle(picked.flatMap(topic => bank.byTopic[topic].filter(q => !q.disabled))).sort((a, b) => priority(a) - priority(b));
+  const pool = shuffle(picked.flatMap(topic => chapterQuestions(bank, topic))).sort((a, b) => priority(a) - priority(b));
   initializeRun('review', MODE_BY_ID.review.powers.slice(), picked, bankId,
-    { rows: Math.min(7, Math.max(4, Math.ceil(pool.length / 9) + 3)) });
+    { stageTopic: label, rows: Math.min(7, Math.max(4, Math.ceil(pool.length / 9) + 3)) });
   G.runQuestions = pool;
   G.practice = { battle: 0, lastAsked: {} };
-  G.stageTopic = runLabel(picked.map(topic => bankTopicTitle(bank, topic)));
   saveRun();
   return true;
 }
@@ -136,13 +116,12 @@ const TEST_BAND_SIZE = 8;
 export function startEndlessTest(topics: readonly string[], deck: readonly CardId[] = basicDeck()): boolean {
   if (!validTestDeck(deck)) return false;
   const bank = sourceBank();
-  const picked = [...new Set(topics)].filter(topic => bank.byTopic[topic]?.some(q => !q.disabled)).slice(0, BAL.topicsMax);
+  const { picked, label } = selectedChapters(bank, topics);
   if (!picked.length) return false;
   const questions = new Map<string, Question>();
-  for (const topic of picked) for (const q of shuffle(bank.byTopic[topic].filter(q => !q.disabled))) questions.set(q.qid, q);
-  initializeRun('test', [], picked, activeBankId(), { testDeck: deck });
+  for (const topic of picked) for (const q of shuffle(chapterQuestions(bank, topic))) questions.set(q.qid, q);
+  initializeRun('test', [], picked, activeBankId(), { stageTopic: label, testDeck: deck });
   G.endless = { kills: 0, firstCorrect: 0 };
-  G.stageTopic = runLabel(picked.map(topic => bankTopicTitle(bank, topic)));
   G.runQuestions = [...questions.values()];
   nextTestEnemy(0);
   return true;
@@ -259,7 +238,6 @@ function nextStage() {
   G.seen = {};
   G.map = genStage(next);
   resetBattleFields();
-  G.carryBlock = 0;
   const grown = rulesOf().stageMaxHp;
   raiseMaxHp(grown);
   refillHp();

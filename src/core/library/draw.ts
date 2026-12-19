@@ -10,6 +10,8 @@ export interface QuestionProgress {
   readonly reviewBad?: number;
   readonly reviewDueAt?: number;
   readonly regularMargin?: number;
+  readonly regularCycle?: { at: number; margin: number }; // 旧存档只保留了一个周期
+  readonly returnsAt?: number;
 }
 
 type ReadProgress = (topic: string, qid: string) => QuestionProgress | undefined;
@@ -31,19 +33,11 @@ interface StudyDrawState extends DrawHistory {
 
 export function regularMargin(progress: QuestionProgress | undefined): number {
   return progress ? progress.regularMargin
-    ?? progress.ok - (progress.reviewOk ?? 0) - (progress.bad - (progress.reviewBad ?? 0)) : 0;
+    ?? progress.ok - (progress.reviewOk ?? 0) - (progress.bad - (progress.reviewBad ?? 0)) - (progress.regularCycle?.margin ?? 0) : 0;
 }
 
 export function hasMastered(progress: QuestionProgress | undefined): boolean {
   return regularMargin(progress) >= BAL.retireAt;
-}
-
-function dueAt(progress: QuestionProgress | undefined): number {
-  return hasMastered(progress) ? progress?.reviewDueAt ?? 0 : Infinity;
-}
-
-export function isReviewDue(progress: QuestionProgress | undefined, now: number): boolean {
-  return dueAt(progress) <= now;
 }
 
 export function lastResult(progress: QuestionProgress | undefined): boolean | undefined {
@@ -59,58 +53,49 @@ function ranksBefore(rank: readonly number[], best: readonly number[]): boolean 
 
 const WRONG_REVIEW_EVERY = 5;
 
-/** 常规题按章节推进。到期旧题优先占用复练槽，常规池清空后可直接复练。 */
-export function drawStudyQuestion(questions: readonly Question[], state: StudyDrawState): Question | undefined {
+export type StudyTurn = { kind: 'question'; question: Question; until: number }
+  | { kind: 'blocked' | 'direct'; question?: undefined; until: number };
+
+/** 选题和出牌许可是同一次决策。until 是冷却或复习到期导致决策可能变化的最早时间。 */
+export function resolveStudyTurn(questions: readonly Question[], state: StudyDrawState): StudyTurn {
   const { answered, askedThisTurn, battle, lastAsked, lastQuestion, picked, progressOf, now } = state;
   const reviewSlot = (answered + 1) % WRONG_REVIEW_EVERY === 0;
-  if (reviewSlot || !questions.some(({ qid, topic }) => !hasMastered(progressOf(topic, qid)))) {
-    let due: Question | undefined;
-    let earliest = Infinity;
-    for (const q of questions) {
-      if (askedThisTurn.has(q.qid)) continue;
-      const at = dueAt(progressOf(q.topic, q.qid));
-      if (at <= now && at < earliest) { due = q; earliest = at; }
+  let until = Infinity, earliest = Infinity;
+  let due: Question | undefined, fresh: Question | undefined;
+  let hasRegular = false;
+  let best: { question: Question; rank: number[] } | undefined;
+  let wrong: typeof best;
+  for (const question of questions) {
+    const { qid, topic } = question;
+    const progress = progressOf(topic, qid);
+    const asked = askedThisTurn.has(qid);
+    if (hasMastered(progress)) {
+      if (progress?.returnsAt != null) until = Math.min(until, progress.returnsAt);
+      if (asked) continue;
+      const at = progress?.reviewDueAt ?? 0;
+      if (at > now) until = Math.min(until, at);
+      else if (at < earliest) { due = question; earliest = at; }
+      continue;
     }
-    if (due) return due;
-  }
-  const fresh = questions.find(({ qid, topic }) =>
-    !askedThisTurn.has(qid) && lastResult(progressOf(topic, qid)) === undefined);
-  if (fresh && !reviewSlot) return fresh;
-
-  let selected: Question | undefined;
-  let best: number[] = [];
-  for (const q of questions) {
-    if (askedThisTurn.has(q.qid)) continue;
-    const last = lastAsked[q.qid] ?? -1;
-    const progress = progressOf(q.topic, q.qid);
+    hasRegular = true;
+    if (asked) continue;
     const right = lastResult(progress);
-    if (right === undefined || (fresh && (right || last >= battle)) || hasMastered(progress)) continue;
-
-    // 全库复练：优先本场没问过的题，不紧接着重复上一题。按场次拉开间隔，
-    // 错题只比对题提前一场，不能一直挤占更早的旧题。
-    const rank = [Number(last >= battle), Number(q.qid === lastQuestion),
-      last + Number(right), Number(right), picked[q.qid] ?? 0];
-    if (!selected || ranksBefore(rank, best)) {
-      selected = q;
-      best = rank;
+    if (right === undefined) {
+      if (!reviewSlot) return { kind: 'question', question, until };
+      fresh ??= question;
+      continue;
     }
+    const last = lastAsked[qid] ?? -1;
+    // 有新题时只允许未在本场问过的错题插队；全库复练则按场次拉开间隔。
+    const rank = [Number(last >= battle), Number(qid === lastQuestion),
+      last + Number(right), Number(right), picked[qid] ?? 0];
+    if (!best || ranksBefore(rank, best.rank)) best = { question, rank };
+    if (reviewSlot && !right && last < battle && (!wrong || ranksBefore(rank, wrong.rank))) wrong = { question, rank };
   }
-  return selected ?? fresh;
-}
-
-/** 仍有未掌握题，但本回合没有不同的题可问；与全部掌握（可直接出牌）区分。 */
-export function isStudyTurnBlocked(
-  questions: readonly Question[], askedThisTurn: ReadonlySet<string>, progressOf: ReadProgress,
-  review?: { now: number; answered: number },
-): boolean {
-  let blocked = false;
-  for (const { qid, topic } of questions) {
-    if (hasMastered(progressOf(topic, qid))) continue;
-    if (!askedThisTurn.has(qid)) return false;
-    blocked = true;
-  }
-  return blocked && !(review && (review.answered + 1) % WRONG_REVIEW_EVERY === 0 && questions.some(({ qid, topic }) =>
-    !askedThisTurn.has(qid) && dueAt(progressOf(topic, qid)) <= review.now));
+  const preferred = reviewSlot || !hasRegular ? due : undefined;
+  const question = preferred ?? (fresh ? wrong?.question ?? fresh : best?.question);
+  if (question) return { kind: 'question', question, until };
+  return { kind: hasRegular ? 'blocked' : 'direct', until };
 }
 
 interface ReviewDrawState extends DrawHistory {

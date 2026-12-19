@@ -1,0 +1,6 @@
+{
+  "retireAt": 3,
+  "reviewDays": [1, 3, 7],
+  "answerRunLimit": 50,
+  "topicIdPattern": "t_[a-f0-9]{24}"
+}

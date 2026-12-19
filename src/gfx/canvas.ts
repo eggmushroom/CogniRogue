@@ -38,6 +38,29 @@ export function setRenderResolution(next: RenderResolution) {
 /** 纸片层四周留的余量：落版时影子要能画到画幅外，不能在边缘被切掉。 */
 export const BACKDROP_PAD = 16;
 
+/** 静态背景按参考画幅落版，显示时再适配视口。 */
+export function createBackdropContext() {
+  const canvas = document.createElement('canvas');
+  canvas.width = VW;
+  canvas.height = VH;
+  return canvas.getContext('2d', { alpha: false });
+}
+
+/** 空闲帧每次推进一步；提前切入场景时沿用同一份进度，只交付完整画布。 */
+export function stagedCanvas<T extends HTMLCanvasElement | undefined>(steps: Generator<void, T>) {
+  let result: IteratorResult<void, T> | undefined;
+  return {
+    advance() {
+      if (!result?.done) result = steps.next();
+      return result.done;
+    },
+    finish() {
+      while (!result?.done) result = steps.next();
+      return result.value;
+    },
+  };
+}
+
 type Ctx = CanvasRenderingContext2D;
 
 export let g: Ctx;

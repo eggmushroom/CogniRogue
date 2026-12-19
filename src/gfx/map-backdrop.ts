@@ -1,4 +1,4 @@
-import { g, VH, VW, type SceneLayer, withContext } from './canvas';
+import { g, VH, VW, stagedCanvas, type SceneLayer, withContext } from './canvas';
 import { drawEnemy } from './creatures';
 import { C, CARD_PAPER, MAP, withAlpha } from './theme';
 import type { ArtKey, FoeTpl } from '../core/model';
@@ -7,8 +7,8 @@ export const MAP_PAPER_WIDTH = 1100;
 // 纸背悬在版心之外，不参与路线和图例的排版。
 export const MAP_CURL_BLEED = 80;
 
-let surround: HTMLCanvasElement | undefined;
-let surface: HTMLCanvasElement | undefined;
+const desk = stagedCanvas(makePaper(VW, VH, MAP.deskLight, MAP.deskDark, false, 0.06));
+let surface: ReturnType<typeof mapSheet> | undefined;
 let sheetContext: CanvasRenderingContext2D | undefined;
 let sheetLayer: SceneLayer | undefined;
 let lastTop = Number.NaN;
@@ -84,10 +84,10 @@ export function drawMapBoss(foe: FoeTpl, x: number, y: number, revealed: boolean
 }
 
 export function legendPaper(w: number, h: number) {
-  return makePaper(w, h, CARD_PAPER.backInk, MAP.sheetTop, false, 0.28);
+  return stagedCanvas(makePaper(w, h, CARD_PAPER.backInk, MAP.sheetTop, false, 0.28)).finish();
 }
 
-function makePaper(w: number, h: number, top: string, bottom: string, sheet = false, fiber = sheet ? 0.22 : 0.1) {
+function* makePaper(w: number, h: number, top: string, bottom: string, sheet = false, fiber = sheet ? 0.22 : 0.1) {
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
@@ -124,6 +124,7 @@ function makePaper(w: number, h: number, top: string, bottom: string, sheet = fa
     }
   }
 
+  yield;
   const finish = ctx.getImageData(0, 0, w, h);
   const pixels = finish.data;
   let seed = 1802;
@@ -131,13 +132,21 @@ function makePaper(w: number, h: number, top: string, bottom: string, sheet = fa
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
     return seed / 0x100000000;
   };
-  for (let i = 0; i < pixels.length; i += 4) {
-    const tone = (sample() - 0.5) * (sheet ? 13 : 7);
-    pixels[i] += tone;
-    pixels[i + 1] += tone;
-    pixels[i + 2] += tone;
+  // 分段调色但不重置种子，纤维和纸纹与一次性生成时一致。
+  const amount = sheet ? 13 : 7;
+  const stride = 4 * w * 160;
+  for (let start = 0; start < pixels.length; start += stride) {
+    yield;
+    const end = Math.min(start + stride, pixels.length);
+    for (let i = start; i < end; i += 4) {
+      const tone = (sample() - 0.5) * amount;
+      pixels[i] += tone;
+      pixels[i + 1] += tone;
+      pixels[i + 2] += tone;
+    }
   }
   ctx.putImageData(finish, 0, 0);
+  yield;
   for (const color of [withAlpha('#87734a', fiber), withAlpha(PAPER_LIGHT, sheet ? 0.42 : 0.05)]) {
     ctx.beginPath();
     for (let i = 0; i < w * h / 850; i++) {
@@ -152,7 +161,10 @@ function makePaper(w: number, h: number, top: string, bottom: string, sheet = fa
     ctx.stroke();
   }
 
-  if (sheet) finishSheet(ctx, w, h);
+  if (sheet) {
+    yield;
+    finishSheet(ctx, w, h);
+  }
   return canvas;
 }
 
@@ -427,9 +439,18 @@ function finishSheet(ctx: CanvasRenderingContext2D, w: number, h: number) {
   ctx.stroke(outline);
 }
 
-export function mapDesk() {
-  return surround ??= makePaper(VW, VH, MAP.deskLight, MAP.deskDark, false, 0.06);
+function mapSheet(height: number) {
+  const paper = makePaper(MAP_PAPER_WIDTH + MAP_CURL_BLEED, height, MAP.sheetTop, MAP.sheetBottom, true);
+  return { height, ...stagedCanvas(paper) };
 }
+
+export function prepareMapPaper(height: number) {
+  if (!desk.advance()) return false;
+  surface ??= mapSheet(height);
+  return surface.advance();
+}
+
+export const mapDesk = desk.finish;
 
 /** 地图纸随路线滚动，由独立图层与固定的桌面合成。 */
 export function mapBackdrop(rect: SceneLayer['rect'], surfaceHeight: number, surfaceY: number) {
@@ -437,9 +458,9 @@ export function mapBackdrop(rect: SceneLayer['rect'], surfaceHeight: number, sur
   const { canvas } = ctx;
   const { y, w, h } = rect;
   const top = Math.round(surfaceY - y);
-  const sameSurface = surface?.height === surfaceHeight;
-  if (sheetLayer?.rect === rect && sameSurface && top === lastTop) return sheetLayer;
-  if (!sameSurface) surface = makePaper(MAP_PAPER_WIDTH + MAP_CURL_BLEED, surfaceHeight, MAP.sheetTop, MAP.sheetBottom, true);
+  if (surface?.height !== surfaceHeight) surface = mapSheet(surfaceHeight);
+  else if (sheetLayer?.rect === rect && top === lastTop) return sheetLayer;
+  const paper = surface.finish();
   sheetLayer = { canvas, rect };
   lastTop = top;
 
@@ -451,7 +472,7 @@ export function mapBackdrop(rect: SceneLayer['rect'], surfaceHeight: number, sur
   const sourceY = Math.max(0, -top);
   const destY = top + sourceY;
   const height = Math.min(surfaceHeight - sourceY, h - destY);
-  if (surface && height > 0) ctx.drawImage(surface, 0, sourceY, surface.width, height, 0, destY, w, height);
+  if (height > 0) ctx.drawImage(paper, 0, sourceY, paper.width, height, 0, destY, w, height);
 
   ctx.save();
   ctx.globalCompositeOperation = 'destination-out';

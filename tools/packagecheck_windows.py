@@ -61,15 +61,13 @@ def pdf_sample():
         return pdf.tobytes()
 
 
-def clean_env(profile, gateway):
+def clean_env(profile):
     env = {key.upper(): value for key, value in os.environ.items() if key.upper() not in {
         "VIRTUAL_ENV", "NODE_OPTIONS", "NODE_PATH", "GEN_BASE_URL", "GEN_API_KEY", "GEN_MODEL",
-        "REVIEW_BASE_URL", "REVIEW_API_KEY", "REVIEW_MODEL",
     } and not key.upper().startswith(("PYTHON", "UV_"))}
     system = Path(env["SYSTEMROOT"])
     env.update(PATH=os.pathsep.join(map(str, [system / "System32", system, system / "System32" / "WindowsPowerShell" / "v1.0"])),
-               LOCALAPPDATA=str(profile), REVIEW_BASE_URL=gateway, REVIEW_API_KEY="fake-review",
-               REVIEW_MODEL="test-review")
+               LOCALAPPDATA=str(profile))
     return env
 
 
@@ -120,7 +118,7 @@ def main():
         bundle = unpack / "CogniRogue"
         address = f"http://127.0.0.1:{gateway.server_port}/v1"
         profile = scratch / "测试 用户数据"
-        env = clean_env(profile, address)
+        env = clean_env(profile)
 
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied:
             occupied.bind(("127.0.0.1", 17777))

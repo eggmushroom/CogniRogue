@@ -85,7 +85,7 @@ export function endRun(win: boolean, { preview = false, testReason = 'dead' }: {
       stage: G.stage,
       stageTopic: G.stageTopic,
       floor: test ? test.kills : curFloor(),
-      runOk: G.runOk, runBad: G.runBad, deckSize: G.deck.length,
+      runOk: G.runOk, runBad: G.runBad,
       mastery: total ? mastered / total : 0, rows,
       verdict, powers: G.powers, growth,
     },

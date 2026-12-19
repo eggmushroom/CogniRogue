@@ -7,7 +7,7 @@ export type CardCommit = {
 };
 
 /**
- * 逻辑层与表现层唯一的边界。core 只发事件，表现层在 main.ts 订阅并演出。
+ * 逻辑层与表现层唯一的边界。core 只发事件，表现层订阅并演出。
  */
 export type GameEvent =
   | { t: 'heroWindup'; card: CardId | null; raw: number; n: number; absorbed: number; eff: Eff; seq: number; hits: number }
