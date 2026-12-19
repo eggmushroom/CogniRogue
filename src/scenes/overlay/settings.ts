@@ -1,3 +1,4 @@
+import { version } from '../../../package.json';
 import { g, RENDER_RESOLUTIONS, renderResolution, resolutionSize, setRenderResolution, VH, VW, wrapText } from '../../gfx/canvas';
 import { C, FONT_NUM, font, FONT_UI, PRINT, UI_EDGE } from '../../gfx/theme';
 import { cutRule, action, BTN_H, text } from '../../gfx/ui';
@@ -55,7 +56,7 @@ export function drawSettingsPanel(showLibraryTools: boolean) {
   const x = (VW - w) / 2;
   const y = (VH - h) / 2;
   workbench(x, y, w, h, '设置', 'settings');
-  text('v0.4.0 · MIT License', x + w - 90, y + 44, { size: 14, color: C.dim, align: 'right' });
+  text(`v${version} · MIT License`, x + w - 90, y + 44, { size: 14, color: C.dim, align: 'right' });
   const start = x + MENU_PAD, width = w - 2 * MENU_PAD;
   rows.forEach((r, i) => {
     const sound = 'toggle' in r;
