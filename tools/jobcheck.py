@@ -22,7 +22,7 @@ from server import (
     workers,
 )
 from server.app import create_runtime
-from server.generation_queue import refill_batch_answered
+from server.generation_queue import pending_batches
 from server.question_draft import QuestionDraft
 from server.trace_report import summarize
 
@@ -428,7 +428,7 @@ def main():
                     'id': 'new-after-publish', 'qid': latest_edit['qid'], 'refill': False,
                 })
                 assert answers.save_answers(ctx, trigger.model_copy(update={'events': [new_attempt]}))['written'] == 1
-                assert refill_batch_answered(ctx.paths, doc_id, topic_id)
+                assert not pending_batches(ctx.paths, doc_id, [topic_id], answer_store.MAX_SEQ)
                 status = banks.edit_question(ctx, doc_id, topic_id, qid, banks.QuestionChange(disabled=True))
                 assert status['qid'] == qid and status['disabled'] and '! 停用' in bank.read_text(encoding='utf-8')
                 assert banks.edit_question(ctx, doc_id, topic_id, qid, banks.QuestionChange(disabled=False))['disabled'] is False
@@ -485,11 +485,11 @@ def main():
                 assert banks.get_question_source(ctx, doc_id, topic_id, approved_candidate['qid'])['source']['sections']
                 review_batch = json.loads(batch_file.read_text(encoding='utf-8'))
                 assert review_batch['qids'] == [approved_candidate['qid']] and review_batch['after'] > batch['after']
-                assert not refill_batch_answered(ctx.paths, doc_id, topic_id)
+                assert pending_batches(ctx.paths, doc_id, [topic_id], answer_store.MAX_SEQ) == {topic_id}
                 assert generation.start_generate(ctx, request)['jobs'] == []
                 attempt = new_attempt.model_copy(update={'id': 'answer-approved', 'qid': approved_candidate['qid']})
                 assert answers.save_answers(ctx, trigger.model_copy(update={'events': [attempt]}))['written'] == 1
-                assert refill_batch_answered(ctx.paths, doc_id, topic_id)
+                assert not pending_batches(ctx.paths, doc_id, [topic_id], answer_store.MAX_SEQ)
                 short_doc = asyncio.run(upload(ctx, "rust-short-test.md"))["docId"]
                 short_plan = generation.start_plan(ctx, generation.PlanInput(docId=short_doc, mode="toc", summaries=False))
                 assert wait(ctx, short_plan["job"])["state"] == "done"

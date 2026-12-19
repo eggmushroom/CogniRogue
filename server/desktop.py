@@ -159,6 +159,10 @@ def run(data: Path, port: int, no_browser: bool, check_only: bool = False) -> in
 
 
 if __name__ == '__main__':
+    # The source launcher reads UTF-8 even when Windows redirects output to a pipe.
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None:
+            stream.reconfigure(encoding='utf-8', errors='backslashreplace')
     parser = argparse.ArgumentParser()
     parser.add_argument('--port', type=int, required=True)
     parser.add_argument('--no-browser', action='store_true')

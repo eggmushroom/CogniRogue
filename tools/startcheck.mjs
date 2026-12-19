@@ -68,7 +68,8 @@ try {
 
   // A second normal launch must see the same data lock even if PORT differs.
   const duplicate = spawn(process.execPath, [resolve(root, 'tools/start.mjs')], {
-    cwd: root, env: { ...env, PORT: '1', COG_BROWSER: 'missing-test-browser' },
+    // Simulate a Windows pipe whose default encoding cannot represent the Chinese message.
+    cwd: root, env: { ...env, PORT: '1', COG_BROWSER: 'missing-test-browser', PYTHONIOENCODING: 'cp1252' },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   let message = '';
