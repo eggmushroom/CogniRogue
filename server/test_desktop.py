@@ -1,4 +1,5 @@
 """Lifecycle tests use temporary storage and never open a real browser."""
+from io import StringIO
 import os
 from pathlib import Path
 import tempfile
@@ -15,8 +16,9 @@ class DesktopTests(unittest.TestCase):
             data = Path(folder)
             with (data / 'instance.lock').open('a+b') as guard:
                 self.assertTrue(desktop.claim(guard))
-                with patch.object(desktop, 'serve') as serve:
+                with patch.object(desktop, 'serve') as serve, patch('sys.stdout', new_callable=StringIO) as output:
                     self.assertEqual(desktop.run(data, 0, False), 0)
+                    self.assertIn('已在运行', output.getvalue())
                     serve.assert_not_called()
             with (data / 'instance.lock').open('a+b') as guard:
                 self.assertTrue(desktop.claim(guard))

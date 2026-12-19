@@ -35,7 +35,7 @@ class PlanTests(DocumentTestCase):
         doc = self.planned_document()
         key, plan_id = doc["docId"], doc["planId"]
         path = self.ctx.paths.plans / f"{plan_id}.json"
-        topic = json.loads(path.read_text())["topics"][0]
+        topic = json.loads(path.read_text(encoding="utf-8"))["topics"][0]
         path.unlink()
         for data in (None, "{", {"v": 1, "topics": [topic]}, {"v": 3, "topics": []},
                      {"v": 2, "topics": [topic, topic]}):

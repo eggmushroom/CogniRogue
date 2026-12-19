@@ -426,17 +426,22 @@ def _chapter_tree(structure: list[dict], document_titles: set[str]) -> tuple[lis
     return chapters, supplemental
 
 
-def parse_pdf_toc(source: str | Path | bytes | bytearray | BinaryIO, filename: str = "", *, identity: str = "", legacy_view: bool = True) -> dict:
-    """Return structured navigation entries; never extracts or stores full document text."""
+def _open_pdf(source: str | Path | bytes | bytearray | BinaryIO) -> pymupdf.Document:
     try:
         if isinstance(source, (bytes, bytearray)):
-            doc = pymupdf.open(stream=bytes(source), filetype="pdf")
-        elif hasattr(source, "read"):
-            doc = pymupdf.open(stream=source.read(), filetype="pdf")
-        else:
-            doc = pymupdf.open(source)
+            return pymupdf.open(stream=bytes(source), filetype="pdf")
+        if hasattr(source, "read"):
+            return pymupdf.open(stream=source.read(), filetype="pdf")
+        return pymupdf.open(source)
     except Exception as exc:
-        raise PdfTocError(f"无法读取 PDF：{exc}") from exc
+        message = f"无法读取 PDF：{exc}"
+    # PyMuPDF's traceback holds the file stream. Release it before Windows cleanup.
+    raise PdfTocError(message)
+
+
+def parse_pdf_toc(source: str | Path | bytes | bytearray | BinaryIO, filename: str = "", *, identity: str = "", legacy_view: bool = True) -> dict:
+    """Return structured navigation entries; never extracts or stores full document text."""
+    doc = _open_pdf(source)
     try:
         if not doc.is_pdf:
             raise PdfTocError("无法读取 PDF")

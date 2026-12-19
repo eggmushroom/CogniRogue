@@ -222,9 +222,10 @@ class DocumentPersistenceTests(DocumentTestCase):
         worker = threading.Thread(target=finish_worker)
         job["_thread"] = worker
         worker.start()
-        with patch.object(threading, "Thread") as next_worker:
+        # Windows subprocess pipes use their own reader threads during cancellation.
+        with patch("server.job_runner.threading", wraps=threading) as runner_threads:
             documents.reset_document(self.ctx, doc_id)
-            next_worker.assert_not_called()
+            runner_threads.Thread.assert_not_called()
         self.assertNotIn(queued["id"], self.runner.jobs)
 
         worker.join(timeout=2)

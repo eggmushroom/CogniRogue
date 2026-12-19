@@ -125,7 +125,7 @@ class JobRecoveryTests(RuntimeTestCase):
             self.runner.startup()
             worker.assert_not_called()
         self.assertEqual(jobs.get_job(self.ctx, "job-complete")["state"], "done")
-        self.assertEqual(json.loads((self.runner.directory / "job-complete.json").read_text())["state"], "done")
+        self.assertEqual(json.loads((self.runner.directory / "job-complete.json").read_text(encoding="utf-8"))["state"], "done")
         self.assertFalse(temporary.exists())
 
     def test_completed_review_recovers_verdict_when_progress_was_not_saved(self) -> None:

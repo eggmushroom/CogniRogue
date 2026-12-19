@@ -364,7 +364,7 @@ class PdfDirectoryLifecycleTests(unittest.TestCase):
             self.assertEqual(actual[0]['directoryPath'], ['Part I'])
             self.assertEqual(actual[0]['directoryRange'], chapter['pageRange'])
             self.assertEqual(actual[2]['parentId'], actual[1]['id'])
-            texts = [(files / (n['id'] + '.md')).read_text() for n in actual]
+            texts = [(files / (n['id'] + '.md')).read_text(encoding='utf-8') for n in actual]
             self.assertIn('Only rule body.', texts[1])
             self.assertNotIn('A duplicate', texts[1])
             self.assertIn('Only detail body.', texts[2])
@@ -436,7 +436,7 @@ class PdfDirectoryLifecycleTests(unittest.TestCase):
             self.assertEqual(views['levelOptions']['1'][0]['pageFrom'], 2)
             self.assertEqual(uploads.adjust_pdf(self.ctx, pdf_import.PdfAdjustments(previewId=token))['levelOptions']['1'][0]['pageFrom'], 1)
             saved = uploads.confirm_pdf(self.ctx, pdf_import.PdfConfirmation(**edits))
-        plan = json.loads((self.ctx.paths.plans / (saved['planId'] + '.json')).read_text())
+        plan = json.loads((self.ctx.paths.plans / (saved['planId'] + '.json')).read_text(encoding='utf-8'))
         root = plan['pdf']['structure'][0]
         child = root['children'][0]
         self.assertEqual((root['pdfPage'], child['pdfPage'], child['page']), (2, 2, 1))
@@ -466,7 +466,7 @@ class PdfDirectoryLifecycleTests(unittest.TestCase):
         original = uploads.adjust_pdf(self.ctx, pdf_import.PdfAdjustments(previewId=token))
         self.assertEqual(original['levelOptions'], data['levelOptions'])
         saved = uploads.confirm_pdf(self.ctx, pdf_import.PdfConfirmation(**edits, selectedIds=[first['id']]))
-        plan = json.loads((self.ctx.paths.plans / (saved['planId'] + '.json')).read_text())
+        plan = json.loads((self.ctx.paths.plans / (saved['planId'] + '.json')).read_text(encoding='utf-8'))
         self.assertEqual(len(plan['topics']), 1)
         roots = plan['pdf']['structure']
         self.assertEqual(roots[0]['pageRange'], {'from': 1, 'to': 4})
