@@ -1,24 +1,52 @@
-import { g, VH, viewport, VW } from '../gfx/canvas';
+import { g, VH, viewport, VW, withContext } from '../gfx/canvas';
 import { C, FONT_TITLE, withAlpha } from '../gfx/theme';
 import { paperSurface } from '../gfx/foreground';
-import { text } from '../gfx/ui';
+import { prepareCardFace, text } from '../gfx/ui';
 import { BATTLE_UI } from '../gfx/battle-ui';
-import { battlePile, staminaDial, turnKey } from '../gfx/battle-dock';
+import { battlePile, DOCK, staminaDial, turnKey } from '../gfx/battle-dock';
 import { drawArtIcon } from '../gfx/art/icons';
 import { onClick, hover, pointer } from '../input';
 import { clamp01, easeOut } from '../gfx/geom';
 import { battleArrival, reduceMotion } from '../gfx/motion';
 import { BAL } from '../core/model';
+import { BASICS } from '../core/cards';
 import { G } from '../core/infra';
 import { studyTurn, studyTurnBlocked } from '../core/library';
-import { canSubmitCombo } from '../core/combat';
+import { canSubmitCombo, planStrike } from '../core/combat';
 import { retryJob } from '../core/library/jobs';
 import { studyRefillNotice } from './study-refill';
-import { arena, drawArena, QUEUE, setBattleTooltip } from './battle/arena';
+import { arena, drawArena, HAND, QUEUE, setBattleTooltip } from './battle/arena';
 import { queueEnemyTurn, turnBanner, TURN_BANNERS, victoryProgress } from './battle/flow';
-import { drawDiscardCard, drawHand, prepareHand } from './battle/hand';
+import { drawDiscardCard, drawHand, drawHandFace, prepareHand } from './battle/hand';
 import { battleControlsReady, discarding } from './battle/hand-motion';
 import { commitSelectedCards, questionCard } from './battle/question';
+
+// Canvas 首次合成仍有开销，把排版和首次绘制分到不同的空闲帧。
+// 只画到临时画布，不注册热区、不推进发牌，也不缓存战斗数值。
+export function* firstBattleArt() {
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(HAND.w, DOCK.command.w);
+  canvas.height = HAND.h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.translate(canvas.width / 2, canvas.height / 2);
+  for (const card of new Set(BASICS)) {
+    prepareCardFace(card, HAND.w, HAND.h, false);
+    yield;
+    withContext(ctx, () => drawHandFace(1, card, planStrike(card.id, { noBoost: true }), false));
+    yield;
+  }
+  withContext(ctx, () => staminaDial(0, 0, BAL.staminaPerTurn, BAL.staminaPerTurn, false));
+  yield;
+  const { pile, command } = DOCK;
+  for (const marker of ['draw', 'discard'] as const) {
+    withContext(ctx, () => battlePile(-pile.w / 2, -pile.h / 2, pile.w, pile.h,
+      { marker, count: marker === 'draw' ? BASICS.length : 0 }));
+    yield;
+  }
+  withContext(ctx, () => turnKey(-command.w / 2, -command.h / 2, command.w, command.h,
+    '结束回合', 0, false, false, false));
+}
 
 export function drawBattleBanner() {
   if (!turnBanner || G.panel.k !== 'none' || G.pending) return;

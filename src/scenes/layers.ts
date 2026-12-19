@@ -12,7 +12,7 @@ import { beginFrame, fillViewport, g, viewport } from '../gfx/canvas';
 import { C, SCRIM, withAlpha } from '../gfx/theme';
 import { drawStopArrival, drawRunWipe, drawTransition, runWipeClosing } from '../gfx/motion';
 import { drawAtlas } from './atlas';
-import { drawBattle, drawBattleBanner, drawBattleForeground, prepareBattleFrame } from './battle';
+import { drawBattle, drawBattleBanner, drawBattleForeground, firstBattleArt, prepareBattleFrame } from './battle';
 import { drawMap, prepareMap, updateMapBackdrop } from './map';
 import { drawTitle } from './title';
 import { drawEventScene } from './event';
@@ -43,19 +43,21 @@ function backdropFor(screen: Screen) {
   }
 }
 
-let openingArt: ReturnType<typeof openingHandArt> | undefined;
+let firstArt: Generator<void> | undefined = firstBattleArt();
+let openingArt: Generator<void> | undefined;
 
 export function prepareNextScene() {
+  const closing = G.screen === 'battle' && runWipeClosing();
+  if (!closing) openingArt = undefined;
   if (G.screen === 'title') {
-    // 减少动态效果时没有收幕可用；地图就绪后提前准备第一幕。
-    if (prepareMap()) battleBackdrop(1).advance();
-  } else if (G.screen === 'map') {
-    battleBackdrop(G.stage).advance();
-  } else if (G.screen === 'battle' && runWipeClosing()) {
-    if (battleBackdrop(G.stage).advance()) (openingArt ??= openingHandArt()).next();
-    return;
-  }
-  openingArt = undefined;
+    if (!prepareMap()) return;
+  } else if (G.screen !== 'map' && !closing) return;
+
+  const stage = G.screen === 'title' ? 1 : G.stage;
+  if (!battleBackdrop(stage).advance()) return;
+  // 快速进入时优先准备本场实际抽到的牌，不等通用素材全部就绪。
+  if (closing && !(openingArt ??= openingHandArt()).next().done) return;
+  if (firstArt?.next().done) firstArt = undefined;
 }
 
 /** 只留背景的浮层共用整屏遮罩。 */
