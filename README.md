@@ -1,60 +1,74 @@
 # CogniRogue
 
-一款单机 Roguelike 卡牌学习游戏。先按战术顺序选牌，再集中答题；答对的牌按顺序生效。自带英语题库，启动后即可玩，不用配置模型。
+[![正式版本](https://img.shields.io/github/v/release/eggmushroom/CogniRogue)](https://github.com/eggmushroom/CogniRogue/releases/latest)
+[![主分支构建与测试](https://github.com/eggmushroom/CogniRogue/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/eggmushroom/CogniRogue/actions/workflows/verify.yml)
+[![MIT 许可证](https://img.shields.io/github/license/eggmushroom/CogniRogue)](LICENSE)
 
-[查看更新日志](CHANGELOG.md)
+**一款用答题驱动战斗的单机 Roguelike 卡牌游戏。** 先排好出牌顺序，再逐张答题。答对的牌才会生效，先防守还是先攻击由你决定。
+
+**[下载离线版 CogniRogue.html](https://github.com/eggmushroom/CogniRogue/releases/latest/download/CogniRogue.html)** · [快速启动](#快速启动) · [玩家指南](docs/player-guide.md) · [更新日志](CHANGELOG.md)
+
+| 选牌：先选护板，再选冲拳 | 答题：答对这道题，护板才会生效 |
+| :---: | :---: |
+| ![战斗中依次选中展开护板和活塞冲拳，等待答题出牌](docs/images/combo.webp) | ![第一题要求选出英文单词 continue 的中文意思，对应展开护板](docs/images/quiz.webp) |
+
+**[观看实机演示（37 秒 · MP4）](docs/media/cognirogue-gameplay.mp4)** · 看一次三张牌的连招：第二题答错后，第一张和第三张牌如何结算？
 
 ## 快速启动
 
-**直接试玩**：从 [GitHub Releases](https://github.com/eggmushroom/CogniRogue/releases) 的 Assets 下载 `CogniRogue.html`，用浏览器打开即可玩内置英语题库，无需安装依赖或配置模型。离线附件对应各自的发布标签；下方玩法说明以 `main` 为准。题库管理、文档导入和全局模型设置需要启动本地服务。
+**想先玩一局？** 下载上方的 `CogniRogue.html`，直接用浏览器打开，选择「开始游戏 → 学习」。内置英语题库有 5 个主题、400 道题。下载后可离线游玩，无需安装或配置模型。若直链无法下载，可在[正式发布页](https://github.com/eggmushroom/CogniRogue/releases/latest)的 **Assets** 中找到同名文件。
 
-**从源码启动**：克隆仓库后，在仓库根目录运行对应命令。首次启动需要联网安装依赖。默认以独立窗口运行，使用本机的 Chrome、Edge 或 Chromium（可用 `COG_BROWSER` 指定可执行文件路径）。
+**想用自己的教材？** 运行源码版。它包含离线版的玩法，还能管理题库、导入 PDF、Markdown 或纯文本，按章节生成练习。只有模型分章、出题和审核等功能需要配置模型。
 
-| 平台 | 启动命令 |
+### 运行源码版
+
+从[发布页](https://github.com/eggmushroom/CogniRogue/releases/latest)下载并解压 **Source code (zip)**，或用 Git 获取 `main` 分支：
+
+```sh
+git clone https://github.com/eggmushroom/CogniRogue.git
+cd CogniRogue
+```
+
+在仓库根目录按平台启动，首次运行需要联网安装依赖。
+
+| 平台 | 准备与启动 |
 | --- | --- |
-| Windows x64 | 双击 `Start-CogniRogue.cmd`，或在 PowerShell 运行 `.\Start-CogniRogue.cmd` |
-| macOS / Linux | 安装 Node.js 22+ 和 uv，然后运行 `npm start` |
+| Windows x64 | 双击 `Start-CogniRogue.cmd`，或在 PowerShell 运行 `.\Start-CogniRogue.cmd`。启动脚本会按需下载工具。 |
+| macOS / Linux | 安装 Node.js 22+ 和 uv，然后运行 `npm start`。 |
 
-打开后选择「开始游戏」。关闭游戏窗口就会停止本地服务，重复启动不会再开一套。同一数据目录一次只运行一个实例。关窗时正在出题的任务有 3 秒收尾时间，超时会停止并标记失败；排队任务保留到下次启动。请尽量等出题完成再退出。
+默认使用本机的 Chrome、Edge 或 Chromium 打开独立窗口，关闭窗口即停止本地服务。想沿用旧浏览器的存档，或未能打开窗口？请看[手动启动与存档](docs/player-guide.md#手动启动与存档)。
 
-**从旧版切换**：如有旧服务正在运行，先在原终端按 `Ctrl+C`。文档、题库和服务端答题记录仍使用原数据目录。独立窗口将浏览器数据保存在该目录的 `window/` 下，不会复制普通浏览器中的本地存档。要继续使用旧浏览器的进度，请用下方手动模式，在原浏览器、原端口打开游戏。
+## 选择玩法
 
-**手动模式**：Windows 用 `.\Start-CogniRogue.cmd --no-browser`，macOS / Linux 用 `npm start -- --no-browser`。访问 `http://127.0.0.1:7777/`，结束时在启动终端按 `Ctrl+C`。[就绪检查与故障处理](AGENTS.md)
+- **学习**：沿着五幕、共 75 层的地图逐章推进。战斗中穿插错题，沿途可以收集卡牌和宝物、在营地调整牌组。
+- **复习**：选几个主题走一条短路线，优先练习还没掌握的错题。
+- **测试**：自选主题和牌组，连续挑战敌人，直到主动结束或阵亡。每道题只计第一次作答。
 
-**开发模式**：安装 Node.js 22+ 和 uv，运行 `npm ci`，再运行 `npm run dev`。页面在 `127.0.0.1:5178`，开发 API 在 `127.0.0.1:7778`，数据默认存放在 `.cache/development`。运行模式默认使用 `7777` 和 `data/service`。在开发终端按 `Ctrl+C` 会关闭本次启动的 Vite、API 和后台进程。
+想核对刚才的答案，点击战斗顶栏的「本局已答」。回到首页后，可以在「答题记录」中按局复盘。
 
-**用 AI 助手启动**：在 WorkBuddy、Codex 等能运行本地命令的助手里打开仓库目录，发送：
+## 用自己的资料出题
 
-> 按 [AGENTS.md](AGENTS.md) 启动 CogniRogue，验证默认题库可用，然后打开游戏。
+在源码版中，打开「设置 → 全局模型」测试连接并保存，再到「题库 → 从文档建题库」上传资料。确认章节、勾选主题后，点击「生成所选主题」。PDF 可按章或节划分，并在出题前校正页码。
 
-## 玩法
+> **数据与费用**：文档保存在本机。使用模型功能时，所需的原文和相关作答反馈会发送到你配置的接口，服务商可能收费。只玩内置题库不需要模型。
 
-- **学习**：新局固定五幕，每幕 15 层，共 75 层。旧版 20 层地图续玩时会保留当前幕，下一幕起改用 15 层，已走过的层数照计。新题按章节推进，同时穿插少量前场错题，同回合不重题。题目的常规答对次数比答错次数多 3 次即通过，退出常规池，之后按题库的复练规则安排。[抽题与复练规则](docs/learning-loop.md#牌局中的抽题)
-- **复习**：自选主题走短路线，优先练未掌握的错题。
-- **测试**：自选主题和牌组，击败敌人后直接换敌，可主动结束或在阵亡时结算。每题只计首次作答；题池轮完后仍可继续挑战。
+[导入教材与校正页码](docs/player-guide.md#用自己的资料出题) · [抽题、复练与自动补题](docs/learning-loop.md)
 
-每回合有 5 点体力，答错扣 1 点，耗尽后剩余牌不生效。一组题全部判定后，答对的牌才按玩家选牌顺序执行；即使手牌打空，也要手动结束回合。
+## 开发与贡献
 
-每场战斗重新洗牌，默认每回合抽 5 张；抽牌堆用尽且仍需抽牌时，再把弃牌堆洗回抽牌堆。学习和复习的第一幕，如果牌组里有攻有挡，战斗首手就至少能攻击和格挡，不增加抽牌数。后续回合、后续幕和无尽测试照常随机抽牌。
+前端使用 TypeScript 和 Canvas，本地服务使用 Python 和 FastAPI。准备好 Node.js 22+ 和 uv 后，在仓库根目录运行：
 
-学习和复习使用初始牌组开局。卡牌可从战后奖励、事件、商店和部分宝物获得。普通战和精英战的选牌奖励在离开战斗前显示。精英掉落的宝物和过幕首领掉落的宝物也会在切换场景前显示，宝物赠送的卡牌会接着展示。
+```sh
+npm ci
+npm run dev
+```
 
-- **商店**：进店先看到有动作的机械商人，点击商人打开货架。货架最多摆放 4 张卡牌和 3 件宝物，金币不足时价格显示为红色，悬停宝物图标可查看效果。「返回商人」会收起货架，本次进店的库存和售出状态会保留。
-- **营地**：机器人面向火炉，右侧竖排提供休息、精炼和遗忘。精炼时先挑一张牌，再对照精炼前后的卡面确认。
-- **事件**：每个事件有对应的插画和选项。进入和离开商店、营地或事件时，地图与场景之间有幕布过渡。
+开发页面默认位于 `http://127.0.0.1:5178/`，API 使用端口 `7778`，数据单独保存在 `.cache/development/`。按 `Ctrl+C` 停止开发服务。
 
-答题经验按场结算：本局每答过 8 道不同题、每答对 4 道不同题各获 1 XP。测试模式只计每题的首次作答。学习和复习每完成一层另得 1 XP，通关分别奖励 30 和 6 XP。成长共五级，每级解锁三张卡进入可获得的牌池。
+- [测试与构建](tests/README.md) · [战斗渲染](docs/battle-rendering.md) · [本地启动与就绪检查](AGENTS.md)
+- 欢迎通过 [Issues](https://github.com/eggmushroom/CogniRogue/issues) 反馈问题。请附上版本、系统、运行方式和复现步骤，勿上传密钥、私人文档或未经检查的任务日志。
+- 提交改动前运行 `npm test`。涉及界面或交互时，再运行 `npm run smoke` 验证玩家流程。
 
-战斗顶栏的「本局已答」可查看题目、所选答案和正确答案，首页「答题记录」可按局回看。在地图和战斗中可以返回首页。学习和复习续玩时，本局统计从最近的节点断点恢复，离开前本场已经提交的答案仍留在答题记录中。复盘明细只保留最近 50 局，更早的明细自动清理，掌握度和成长经验继续保留。
+## 许可与素材
 
-## 可选：用自己的资料学习
-
-在「设置 → 全局模型」填写接口根地址和密钥，点「获取模型」后选择模型，也可直接输入模型 ID。点「测试连接」会发一条简短对话，可能产生少量费用，不会上传文档或保存设置。确认后点「保存」。模型分章、出题、补题、自动审核和单题重审共用这套配置。同一地址可留空沿用已保存的密钥，更换地址时需重新输入。
-
-源码版可从有文字层的 PDF、Markdown 或纯文本文档生成章节题库。
-
-**导入 PDF**：优先读取书签，没有可用书签时在前 20 页查找印刷目录。预览时可选择目录层级作为学习单元，原有小节结构会保留。若书中页码与 PDF 实际页序不一致，点「调整页码」校正偏移量。遇到待定位条目，勾选学习单元后点「填写定位页码」，按 PDF 实际页序填写（封面算第 1 页）。未识别到可用目录时会提示错误，不会猜测章节。扫描件请先做 OCR。
-
-**自动补题**：配置「设置 → 全局模型」后，学习模式在文档章节的新题剩下一手牌时触发补题。每批新题入库后，至少答过其中一道才可再次补题。新题同步后可在本局抽到，不打断正在结算的连招。[学习闭环与复现步骤](docs/learning-loop.md)
-
-[MIT 许可证](LICENSE) · [测试与验收](tests/README.md) · [战斗渲染与回归测试](docs/battle-rendering.md) · [题库语料](data/sources/SOURCES.md) · [音效素材](assets/sfx/SOURCES.md)
+项目代码采用 [MIT 许可证](LICENSE)。[内置英语题库](packs/words.md)由[词表脚本](tools/words.mjs)生成。其他语料和音效的来源及许可分别见[语料说明](data/sources/SOURCES.md)和[音效说明](assets/sfx/SOURCES.md)。
