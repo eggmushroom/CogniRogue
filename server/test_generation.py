@@ -270,6 +270,22 @@ class GenerationTests(DocumentTestCase):
 
 
 class RefillTests(DocumentTestCase):
+    def test_no_answer_required_if_the_entire_published_batch_is_disabled(self):
+        from server.generation_queue import pending_batches
+        bank_id = 'test-bank'
+        topic = 't_' + 'a' * 24
+        memory = self.ctx.paths.store / 'memory' / bank_id
+        memory.mkdir(parents=True)
+        (memory / f'{topic}.batch.json').write_text(json.dumps({'after': 0, 'qids': ['old', 'revision']}))
+        self.ctx.paths.banks.mkdir(exist_ok=True, parents=True)
+        (self.ctx.paths.banks / f'{bank_id}.md').write_text('bank')
+        with patch('server.generation_queue.run_pool_action') as parse:
+            parse.return_value = {'active': [topic]}
+            self.assertEqual(pending_batches(self.ctx.paths, bank_id, [topic], 99), {topic})
+            self.assertEqual(parse.call_args.args[0]['batches'], {topic: ['old', 'revision']})
+            parse.return_value = {'active': []}
+            self.assertFalse(pending_batches(self.ctx.paths, bank_id, [topic], 99))
+
     def test_refill_trigger_is_durable_and_deduplicated_by_published_batch(self) -> None:
         doc = self.planned_document()
         bank_id, plan_id = doc["docId"], doc["planId"]

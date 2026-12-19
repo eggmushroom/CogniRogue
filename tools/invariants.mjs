@@ -128,9 +128,9 @@ const RULES = [
   },
   {
     id: 'core/study-storage',
-    why: '浏览器答题数据库只有一个适配层，规则与模拟只读同步内存',
+    why: '浏览器数据库只有一个打开入口，规则与模拟只读同步内存',
     applies: (rel) => core(rel) && ts(rel),
-    owners: ['src/core/infra/study-store.ts'],
+    owners: ['src/core/infra/indexed-db.ts'],
     ban: /\bindexedDB\b/g,
   },
   {

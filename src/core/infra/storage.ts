@@ -15,10 +15,15 @@ export function storeAvailable(): boolean {
  * 两种情况都不该让规则崩掉。
  */
 export function readStore(key: string): string | null {
+  return readStoredValue(key) ?? null;
+}
+
+/** null 表示不存在，undefined 表示无法判断（例如浏览器拒绝访问）。 */
+export function readStoredValue(key: string): string | null | undefined {
   try {
     return localStorage.getItem(key);
   } catch {
-    return null;
+    return undefined;
   }
 }
 

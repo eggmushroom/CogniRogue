@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+import subprocess
 from typing import Any
 
 from fastapi import HTTPException
@@ -13,13 +14,27 @@ from .job_runner import new_job_id
 from .model_config import require_model
 from .topic_state import published_batch
 from .runtime import Paths, Runtime
+from .workers import run_pool_action
 
 
-def refill_batch_answered(paths: Paths, doc_id: str, topic_id: str, through: int = answer_store.MAX_SEQ) -> bool:
-    batch = published_batch(paths.store / 'memory' / doc_id, topic_id)
-    if batch is None:
-        return True  # No batch has been published by this version yet.
-    return answer_store.answered_generation_batch(paths.answers, doc_id, topic_id, batch['qids'], batch['after'], through)
+def pending_batches(paths: Paths, doc_id: str, topics: list[str], through: int) -> set[str]:
+    """Only require an answer if the last published batch still has a playable question."""
+    pending = {}
+    for topic in topics:
+        batch = published_batch(paths.store / 'memory' / doc_id, topic)
+        if batch and not answer_store.answered_generation_batch(
+                paths.answers, doc_id, topic, batch['qids'], batch['after'], through):
+            pending[topic] = batch['qids']
+    bank = paths.banks / f'{doc_id}.md'
+    if not pending or not bank.is_file():
+        return set(pending)
+    # Reuse the game's parser once per bank, including banks edited before this version.
+    result = run_pool_action({'action': 'active-batches', 'text': bank.read_text(encoding='utf-8'),
+                              'batches': pending}, timeout=15)
+    active = result['active']
+    if not isinstance(active, list) or not set(active) <= pending.keys():
+        raise ValueError('Invalid active batches')
+    return set(active)
 
 
 def generation_topics(topics: list[dict[str, Any]], requested: list[str | int], document_jobs: list[dict[str, Any]],
@@ -64,8 +79,9 @@ def queue_generation(ctx: Runtime, doc_id: str, requested: list[str | int], *, e
         raise HTTPException(404, "没有这份文档，可能已经清理掉了。")
     try:
         through = refill_seq if refill_seq is not None else answer_store.MAX_SEQ
-        selection = [(i, topic) for i, topic in selection if refill_batch_answered(ctx.paths, doc_id, topic['id'], through)]
-    except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as exc:
+        blocked = pending_batches(ctx.paths, doc_id, [topic['id'] for _, topic in selection], through)
+        selection = [(i, topic) for i, topic in selection if topic['id'] not in blocked]
+    except (OSError, sqlite3.Error, subprocess.SubprocessError, RuntimeError, ValueError, KeyError, TypeError) as exc:
         raise HTTPException(503, '暂时无法读取补题状态，请稍后再试。') from exc
     if not selection:
         return []

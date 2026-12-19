@@ -19,7 +19,7 @@ import { drawAnswerReview, resetAnswerReviewScroll, type AnswerReview } from './
 let opened = false;
 let review: RunReview | undefined;
 const LIST = 'answers:pending';
-let remoteRecords: RemoteAnswerRun[] | null = null;
+let visibleGroups: AnswerGroup[] | undefined;
 const bankLookups = new Map<string, { questions?: Map<string, Question> | null }>();
 let refreshAt = 0;
 let request = 0;
@@ -32,7 +32,7 @@ export function closeAnswerbar(immediate = false) {
   opened = false;
   closeReview();
   resetScroll(LIST);
-  remoteRecords = null;
+  visibleGroups = undefined;
   bankLookups.clear();
   request++;
   if (immediate) motion.reset();
@@ -40,11 +40,11 @@ export function closeAnswerbar(immediate = false) {
 function refreshRecords() {
   refreshAt = Date.now() + 2500;
   const id = ++request;
-  void remoteAnswerRuns().then((rows) => {
-    if (opened && id === request && rows) {
-      const archived = queuedArchives();
-      remoteRecords = rows.filter((row) => !archived.has(runKey(row.bankId, row.runId)));
-    }
+  // 记录与汇总按同一批待同步事件配对，上传完成后不会在两次刷新之间少算。
+  const pending = answerHistory().filter(row => !row.archived && row.runId).reverse();
+  visibleGroups ??= mergedGroups(pending, []);
+  void remoteAnswerRuns(pending).then(rows => {
+    if (opened && id === request && rows) visibleGroups = mergedGroups(pending, rows);
   });
 }
 
@@ -128,7 +128,7 @@ interface AnswerGroup {
   summary?: RemoteAnswerRun;
 }
 
-function groupRecords(records: RecordRow[]) {
+function mergedGroups(records: RecordRow[], summaries: RemoteAnswerRun[]) {
   const groups = new Map<string, AnswerGroup>();
   for (const record of records) {
     if (!record.runId) continue;
@@ -137,7 +137,19 @@ function groupRecords(records: RecordRow[]) {
     group.records.push(record);
     groups.set(key, group);
   }
-  return groups;
+  const archived = queuedArchives();
+  for (const summary of summaries) {
+    const key = runKey(summary.bankId, summary.runId);
+    if (archived.has(key)) continue;
+    const group = groups.get(key) ?? { key, records: [] };
+    if (summary.syncedIds?.length) {
+      const synced = new Set(summary.syncedIds);
+      group.records = group.records.filter(record => !synced.has(record.id));
+    }
+    group.summary = summary;
+    groups.set(key, group);
+  }
+  return [...groups.values()].sort((a, b) => groupTime(b) - groupTime(a)).slice(0, ANSWER_RUN_LIMIT);
 }
 
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
@@ -157,15 +169,7 @@ function drawPanel() {
   // 空白处仍属于抽屉；后注册的按钮热区会覆盖这层拦截。
   onBlock(x, y, w, h, '答题记录面板');
   const left = x + 24, width = w - 48;
-  const pending = answerHistory().filter((record) => !record.archived).reverse();
-  const groupsByKey = groupRecords(pending);
-  for (const summary of remoteRecords ?? []) {
-    const key = runKey(summary.bankId, summary.runId);
-    const group = groupsByKey.get(key) ?? { key, records: [] };
-    group.summary = summary;
-    groupsByKey.set(key, group);
-  }
-  const groups = [...groupsByKey.values()].sort((a, b) => groupTime(b) - groupTime(a)).slice(0, ANSWER_RUN_LIMIT);
+  const groups = visibleGroups ?? [];
   menuFrame(x, y, w, h, '答题记录', {
     icon: 'records', exit: answerbarExit(), pad: 24, compact: true,
   });
@@ -189,8 +193,8 @@ function drawPanel() {
       const bankId = group.summary?.bankId ?? record?.bankId ?? '';
       const label = banks.get(bankId) ?? bankId;
       const answers = group.records.filter(isAnswerRow);
-      const total = group.summary?.total ?? answers.length;
-      const correct = group.summary?.correct ?? answers.filter(item => item.right).length;
+      const total = (group.summary?.total ?? 0) + answers.length;
+      const correct = (group.summary?.correct ?? 0) + answers.filter(item => item.right).length;
       const timestamp = groupTime(group);
       const date = timestamp ? dateFormat.format(timestamp) : '';
       const hitY = Math.max(cy, top), hitH = Math.min(cy + rowH, bottom) - hitY;

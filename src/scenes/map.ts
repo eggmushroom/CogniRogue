@@ -13,6 +13,7 @@ import { consumeDragY, consumeWheel, hover, onClick } from '../input';
 import { FOES, NODE_META, STAGE_ROWS, stageOf } from '../core/model';
 import { G } from '../core/infra';
 import { MAP_COLS, availableNodes } from '../core/map';
+import { reviewNeedsQuestions } from '../core/library';
 import { enterNode, runSaveFailed } from '../core/journey';
 import type { FoeTpl, MapNode, NodeType } from '../core/model';
 import { RUN_HUD_HEIGHT } from './run-hud';
@@ -174,7 +175,7 @@ export function resetMapScroll() {
 
 /** 进度改变才重新印路线。相机只在视口里移动这一整张印版。 */
 function layoutGraph(preview: boolean, current: string | undefined) {
-  const available = new Set(preview ? [] : availableNodes());
+  const available = new Set(preview || reviewNeedsQuestions() ? [] : availableNodes());
   const visited = (node: MapNode) => node.key === current || G.seen[node.key];
   const lastVisited = G.pos?.r ?? -1;
   const rows = G.map.map(row => row.map(node => {
@@ -263,10 +264,12 @@ export function drawMap(closePreview?: () => void) {
     iconAction(layout.legend.x + layout.legend.w / 2 - 22, layout.legend.y + layout.legend.h + 21, 44, 44,
       'mapPin', '回到当前位置', resetMapScroll, { above: true, paper: true });
   }
-  if (runSaveFailed()) {
+  const warning = reviewNeedsQuestions() ? '暂无可用题目 · 请检查原题库或返回首页重选'
+    : runSaveFailed() ? '本次进度未保存 · 已有存档不受影响' : '';
+  if (warning) {
     const x = layout.paper.x + 20;
-    paperSurface(x, layout.paper.y + 24, 300, 42, CARD_PAPER.face, true, CARD_PAPER.edge);
-    text('本次进度未保存 · 已有存档不受影响', x + 150, layout.paper.y + 45, {
+    paperSurface(x, layout.paper.y + 24, 356, 42, CARD_PAPER.face, true, CARD_PAPER.edge);
+    text(warning, x + 178, layout.paper.y + 45, {
       size: 15, color: CARD_PAPER.attack, align: 'center',
     });
   }

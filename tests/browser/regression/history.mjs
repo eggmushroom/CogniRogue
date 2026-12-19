@@ -129,4 +129,31 @@ export default async function ({
       await evalJs('window.__restoreReviewFetch(); delete window.__restoreReviewFetch; delete window.__reviewSourceAvailable');
     }
   });
+  await boot();
+  await step('汇总合并未上传作答，已入库但尚未收到回执的事件只算一次', async () => {
+    const key = await evalJs(`(async () => {
+      const lib = await import('/src/core/library/index.ts');
+      const j = await import('/src/core/journey/index.ts');
+      const topic = Object.keys(cog.bank.byTopic)[0];
+      const [q, q2] = cog.bank.byTopic[topic];
+      j.startRun(null, [], [topic], [], 'words');
+      const runId = cog.state.runId;
+      const send = window.fetch;
+      window.fetch = (url, ...args) => new URL(url, location.href).pathname === '/api/answers'
+        ? Promise.resolve(new Response('', {status: 503})) : send(url, ...args);
+      lib.recordAnswer({stageTopic: topic, qid: q.qid, right: true, choice: q.answer + 1});
+      lib.recordAnswer({stageTopic: topic, qid: q2.qid, right: false, choice: q2.answer ? 1 : 2});
+      j.backToTitle();
+      const first = lib.answerHistory().find(e => e.runId === runId && e.right);
+      const event = {id: first.id, runId, type: 'answer', topic, qid: q.qid, right: true, choice: q.answer + 1};
+      const response = await send('/api/answers', {method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({v: 2, bankId: 'words', events: [event, {...event, id: runId + '-extra'}]})});
+      if (!response.ok) throw Error('写入已同步部分失败');
+      return '答题局:words:' + runId;
+    })()`);
+    await clickLabel('答题记录');
+    if (!await waitFor(key)) throw Error('没有合并后的对局');
+    await waitCanvasText('对 2 次 · 错 1 次');
+  });
+
 }

@@ -92,7 +92,21 @@ globalThis.fetch = async (input, init) => {
 
 setServiceBase('http://refill.invalid');
 initBank('words', '# 内置\n\n## 词汇\n\n' + question(0));
-assert.equal(await refreshLibrary(), 2);
+// A completed historical job arrives while the catalog is still reading this bank.
+let releaseCatalog!: () => void;
+holdNextRead = new Promise<void>(resolve => { releaseCatalog = resolve; });
+const catalog = refreshLibrary();
+await settle();
+assert.equal(bankReads, 1);
+jobStates = ['done'];
+await tickJobs(0);
+await settle();
+assert.equal(bankReads, 1, 'initial jobs and catalog must share a pending read');
+releaseCatalog();
+assert.equal(await catalog, 2);
+assert.equal(bankReads, 1);
+jobStates = ['running'];
+refreshJobsSoon();
 assert.deepEqual([healthReads, documentReads], [1, 1]);
 assert((await useBank(bankId)).ok);
 assert(startStudy());

@@ -5,7 +5,7 @@ import {
   drawReviewQuestion, resolveStudyTurn, drawTestQuestion, hasMastered, lastResult,
 } from '../src/core/library/draw';
 import type { QuestionProgress } from '../src/core/library/draw';
-import { newStudyQuestions } from '../src/core/library/pool';
+import { newChapterQuestions } from '../src/core/library/pool';
 import type { Question } from '../src/core/model/types';
 const drawStudyQuestion = (...args: Parameters<typeof resolveStudyTurn>) => resolveStudyTurn(...args).question;
 const q = (qid: string, topic = '1'): Question => ({ qid, topic, q: qid, options: ['A', 'B'], answer: 0, explain: '' });
@@ -99,11 +99,11 @@ test('到期旧题限量回流；常规题用完后可直接复练，且同回�
 test('补题按题号去重，留在已有未答题之后；剩余题见底时可继续出题', () => {
   const [old, queued, added, other] = [q('old'), q('queued', '2'), q('added'), q('other', '3')];
   const pool = Object.freeze([old, queued]);
-  const diff = newStudyQuestions(pool, ['1', '2'], { '1': [{ ...old, q: '被改写的旧题' }, added, added], '3': [other] });
+  const diff = newChapterQuestions(pool, ['1', '2'], { '1': [{ ...old, q: '被改写的旧题' }, added, added], '3': [other] });
   assert.deepEqual(diff, [added]);
   assert.equal(pool[0], old);
   const updated = [...pool, ...diff];
-  assert.deepEqual(newStudyQuestions(updated, ['1'], { '1': [old, added] }), []);
+  assert.deepEqual(newChapterQuestions(updated, ['1'], { '1': [old, added] }), []);
   const base = state(readMemory({ '1:old': wrong }));
   assert.equal(drawStudyQuestion(updated, base), queued);
   const read = readMemory({ '1:old': wrong, '2:queued': right });

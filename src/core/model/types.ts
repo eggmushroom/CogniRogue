@@ -480,6 +480,7 @@ export type ReviewGroups<T> = Record<'wrong' | 'right' | 'reset', ReviewQuestion
 export type Panel =
   | { k: 'none' }
   | { k: 'boon'; msg?: string }
+  | { k: 'replace-save'; from: Extract<Panel, { k: 'boon' | 'topic' }>; topics?: string[] }
   /**
    * 开局选主题。`picks` 是**勾选顺序**，不是集合：先勾的先出题，
    * 所以顺序有语义，别改成排序后存。

@@ -65,6 +65,12 @@ def list_answer_runs(ctx: RuntimeDep, archived: bool = False, before: int = answ
     return answer_store.runs(ctx.paths.answers, archived, max(0, min(before, answer_store.MAX_SEQ)), max(1, min(limit, answer_store.ANSWER_RUN_LIMIT)))
 
 
+@router.post("/api/answers/runs")
+def match_answer_runs(ctx: RuntimeDep, pending: list[tuple[str, str]]) -> list[dict[str, Any]]:
+    """Return only acknowledgements for IDs still queued by this browser."""
+    return answer_store.runs(ctx.paths.answers, False, answer_store.MAX_SEQ, answer_store.ANSWER_RUN_LIMIT, pending)
+
+
 @router.get("/api/answers/progress-events")
 def answer_progress_events(ctx: RuntimeDep) -> Response:
     return Response(json.dumps(answer_store.progress_events(ctx.paths.answers), ensure_ascii=False),

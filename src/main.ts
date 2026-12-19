@@ -10,6 +10,7 @@ import { bindInput, beginInput, clearWheel, consumeDragY, endInput, inputLocked,
 import { G, onFx } from './core/infra';
 import type { Panel } from './core/model';
 import { after } from './core/infra/schedule';
+import { initRunStorage } from './core/infra/run-store';
 import { refreshDocuments, serviceOnline } from './core/library';
 import { setSettleHandler } from './core/combat';
 import { drawOverlay } from './scenes/overlay';
@@ -158,7 +159,7 @@ function frame(now: number) {
 }
 
 async function boot() {
-  await initLibrary(standalone);
+  await Promise.all([initLibrary(standalone), initRunStorage()]);
   if (import.meta.env.DEV) {
     // 开发 / 截图入口：生产构建不会执行这个分支。
     const { devJump } = await import('./dev/jump');

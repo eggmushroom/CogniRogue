@@ -158,7 +158,18 @@ def apply_pages(plan, pages, level, selected_ids, page_anchor=None):
         printed_anchor, pdf_anchor = page_anchor['printed'], page_anchor['pdf']
         if printed_anchor < 1 or not 1 <= pdf_anchor <= plan['pdf']['pageCount']:
             raise DirectoryError('页码映射超出范围。')
-        for node in nodes.values():
+        # Only selected subtrees and their exclusive boundaries participate in this mapping.
+        # A later appendix may legitimately restart the printed numbering.
+        scope = {}
+        for topic in topics:
+            if topic['sourceNodeId'] not in selected:
+                continue
+            root = nodes[topic['sourceNodeId']]
+            scope.update((n['id'], n) for n in walk([root]))
+            boundary = next_heading(root, nodes)
+            if boundary:
+                scope[boundary['id']] = boundary
+        for node in scope.values():
             printed = node.get('printedPage')
             if not isinstance(printed, int) or node['id'] in pages:
                 continue

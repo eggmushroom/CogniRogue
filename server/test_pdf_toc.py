@@ -564,6 +564,30 @@ class PdfDirectoryLifecycleTests(unittest.TestCase):
         self.assertEqual([node['pageRange'] for node in roots],
                          [{'from': 4, 'to': 6}, {'from': 6, 'to': 6}])
 
+    def test_anchor_only_checks_selected_unit_and_its_boundary(self):
+        with pymupdf.open() as doc:
+            for _ in range(10):
+                doc.new_page()
+            page = doc[0]
+            page.insert_text((40, 50), 'Contents\nFunctions .... 1\nLimits .... 3\nIntegrals .... 5')
+            page.insert_link({'kind': pymupdf.LINK_GOTO, 'from': page.search_for('Integrals')[0], 'page': 8})
+            preview = self.preview(doc.tobytes())
+        first, second, last = preview['structure']
+        self.assertEqual(last['pdfPage'], 9)
+
+        def select(node):
+            return uploads.confirm_pdf(self.ctx, pdf_import.PdfConfirmation(
+                previewId=preview['previewId'], selectedIds=[node['id']], pageAnchor={'printed': 1, 'pdf': 2}))
+
+        # Integrals is a required boundary for Limits but irrelevant to Functions.
+        with self.assertRaises(HTTPException) as conflict:
+            select(second)
+        self.assertIn('Integrals', str(conflict.exception.detail))
+        saved = select(first)
+        plan = documents.get_document(self.ctx, saved['docId'])['plan']
+        self.assertEqual([n['pdfPage'] for n in plan['pdf']['structure']], [2, 4, 9])
+        self.assertEqual(len(plan['topics']), 1)
+
     def test_legacy_chinese_outline_bytes_and_unicode(self):
         with pymupdf.open() as doc:
             doc.new_page()

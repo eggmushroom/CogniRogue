@@ -7,7 +7,7 @@ import { G } from '../../core/infra';
 import { sourceBank } from '../../core/library';
 import { chapterPicker, randomChapters } from '../../core/journey/chapters';
 import { basicDeck } from '../../core/cards';
-import { confirmReturnHome, runSaveFailed, runSaveInfo, startReview, startStudy } from '../../core/journey';
+import { confirmReturnHome, runSaveFailed, runSaveInfo, runSavePending, runSaveStatus, startReview, startStudy } from '../../core/journey';
 import type { Panel } from '../../core/model';
 import {
   confirmFrame, hint, menuFace, menuFrame, overflowAffordance,
@@ -19,6 +19,7 @@ export function drawRunHome(p: Extract<Panel, { k: 'run-home' }>) {
   const w = PANEL_W.dialog, h = 244;
   const x = (VW - w) / 2, y = (VH - h) / 2;
   const note = G.endless ? '本次测试将结束，已提交的答案会保留。'
+    : runSavePending() ? '正在保存题库，请稍候再关闭页面。'
     : runSaveFailed() || !runSaveInfo() ? '最新进度尚未存档，已提交的答案会保留。'
       : G.screen === 'battle' ? '续玩时从上一处断点开始，本场需要重打。'
         : '已保存断点，可从首页继续。';
@@ -27,21 +28,42 @@ export function drawRunHome(p: Extract<Panel, { k: 'run-home' }>) {
   action(x + 265, y + 157, 211, BTN_H, '确认返回首页', confirmReturnHome, 'primary');
 }
 
+function beginSavedRun(from: Extract<Panel, { k: 'boon' | 'topic' }>, topics?: string[], confirmed = false) {
+  const { state } = runSaveStatus(true);
+  if (!confirmed && (state === 'invalid' || state === 'unavailable')) {
+    G.panel = { k: 'replace-save', from, topics };
+    return;
+  }
+  if (topics ? startReview(topics) : startStudy()) return;
+  from.msg = topics ? '所选主题没有可复习的题。' : '当前题库没有可学习的题目，请切换题库或从文档建题库。';
+  G.panel = from;
+}
+
+export function drawReplaceSave(p: Extract<Panel, { k: 'replace-save' }>) {
+  const w = PANEL_W.dialog, h = 244;
+  const x = (VW - w) / 2, y = (VH - h) / 2;
+  confirmFrame(x, y, w, h, '覆盖原存档？', 'home', '旧存档无法读取。新局保存后，旧进度将无法恢复。');
+  action(x + 34, y + 157, 211, BTN_H, '保留原存档', () => { G.panel = p.from; });
+  action(x + 265, y + 157, 211, BTN_H, '确认覆盖并开始', () => beginSavedRun(p.from, p.topics, true), 'primary');
+}
+
 /** 学习直接进入章节，复习和测试先选范围。 */
 export function drawBoon(msg?: string) {
   const w = PANEL_W.menu;
   const h = msg ? 556 : 524;
   const x = (VW - w) / 2;
   const y = (VH - h) / 2;
+  const { state } = runSaveStatus();
   menuFrame(x, y, w, h, '选择模式', { icon: 'map', pad: 44,
-    sub: runSaveInfo() ? '新开学习或复习会替换旧断点；测试不会覆盖。' : undefined,
+    sub: state === 'empty' ? undefined : state === 'ready' ? '新开学习或复习会替换旧断点；测试不会覆盖。'
+      : '旧存档无法读取。学习或复习需确认覆盖；测试不影响存档。',
   });
 
   const pad = 44;
   const gap = 26;
   const cw = (w - pad * 2 - gap * 2) / 3;
   const ch = 346;
-  const cy = y + (runSaveInfo() ? 134 : 116);
+  const cy = y + (state === 'empty' ? 116 : 134);
   MODES.forEach((m, i) => {
     const cx = x + pad + i * (cw + gap);
     choiceCard(cx, cy, cw, ch, {
@@ -54,7 +76,7 @@ export function drawBoon(msg?: string) {
     });
     onClick(cx, cy, cw, ch, () => {
       if (m.id === 'study') {
-        if (!startStudy()) G.panel = { k: 'boon', msg: '当前题库没有可学习的题目，请切换题库或从文档建题库。' };
+        beginSavedRun({ k: 'boon' });
       } else G.panel = { k: 'topic', mode: m.id, picks: [] };
     }, `mode:${m.id}`);
   });
@@ -64,7 +86,7 @@ export function drawBoon(msg?: string) {
 function beginSelectedRun(p: Extract<Panel, { k: 'topic' }>, picked: string[]) {
   if (!picked.length) return;
   if (p.mode === 'review') {
-    if (!startReview(picked)) p.msg = '所选主题没有可复习的题。';
+    beginSavedRun(p, picked);
     return;
   }
   if (!p.draft) resetScroll(TEST_CATALOG_SCROLL);

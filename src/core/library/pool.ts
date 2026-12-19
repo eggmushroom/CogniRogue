@@ -14,14 +14,14 @@ export function selectRunQuestions(
 }
 
 /** 只收已选章节里的新题；调用方把这批题接在旧队列末尾，不替换旧题。 */
-export function newStudyQuestions(
+export function newChapterQuestions(
   current: readonly Question[], topics: readonly string[], byTopic: Readonly<Record<string, readonly Question[]>>,
 ): Question[] {
   const known = new Set(current.map(q => q.qid));
   const added: Question[] = [];
   for (const topic of topics) {
     for (const q of byTopic[topic] ?? []) {
-      if (known.has(q.qid)) continue;
+      if (q.disabled || known.has(q.qid)) continue;
       known.add(q.qid);
       added.push(q);
     }

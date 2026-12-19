@@ -3,7 +3,7 @@ import { parseAnyQuestionBank } from '../src/core/library/parse';
 import { editQuestion } from './gen/publication';
 import { retryCandidate } from './gen/manage';
 
-type Input = Parameters<typeof editQuestion>[0] & { action: 'find-question' | 'edit-question' };
+type Input = Parameters<typeof editQuestion>[0] & { action: 'find-question' | 'edit-question' | 'active-batches'; batches?: Record<string, string[]> };
 
 const reviewFile = process.argv.find(arg => arg.startsWith('--candidate='))?.slice('--candidate='.length);
 if (reviewFile) {
@@ -25,6 +25,15 @@ function handleQuestion() {
     return;
   }
   const bank = parseAnyQuestionBank(input.text);
+  if (input.action === 'active-batches') {
+    if (bank.issues.length) throw new Error(bank.issues[0]);
+    const active = Object.entries(input.batches ?? {}).flatMap(([topic, ids]) => {
+      const batch = new Set(ids);
+      return bank.byTopic[topic]?.some(q => !q.disabled && batch.has(q.qid)) ? [topic] : [];
+    });
+    process.stdout.write(JSON.stringify({ active }));
+    return;
+  }
   if (input.action === 'find-question') {
     const q = (bank.byTopic[input.topic ?? ''] ?? []).find((row) => row.qid === input.qid);
     process.stdout.write(JSON.stringify({ question: q ? { stem: q.q, options: q.options, answer: q.answer } : null }));

@@ -6,6 +6,19 @@ from server.test_support import RuntimeTestCase
 
 
 class AnswerPersistenceTests(RuntimeTestCase):
+    def test_run_totals_match_queued_ids_by_bank(self):
+        root = self.ctx.paths.answers
+        events = [dict(id=key, type='answer', topic='topic', qid='q', runId='run', right=True, choice=1)
+                  for key in ['sent', 'in-flight']]
+        for bank in ('book', 'other'):
+            answer_store.write(root, bank, events)
+        rows = answers.match_answer_runs(self.ctx, [('book', 'in-flight'), ('book', 'queued')])
+        by_bank = {row['bankId']: row for row in rows}
+        self.assertEqual(by_bank['book']['total'], 2)
+        self.assertEqual(by_bank['book']['syncedIds'], ['in-flight'])
+        self.assertNotIn('syncedIds', by_bank['other'])
+        self.assertTrue(all('syncedIds' not in row for row in answers.list_answer_runs(self.ctx)))
+
     def test_study_cycles_match_the_game(self) -> None:
         fixture = Path(__file__).resolve().parents[1] / 'tests/fixtures/study-cycles.json'
         root = self.ctx.paths.answers

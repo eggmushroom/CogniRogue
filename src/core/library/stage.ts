@@ -15,9 +15,14 @@ import { selectRunQuestions } from './pool';
  *
  * 队列按主题**连续**排：学习首轮按章覆盖从未作答的题，不用等本章旧题全掌握。
  *
- * 开局保留原题快照。只有学习模式能在连招结算后追加同题库、同主题的新题；
- * 已入池的题不替换，已掌握的题按实时答题记忆过滤。
+ * 开局保留原题快照。学习可追加已选章的新题，复习只在选章题目全部停用后补回。
+ * 已掌握的题按实时答题记忆过滤。
  */
+
+/** 旧复习断点可能已写入空池；等原题库就绪前不能进入战斗。 */
+export function reviewNeedsQuestions() {
+  return G.mode === 'review' && !!G.practice && !G.runQuestions.length;
+}
 
 /**
  * 常规作答的答对次数至少比答错多 `BAL.retireAt` 次时，题目退出常规池。
@@ -133,10 +138,12 @@ export function bankProgress(bank: QuestionBank = sourceBank(), bankId = activeB
   if (bankStats?.bank === bank && bankStats.bankId === bankId && bankStats.revision === revision && now < bankStats.until) return bankStats.value;
   const all = flattenBank(bank);
   const topics = new Set<string>();
-  let mastered = 0;
+  let mastered = 0, total = 0;
   let until = Infinity;
   for (const q of all) {
-    topics.add(q.topic);
+    topics.add(q.topic); // 历史答题次数包含已停用的版本，掌握度只看当前可练习的题。
+    if (q.disabled) continue;
+    total++;
     const progress = questionProgress(q.topic, q.qid, bankId, now);
     if (hasMastered(progress)) mastered += 1;
     if (progress?.returnsAt != null) until = Math.min(until, progress.returnsAt);
@@ -150,7 +157,7 @@ export function bankProgress(bank: QuestionBank = sourceBank(), bankId = activeB
     answers += e.ok + e.bad;
     ok += e.ok;
   }
-  const value = { total: all.length, mastered, answers, ok };
+  const value = { total, mastered, answers, ok };
   bankStats = { bank, bankId, revision, until, value };
   return value;
 }

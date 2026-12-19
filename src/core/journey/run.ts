@@ -7,8 +7,8 @@ import { basicDeck } from '../cards/basics';
 import { validTestDeck } from '../cards/test-deck';
 import { applyInstant, rulesOf } from '../cards/powers';
 import { activeBankId, bankSnapshot, sourceBank } from '../library/bank';
-import { newStudyQuestions } from '../library/pool';
-import { buildRunPool, isRetired, neverAnswered, runLabel, studyTopicLabel } from '../library/stage';
+import { newChapterQuestions } from '../library/pool';
+import { buildRunPool, isRetired, neverAnswered, reviewNeedsQuestions, runLabel, studyTopicLabel } from '../library/stage';
 import { wrongCount } from '../library/stagemem';
 import { availableNodes, floorOf, genStage } from '../map/gen';
 import { beginBattle, makeFoe, setSettleHandler, startBattle } from '../combat';
@@ -83,7 +83,20 @@ export function syncStudyQuestions(): number {
 function syncQuestionPool(bank: QuestionBank, pool: Question[]): number {
   const disabled = new Set(Object.values(bank.byTopic).flatMap(questions => questions.filter(q => q.disabled).map(q => q.qid)));
   const retained = pool.filter(q => !disabled.has(q.qid));
-  const added = G.practice?.study ? newStudyQuestions(pool, G.topics, bank.byTopic).filter(q => !q.disabled) : [];
+  // 编辑会停用旧 ID 并发布新 ID。复习只补空掉的已选章，不让普通补题改变其余快照。
+  let refill: string[] = [];
+  if (G.practice?.study) refill = G.topics;
+  else if (G.practice) {
+    const remaining = new Set(retained.map(q => q.topic));
+    refill = G.topics.filter(t => !remaining.has(t));
+  }
+  const added = refill.length ? newChapterQuestions(retained, refill, bank.byTopic) : [];
+  if (G.practice && !G.practice.study && !retained.length && !added.length) {
+    // 保留最后一个可用断点，允许用户恢复题目后再继续。
+    backToTitle();
+    G.panel = { k: 'boon', msg: '所选章节已无可用题目，请恢复题目或重新选择章节。' };
+    return 0;
+  }
   if (added.length || retained.length !== pool.length) {
     // 排到已有的新题之后。补完早期章节也不会抢占尚未开始的章节。
     G.runQuestions = [...retained, ...added];
@@ -180,7 +193,7 @@ export function confirmReturnHome() {
 }
 
 export function enterNode(key: string): boolean {
-  if (G.busy || G.screen !== 'map' || G.panel.k !== 'none' || !availableNodes().includes(key)) return false;
+  if (G.busy || G.screen !== 'map' || G.panel.k !== 'none' || reviewNeedsQuestions() || !availableNodes().includes(key)) return false;
   const [r, i] = key.split(':').map(Number);
   const nd = G.map[r][i];
   G.node = nd;

@@ -150,7 +150,7 @@ export interface RemoteAnswerRecord {
   at: string;
 }
 
-export interface RemoteAnswerRun { bankId: string; runId: string; latest: number; at: string; total: number; correct: number }
+export interface RemoteAnswerRun { bankId: string; runId: string; latest: number; at: string; total: number; correct: number; syncedIds?: string[] }
 
 export interface ProgressEvent {
   id: string;
@@ -167,7 +167,12 @@ export interface ProgressEvent {
 
 /** One-time migration from the ordered, bank-scoped local ledger. */
 export const remoteProgressEvents = () => getRows<ProgressEvent>('/api/answers/progress-events', 4000);
-export const remoteAnswerRuns = () => getRows<RemoteAnswerRun>('/api/answers/runs', 5000);
+export async function remoteAnswerRuns(pending: readonly { bankId: string; id: string }[] = []) {
+  const path = '/api/answers/runs';
+  if (!pending.length) return getRows<RemoteAnswerRun>(path, 5000);
+  const rows = await postJson<RemoteAnswerRun[]>(path, pending.map(row => [row.bankId, row.id]), 5000, SERVICE_UNAVAILABLE);
+  return Array.isArray(rows) ? rows : null;
+}
 
 export async function remoteAnswerRun(bankId: string, runId: string): Promise<RemoteAnswerRecord[] | null> {
   const path = `/api/answers/runs/${encodeURIComponent(bankId)}/${encodeURIComponent(runId)}`;

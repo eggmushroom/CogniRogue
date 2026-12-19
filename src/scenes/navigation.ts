@@ -25,6 +25,7 @@ export function panelExit(): ExitAction | null {
     case 'topic': return back(cancelPanel);
     case 'test-deck': return back(() => { G.panel = { k: 'topic', mode: 'test', picks: p.picks, draft: p.deck, undo: p.undo }; });
     case 'test-end':
+    case 'replace-save':
     case 'run-home': return back(() => { G.panel = p.from; });
     case 'cardpick':
       if (p.pick !== undefined) return back(cancelPreview);

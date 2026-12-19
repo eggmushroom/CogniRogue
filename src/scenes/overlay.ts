@@ -9,7 +9,7 @@ import { drawReport } from './report';
 import { drawGrowth } from './growth';
 import { drawRunAnswerReview } from './overlay/answer-review';
 import { drawQuestion } from './overlay/question';
-import { drawBoon, drawRunHome, drawTopics } from './overlay/run-menu';
+import { drawBoon, drawReplaceSave, drawRunHome, drawTopics } from './overlay/run-menu';
 import { drawCardGet, drawPowerDrop, drawReward } from './overlay/rewards';
 import { drawCardPick, drawGallery } from './overlay/cards';
 import { drawHelp } from './overlay/help';
@@ -20,6 +20,7 @@ export function drawOverlay(t: number, entry: QuestionMotion | null, age: number
     case 'question': return drawQuestion(p, entry);
     case 'answer-review': return drawRunAnswerReview(p);
     case 'boon': return drawBoon(p.msg);
+    case 'replace-save': return drawReplaceSave(p);
     case 'topic': return drawTopics(p);
     case 'test-deck': return drawTestDeck(p);
     case 'test-end': return drawEndTest(p);

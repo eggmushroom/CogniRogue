@@ -1,4 +1,4 @@
-import { refreshBank } from './bank';
+import { bankSnapshot, refreshBank } from './bank';
 import { retryGeneration, serviceJobs, type JobState } from './remote';
 
 interface Watcher {
@@ -10,10 +10,11 @@ interface Watcher {
 let jobs: readonly JobState[] = [];
 let nextPoll = 0;
 let polling = false;
+let initialSnapshot = true;
 let revision = 0;
 const watchers = new Set<Watcher>();
 const retries = new Map<string, { pending: boolean; error?: string }>();
-const bankRefreshes = new Map<string, { version: number; running: boolean; due: number; failures: number }>();
+const bankRefreshes = new Map<string, { version: number; running: boolean; due: number; failures: number; discovery: boolean }>();
 let bankRefreshNow = 0;
 
 export function bankReadStatus(bankId: string): 'reading' | 'retrying' | undefined {
@@ -22,13 +23,15 @@ export function bankReadStatus(bankId: string): 'reading' | 'retrying' | undefin
 }
 
 /** 同一题库的任务合并刷新；另一批题在请求期间完成时，再读一次。 */
-export function queueBankRefresh(bankId: string) {
+export function queueBankRefresh(bankId: string, discovery = false) {
   const refresh = bankRefreshes.get(bankId);
   if (refresh) {
+    if (discovery) return;
+    refresh.discovery = false;
     refresh.version++;
     refresh.due = 0;
   } else {
-    bankRefreshes.set(bankId, { version: 0, running: false, due: 0, failures: 0 });
+    bankRefreshes.set(bankId, { version: 0, running: false, due: 0, failures: 0, discovery });
   }
 }
 
@@ -43,7 +46,12 @@ function applyJobs(rows: JobState[], mode: 'merge' | 'replace') {
   const done = new Set(jobs.filter(publishedQuestions).map(job => job.id));
   const banks = new Set(rows.flatMap(job =>
     job.bankId && publishedQuestions(job) && !done.has(job.id) ? [job.bankId] : []));
-  for (const id of banks) queueBankRefresh(id);
+  // 首次全量轮询里的历史任务不是新发布。启动清单已载入的题库无需再读。
+  for (const id of banks) {
+    const discovery = mode === 'replace' && initialSnapshot && !jobs.some(job => job.bankId === id && isActiveJob(job));
+    if (!discovery || !bankSnapshot(id)) queueBankRefresh(id, discovery);
+  }
+  if (mode === 'replace') initialSnapshot = false;
 
   const incoming = new Map(rows.map(job => [job.id, job]));
   const latest = rows.slice().reverse();
@@ -57,7 +65,7 @@ function tickBankRefreshes(now: number) {
     if (refresh.running || bankRefreshNow < refresh.due) continue;
     const version = refresh.version;
     refresh.running = true;
-    void refreshBank(id).then(result => {
+    void refreshBank(id, refresh.discovery).then(result => {
       refresh.running = false;
       if (refresh.version !== version) return;
       if (result !== 'retry') bankRefreshes.delete(id);

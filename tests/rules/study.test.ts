@@ -1,17 +1,25 @@
 import { BAL, STAGES, STAGE_ROWS } from '../../src/core/model';
 import type { Question } from '../../src/core/model';
 import {
-  G, answer, askCard, lastFeedback, acknowledgeStageReward, clearRun, endTurn, requestSettle, submitCombo, toggleCard,
+  G, answer, askCard, SAVE_KEY, saveRun, lastFeedback, acknowledgeStageReward, clearRun, endTurn, requestSettle, submitCombo, toggleCard,
   startBattle, startTurn, loadQuestionBank, startRun, allQuestions, resetStageMemory, recordAnswer,
   groupRunAnswers, isRetired, sourceBank, drawBattleQuestions, takeQuestion, resumeRun, panelOf,
   shuffleOptions, baseIdOf, endRun, takeAnswerUpload, finishAnswerUpload, answerHistory, enterNode,
   backToTitle, startReview, startStudy, startEndlessTest, syncStudyQuestions, currentStudyChapter,
   studyTopicLabel, studyTurnBlocked, curFloor, FLOOR_MAX,
 } from '../../src/core';
+import { bankProgress } from '../../src/core/library/stage';
 import { chapterPicker, randomChapters } from '../../src/core/journey/chapters';
 import { ok, playCorrectAt, installStorage, statOf } from './fixture';
 
-installStorage();
+const store = installStorage();
+
+{
+  const [active] = allQuestions();
+  const old = { ...active, qid: 'disabled-version', disabled: true };
+  const bank = { ...sourceBank(), byTopic: { [active.topic]: [old, active] } };
+  ok(bankProgress(bank).total === 1, '停用的旧版本不增加掌握度分母');
+}
 
 {
   const rows = ['错错', '错对', '对错', '对对'].flatMap(qid => [...qid].map((result, i) => ({
@@ -324,6 +332,25 @@ installStorage();
       && loadQuestionBank(bankA + oldA + newA).ok && syncStudyQuestions() === 0 && G.runQuestions.length === 1,
       `${mode} 的题池不随后台补题改变`);
   }
+  const edited = bankA + oldA + '! 停用\n' + newA;
+  ok(loadQuestionBank(bankA + oldA + bankB).ok && startReview([a, b]), '建立多章复习局');
+  const untouched = G.runQuestions.filter(q => q.topic === b);
+  G.runCursor = G.runQuestions.length;
+  ok(loadQuestionBank(edited + bankB + question('q_b3', '新增') + otherTopic).ok && syncStudyQuestions() === 1
+    && G.runQuestions.length === 3 && G.runCursor === 2 && G.runQuestions[2].qid === 'q_new_a'
+    && untouched.every((q, i) => G.runQuestions[i] === q), '只替换耗尽的选章，保留其余章节顺序和游标');
+  ok(loadQuestionBank(bankA + oldA).ok && startReview([a]) && loadQuestionBank(edited).ok
+    && syncStudyQuestions() === 1 && resumeRun() && G.runQuestions[0].qid === 'q_new_a'
+    && enterNode('0:0') && askCard(0) && panelOf('question')?.qid === 'q_new_a', '唯一题编辑后，续玩可出牌并答新题');
+  backToTitle();
+  ok(startReview([a]), '建立仅有新题的复习断点');
+  const checkpoint = G.runId;
+  ok(loadQuestionBank(edited + '! 停用\n' + otherTopic).ok && !syncStudyQuestions() && !!panelOf('boon')?.msg
+    && resumeRun() && G.runId === checkpoint && G.runQuestions.length === 1, '全停用提示重选而非跨章取题或覆盖断点');
+  const legacy = JSON.parse(store.get(SAVE_KEY)!);
+  store.set(SAVE_KEY, JSON.stringify({ ...legacy, runQuestions: [] }));
+  ok(resumeRun() && !saveRun() && !enterNode('0:0') && loadQuestionBank(edited).ok && syncStudyQuestions() === 1
+    && enterNode('0:0') && askCard(0), '已有空复习断点等到原库可用后恢复，不能提前进入空战斗');
   backToTitle();
   clearRun();
 }

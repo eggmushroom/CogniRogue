@@ -17,7 +17,7 @@ export async function initLibrary(standalone: boolean) {
 }
 
 let nextAnswerSync = 0;
-let lastStudyRun = '';
+let lastRefreshRun = '';
 let nextServiceProbe = 0;
 
 function probeLibraryService(now: number) {
@@ -39,8 +39,8 @@ export function syncLibrary(now: number, homeVisible: boolean, taskbarOpen: bool
     });
   }
 
-  const studyRun = G.practice?.study ? G.runId : '';
+  const refreshRun = G.practice ? G.runId : '';
   // 续档也要读取原题库，补题任务可能已从服务端的历史列表移除。
-  if (studyRun && studyRun !== lastStudyRun && G.runBankId !== SHIPPED_PACK.id) queueBankRefresh(G.runBankId);
-  lastStudyRun = studyRun;
+  if (refreshRun && refreshRun !== lastRefreshRun && G.runBankId !== SHIPPED_PACK.id) queueBankRefresh(G.runBankId);
+  lastRefreshRun = refreshRun;
 }

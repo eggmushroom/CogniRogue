@@ -1,21 +1,13 @@
 import { G, newRunState } from '../infra/state';
-import { readStore, removeStore, writeStore } from '../infra/storage';
+import { clearCheckpoint, pendingRunId, readCheckpoint, SNAP_V, writeCheckpoint } from '../infra/run-store';
 import { LEGACY_STAGE_ROWS, MODE_BY_ID, NODE_META, POWER_BY_ID, STAGES, STAGE_ROWS } from '../model/data';
 import { MAP_COLS, floorOf, repairCrossingRoutes } from '../map';
 import { isKnownCardId } from '../cards/registry';
-import { runLabel, studyTopicLabel } from '../library/stage';
+import { reviewNeedsQuestions, runLabel, studyTopicLabel } from '../library/stage';
 import type { GameState, MapNode, ModeId, PowerId, RunAnswer } from '../model/types';
 import { primeLegacyGrowth } from './growth';
 
-/**
- * 一局的断点：只在节点之间存，只存白名单字段，版本号不对就当没有。
- *
- * `SNAP_V` 和 `SAVE_KEY` 是导出的：测试要造一份"合法存档"，以前是手抄
- * `v: 8` + 字符串 key，升版本时全都要跟着改，漏一处就变成"合法存档读不出来"。
- * 版本号只有这里一处真值，谁能读到就引用它。
- */
-export const SNAP_V = 15;
-export const SAVE_KEY = `cognirogue.run.v${SNAP_V}`;
+export { SAVE_KEY, SNAP_V } from '../infra/run-store';
 
 /** 断点里要保存的 GameState 字段；`Pick` 让新增字段要么显式纳入，要么明确不存。 */
 type SavedFields = Pick<GameState,
@@ -43,9 +35,11 @@ interface Snapshot extends SavedFields {
 }
 
 /** 首页摘要缓存。null 表示算过但没有存档，undefined 表示还没算过 */
-let infoCache: SaveInfo | null | undefined;
+type SaveStatus = { state: 'ready'; info: SaveInfo } | { state: 'empty' | 'invalid' | 'unavailable' };
+let infoCache: SaveStatus | undefined;
 let saveFailedRun: string | undefined;
 
+export const runSavePending = (): boolean => pendingRunId() === G.runId;
 export const runSaveFailed = (): boolean => saveFailedRun === G.runId;
 
 type SaveInfo = { stage: number; stageName: string; floor: number; hp: number; maxHp: number };
@@ -64,7 +58,7 @@ function usedTable(ids: string[]): Partial<Record<PowerId, boolean>> {
 
 /** 每走完一个节点存一次 */
 export function saveRun() {
-  if (G.screen !== 'map' || !G.map.length || G.panel.k !== 'none' || G.pending) return false;
+  if (G.screen !== 'map' || !G.map.length || G.panel.k !== 'none' || G.pending || reviewNeedsQuestions()) return false;
   const snap: Snapshot = {
     v: SNAP_V,
     stage: G.stage,
@@ -100,34 +94,40 @@ export function saveRun() {
     onceRun: usedIds(G.onceRun),
     upGrade: G.upGrade,
   };
-  const saved = writeStore(SAVE_KEY, JSON.stringify(snap));
-  saveFailedRun = saved ? undefined : G.runId;
-  if (saved) infoCache = undefined;
-  return saved;
+  infoCache = undefined;
+  saveFailedRun = undefined;
+  return writeCheckpoint(snap, saved => {
+    if (!saved) saveFailedRun = snap.runId;
+    infoCache = undefined;
+  });
 }
 
 export function clearRun(runId?: string) {
-  // 新局首写若失败，保留另一局最后一次成功的存档。
-  if (runId !== undefined && readSnapshot()?.runId !== runId) return;
-  removeStore(SAVE_KEY);
+  clearCheckpoint(runId);
   infoCache = undefined;
-  saveFailedRun = undefined;
+  if (runId === undefined || saveFailedRun === runId) saveFailedRun = undefined;
 }
 
-/** 首页用：有存档返回摘要，否则 null */
-export function runSaveInfo(): SaveInfo | null {
-  if (infoCache === undefined) {
-    // 首页每帧都读它，这里再兜一层：坏存档最多是没有继续按钮，不会让标题画面停住。
-    try { infoCache = computeInfo(); } catch { infoCache = null; }
+/** 每帧只读摘要；进入牌局前再读一次，避免把旧的缓存当成覆盖许可。 */
+export function runSaveStatus(refresh = false): SaveStatus {
+  if (!infoCache || refresh) {
+    try {
+      const checkpoint = readCheckpoint();
+      if (checkpoint.state !== 'ready') return infoCache = checkpoint;
+      const s = readSnapshot(checkpoint.snap);
+      infoCache = s ? { state: 'ready', info: computeInfo(s) } : { state: 'invalid' };
+    } catch { infoCache = { state: 'invalid' }; }
   }
   return infoCache;
 }
 
-function computeInfo(): SaveInfo | null {
-  const s = readSnapshot();
-  if (!s) return null;
+export function runSaveInfo(): SaveInfo | null {
+  const status = runSaveStatus();
+  return status.state === 'ready' ? status.info : null;
+}
+
+function computeInfo(s: Snapshot): SaveInfo {
   const stage = STAGES[s.stage - 1];
-  if (!stage) return null;
   const r = s.pos ? s.pos.r : 0;
   return {
     stage: s.stage,
@@ -140,8 +140,9 @@ function computeInfo(): SaveInfo | null {
 }
 
 export function resumeRun(): boolean {
-  const s = readSnapshot();
-  if (!s) return false;
+  const checkpoint = readCheckpoint();
+  const s = checkpoint.state === 'ready' && readSnapshot(checkpoint.snap);
+  if (!s) { infoCache = undefined; return false; }
   repairCrossingRoutes(s.map, s.pos, s.seen);
   Object.assign(G, newRunState(), {
     screen: 'map', mode: s.mode, stage: s.stage, legacyStages: s.legacyStages ?? 0,
@@ -207,15 +208,8 @@ function isMapNode(v: unknown): v is MapNode {
       || (Array.isArray(v.next) && v.next.every((n) => Number.isInteger(n))));
 }
 
-function readSnapshot(): Snapshot | null {
-  const raw = readStore(SAVE_KEY);
-  if (!raw) return null;
-  let s: Snapshot;
-  try {
-    s = JSON.parse(raw) as Snapshot;
-  } catch {
-    return null;
-  }
+function readSnapshot(value: unknown): Snapshot | null {
+  const s = value as Snapshot | null;
   // stage=2.5 这类值会让 STAGES[stage-1].name 抛异常，首页每帧渲染失败
   if (!isRecord(s) || s.v !== SNAP_V) return null;
   if (!Number.isInteger(s.stage) || s.stage < 1 || s.stage > STAGES.length) return null;

@@ -256,10 +256,18 @@ export async function readBankSnapshot(id: string): Promise<BankRead> {
   return result;
 }
 
-/** 单独刷新指定题库：不切换题库；暂时读失败时，保留先前有效快照。 */
-export async function refreshBank(id: string): Promise<'ready' | 'missing' | 'retry'> {
-  const result = await readBankSnapshot(id);
-  return result.ok ? 'ready' : result.missing ? 'missing' : 'retry';
+const discovering = new Map<string, Promise<BankRead>>();
+
+/** 清单与首次任务快照共享在途读取。实际发布和编辑必须另读新版。 */
+export async function refreshBank(id: string, discovery = false): Promise<'ready' | 'missing' | 'retry'> {
+  const read = (discovery && discovering.get(id)) || readBankSnapshot(id);
+  discovering.set(id, read);
+  try {
+    const result = await read;
+    return result.ok ? 'ready' : result.missing ? 'missing' : 'retry';
+  } finally {
+    if (discovering.get(id) === read) discovering.delete(id);
+  }
 }
 
 /** 用户退出页面后，迟到的原文不能覆盖后来选中的题库。 */
@@ -300,7 +308,11 @@ async function refreshRemoteBanks(): Promise<number> {
   for (const [id, snapshot] of remoteSnapshots) {
     if (!ids.has(id) && snapshot.version <= version) forgetRemoteBank(id, version);
   }
-  for (const id of ids) await refreshBank(id);
+  for (const id of ids) {
+    // 清单请求发出后，任务轮询可能已经取回了一份更新的快照。
+    if ((remoteSnapshots.get(id)?.version ?? 0) > version) continue;
+    await refreshBank(id, true);
+  }
   return [...ids].filter(id => remoteSnapshots.get(id)?.result.ok).length;
 }
 

@@ -1,3 +1,5 @@
+import { databaseAvailable, openDatabase, transactionDone } from './indexed-db';
+
 /** 答题持久化的浏览器适配层；每次只写队列项、章节计数和本题记录。 */
 interface QStat {
   ok: number;
@@ -83,35 +85,6 @@ export interface StudyStore {
   close(): void;
 }
 
-function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB, 2);
-    let blocked = false;
-    request.onupgradeneeded = (event) => {
-      if (event.oldVersion > 0) return;
-      request.result.createObjectStore(PENDING);
-      request.result.createObjectStore(MEMORY);
-    };
-    request.onblocked = () => { blocked = true; reject(new Error('答题数据库升级被另一个窗口阻塞')); };
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => {
-      const db = request.result;
-      if (blocked) db.close();
-      else {
-        db.onversionchange = () => db.close();
-        resolve(db);
-      }
-    };
-  });
-}
-
-function transactionDone(tx: IDBTransaction): Promise<void> {
-  return new Promise((resolve, reject) => {
-    tx.oncomplete = () => resolve();
-    tx.onabort = () => reject(tx.error ?? new Error('答题存储事务已中断'));
-  });
-}
-
 function writeProgress(memory: IDBObjectStore, bankId: string, topic: string, qid: string, stat: QStat | undefined) {
   const key = [bankId, topic, qid];
   if (stat) memory.put({ bankId, topic, qid, stat } satisfies MemoryRow, key);
@@ -148,8 +121,8 @@ function replaceMemory(store: IDBObjectStore, data: Pick<StudyState, 'memory' | 
 
 /** 迁移标记与数据同事务提交；失败时旧存档未被改动，可重新迁移。 */
 export async function openStudyStore(loadLegacy: () => StudyState, recovery: StudyRecovery | null) {
-  if (typeof indexedDB === 'undefined') return null;
-  const db = await openDb();
+  if (!databaseAvailable()) return null;
+  const db = await openDatabase(DB, 2, [PENDING, MEMORY]);
   const order = new Map<string, number>();
   let lastSeq = 0;
   const sequence = (id: string) => {

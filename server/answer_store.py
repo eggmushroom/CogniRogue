@@ -141,12 +141,24 @@ def write(root, bank_id, events, *, allow_refill=True):
         return written
 
 
-def runs(root, archived, before, limit):
+def runs(root, archived, before, limit, pending=()):
     with connect(root) as db:
-        return [dict(row) for row in db.execute("""
+        # Read counts and acknowledgements from the same snapshot, even during an upload.
+        db.execute('BEGIN')
+        rows = [dict(row) for row in db.execute("""
             SELECT bankId, runId, latest, at, total, correct FROM runs
             WHERE archived = ? AND latest <= ? AND latest > 0 ORDER BY latest DESC LIMIT ?
         """, (archived, before, limit))]
+        if rows and pending:
+            by_run = {(row['bankId'], row['runId']): row for row in rows}
+            for bank, run, event in db.execute("""
+                SELECT a.bankId, a.runId, a.clientId FROM json_each(?) p
+                JOIN answers a ON a.bankId = json_extract(p.value, '$[0]')
+                              AND a.clientId = json_extract(p.value, '$[1]')
+            """, (json.dumps(pending),)):
+                if (bank, run) in by_run:
+                    by_run[bank, run].setdefault('syncedIds', []).append(event)
+        return rows
 
 
 def details(root, bank_id, run_id, before, limit):

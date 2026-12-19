@@ -9,7 +9,7 @@ import { drawArtIcon } from '../gfx/art/icons';
 import { drawTitleWordmark } from '../gfx/title-wordmark';
 import { hover, onClick } from '../input';
 import { G } from '../core/infra';
-import { resumeRun, runSaveInfo } from '../core/journey';
+import { resumeRun, runSaveStatus } from '../core/journey';
 import { bankProgress, sourceBank } from '../core/library';
 import { growthLevel } from '../core/cards/pack';
 
@@ -20,10 +20,15 @@ export function drawTitle(openSettings: () => void, openPack?: () => void) {
   drawTitleWordmark(cx, 114);
 
   const startNew = () => { G.panel = { k: 'boon' }; };
-  const save = runSaveInfo();
-  if (save) {
+  const status = runSaveStatus();
+  if (status.state === 'ready') {
+    const save = status.info;
     homeStart(cx, 348, '继续这一局', resumeRun,
       `${save.stageName} · 第 ${save.floor} 层 · ${save.hp}/${save.maxHp} 生命`);
+    action(cx - 106, 456, 212, 42, '开始新的一局', startNew, 'ghost', { size: 18 });
+  } else if (status.state !== 'empty') {
+    homeStart(cx, 348, '重新读取存档', () => location.reload(),
+      status.state === 'invalid' ? '存档格式异常，已保留原数据' : '存档暂时无法读取，请检查浏览器存储权限');
     action(cx - 106, 456, 212, 42, '开始新的一局', startNew, 'ghost', { size: 18 });
   } else {
     homeStart(cx, 348, '开始游戏', startNew);
