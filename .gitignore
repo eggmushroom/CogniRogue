@@ -23,6 +23,9 @@ data/service/
 
 .venv/
 __pycache__/
+*.py[cod]
+.pytest_cache/
+*.tsbuildinfo
 .playwright-cli/
 # 本地报告、截图、录屏和浏览器验证产物
 /output/

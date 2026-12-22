@@ -38,7 +38,7 @@ cd CogniRogue
 | Windows x64 | 双击 `Start-CogniRogue.cmd`，或在 PowerShell 运行 `.\Start-CogniRogue.cmd`。启动脚本会按需下载工具。 |
 | macOS / Linux | 安装 Node.js 22+ 和 uv，然后运行 `npm start`。 |
 
-Windows 完整版使用应用内 WebView2 窗口，不需要启动 Chrome/Edge；需安装 WebView2 Runtime。macOS/Linux 源码启动仍使用本机 Chrome、Edge 或 Chromium。关闭窗口会停止本地服务。旧浏览器进度不会自动迁移，详见[手动启动与存档](docs/player-guide.md#手动启动与存档)。
+Windows 完整版使用应用内 WebView2 窗口，不需要启动 Chrome/Edge；需安装 WebView2 Runtime。Windows、macOS 和 Linux 的源码版均使用本机 Chrome、Edge 或 Chromium。关闭窗口会停止本地服务。旧浏览器进度不会自动迁移，详见[手动启动与存档](docs/player-guide.md#手动启动与存档)。
 
 ## 选择玩法
 

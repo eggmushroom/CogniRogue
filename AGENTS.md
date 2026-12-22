@@ -41,7 +41,7 @@ curl -fsS http://127.0.0.1:7777/api/banks
 ## 故障处理
 
 - **端口占用**：在启动终端改用空闲端口，例如 PowerShell 先运行 `$env:PORT = '7778'`；macOS / Linux 运行 `PORT=7778 npm start -- --no-browser`。按新地址检查，不停止无关进程。
-- **Windows 卡在 pip 安装**：取消本次启动，在新 PowerShell 设置 `$env:PIP_NO_CACHE_DIR = '1'`、`$env:PIP_DEFAULT_TIMEOUT = '12'` 和 `$env:PIP_RETRIES = '1'`，然后重试一次原启动命令。不要清理系统缓存或删除 `.venv`。
+- **Windows 安装 Python 依赖时卡住**：源码启动使用 `uv pip install`。取消本次启动，检查网络和项目内 `.cache/source-launch/tmp` 的写入权限，在新 PowerShell 中重试一次原启动命令。不要清理系统缓存或删除 `.venv`。
 - **仍未启动**：给出失败阶段和日志，提供 [README 的离线试玩入口](README.md#快速启动)。仅启动游戏时，不修改源码、模型设置或已有存档，不要求提供模型密钥。
 
 ## 改动验证
