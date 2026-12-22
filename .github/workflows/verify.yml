@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   build:
-    name: Source launch, tests and build (${{ matrix.os }})
+    name: Dev, tests and build (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -27,16 +27,16 @@ jobs:
       - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
           python-version: '3.12'
-      - run: npm run start:check
-      - run: npm run build
-      - run: npm run jobcheck
+      - run: npm ci
+      - run: npm run dev:check
+      - run: npm test -- jobs
+      - if: runner.os == 'Linux'
+        run: npm run build
       - name: Player journeys (local Chrome)
         if: runner.os == 'Linux'
         run: npm run smoke
       - if: runner.os == 'Windows'
-        run: npm run build:offline
-      - if: runner.os == 'Windows'
-        run: uv run --cache-dir .cache/uv --frozen python -m tools.package_windows
+        run: npm run package:windows
       - if: runner.os == 'Windows'
         run: npm run packagecheck:windows
       - name: Verify desktop launcher

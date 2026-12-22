@@ -20,25 +20,7 @@
 
 **想先玩一局？** 下载上方的 `CogniRogue.html`，直接用浏览器打开，选择「开始游戏 → 学习」。内置英语题库有 5 个主题、400 道题。下载后可离线游玩，无需安装或配置模型。若直链无法下载，可在[正式发布页](https://github.com/eggmushroom/CogniRogue/releases/latest)的 **Assets** 中找到同名文件。
 
-**想用自己的教材？** 运行源码版。它包含离线版的玩法，还能管理题库、导入 PDF、Markdown 或纯文本，按章节生成练习。只有模型分章、出题和审核等功能需要配置模型。
-
-### 运行源码版
-
-从[发布页](https://github.com/eggmushroom/CogniRogue/releases/latest)下载并解压 **Source code (zip)**，或用 Git 获取 `main` 分支：
-
-```sh
-git clone https://github.com/eggmushroom/CogniRogue.git
-cd CogniRogue
-```
-
-在仓库根目录按平台启动，首次运行需要联网安装依赖。
-
-| 平台 | 准备与启动 |
-| --- | --- |
-| Windows x64 | 双击 `Start-CogniRogue.cmd`，或在 PowerShell 运行 `.\Start-CogniRogue.cmd`。启动脚本会按需下载工具。 |
-| macOS / Linux | 安装 Node.js 22+ 和 uv，然后运行 `npm start`。 |
-
-Windows 完整版使用应用内 WebView2 窗口，不需要启动 Chrome/Edge；需安装 WebView2 Runtime。macOS/Linux 源码启动仍使用本机 Chrome、Edge 或 Chromium。关闭窗口会停止本地服务。旧浏览器进度不会自动迁移，详见[手动启动与存档](docs/player-guide.md#手动启动与存档)。
+**想用自己的教材？** 请使用 Windows 完整版。它支持导入 PDF、Markdown 和纯文本，按章节生成练习。离线 HTML 只提供内置题库。两个版本分别保存进度，详见[启动与存档](docs/player-guide.md#启动与存档)。
 
 ## 选择玩法
 
@@ -50,7 +32,7 @@ Windows 完整版使用应用内 WebView2 窗口，不需要启动 Chrome/Edge�
 
 ## 用自己的资料出题
 
-在源码版中，打开「设置 → 全局模型」测试连接并保存，再到「题库 → 从文档建题库」上传资料。确认章节、勾选主题后，点击「生成所选主题」。PDF 可按章或节划分，并在出题前校正页码。
+在 Windows 完整版中，打开「设置 → 全局模型」测试连接并保存，再到「题库 → 从文档建题库」上传资料。确认章节、勾选主题后，点击「生成所选主题」。PDF 可按章或节划分，并在出题前校正页码。
 
 > **数据与费用**：文档保存在本机。使用模型功能时，所需的原文和相关作答反馈会发送到你配置的接口，服务商可能收费。只玩内置题库不需要模型。
 
@@ -69,7 +51,7 @@ npm run dev
 
 - [开发者与 Agent 指南](docs/development-guide.md) · [测试与构建](tests/README.md) · [战斗渲染](docs/battle-rendering.md) · [本地启动与就绪检查](AGENTS.md)
 - 欢迎通过 [Issues](https://github.com/eggmushroom/CogniRogue/issues) 反馈问题。请附上版本、系统、运行方式和复现步骤，勿上传密钥、私人文档或未经检查的任务日志。
-- 提交改动前运行 `npm test`。涉及界面或交互时，再运行 `npm run smoke` 验证玩家流程。
+- 提交前运行 `npm test`，界面改动再跑 `npm run smoke`。用 `npm run package:windows` 构建 Windows ZIP，或用 `npm run build:offline` 生成离线 HTML。
 
 ## 许可与素材
 

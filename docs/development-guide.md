@@ -17,7 +17,10 @@
 | `src/scenes`, `src/gfx`, `src/input.ts` | 场景交互、Canvas 绘制、输入和音效 | UI、动画、交互改动 |
 | `server/app.py` | FastAPI 应用组合根和路由装配 | API 路由注册、应用创建 |
 | `server/*.py` | API、存储、文档/PDF、模型设置、生成任务与生命周期 | 本地服务行为 |
-| `tools/` | 开发/启动、构建、测试、内容生成与打包工具 | 验收脚本或开发辅助 |
+| `tools/gen/`, `tools/runpool.ts` | 随完整发行包运行的出题、分章与审核程序 | `npm run service:build` |
+| `tools/pdf*.py` | 发行包内的 PDF 解析与页码处理 | `tests/pdf_toc/` |
+| `packaging/windows/` | EXE 窗口、服务引导和兼容入口 | `Launcher.cs`、`launcher.py` |
+| `tools/` 其余文件 | 启动、构建、测试、素材生成与打包 | 验收脚本或开发辅助 |
 | `tests/`, `server/test_*.py` | 规则、浏览器旅程、服务与 PDF 目录测试 | 回归测试 |
 
 ## 架构与依赖边界
@@ -32,15 +35,17 @@
 model → infra → cards → library → map → combat → journey
 ```
 
-**右侧包只能依赖左侧包**，不能反向导入；`core` 也不能导入 `scenes`、`gfx`、`input`、`main` 或 `dev`。新增 `src` 子目录或核心包时，同时检查并登记 `tools/deps.mjs` 的归属规则。执行 `npm run check` 会运行这项依赖检查。
+**右侧包只能依赖左侧包**，不能反向导入；`core` 也不能导入 `scenes`、`gfx`、`input`、`main` 或 `dev`。新增 `src` 子目录或核心包时，同时检查并登记 `tools/deps.mjs` 的归属规则。执行 `npm test -- check` 会运行这项依赖检查。
 
 状态和时间相关约束由 `tools/invariants.mjs` 守护。改状态前先找现有所有者/写入入口，不要在场景里绕开 `src/core/infra/write.ts` 直接改玩家资源；新增延迟动作要考虑场景、回合或连招切换后是否仍应执行。战斗结算由 core 生成计划并提交状态，表现层消费事件绘制反馈；避免另建一套 UI 侧规则或事后补播结算。详细战斗时序见[战斗渲染与回归测试](battle-rendering.md)。
 
 ### 前端与本地服务
 
-生产源码版由 Vite 构建成 `dist/index.html`，本地 FastAPI 服务从 `server/app.py` 注册 API，并由 `server/web.py` 提供页面回退。开发模式由 `tools/dev.mjs` 同时启动 Vite 与独立本地 API：默认页面 `127.0.0.1:5178`、API `127.0.0.1:7778`，Vite 将 `/api` 代理到 API。
+安装 Node.js 22+ 和 uv，在仓库根目录运行 `npm ci`，再运行 `npm run dev`。首次运行由 uv 按 `uv.lock` 准备 Python 环境。`tools/dev.mjs` 启动 Vite（默认 `127.0.0.1:5178`）和 FastAPI（默认 `127.0.0.1:7778`），浏览器只打开 Vite 地址。`/api` 代理保留 Host，`server/desktop.py` 负责来源检查和单实例锁。按 `Ctrl+C` 同时关闭两个进程。
 
-浏览器侧题库/文档/任务逻辑在 `src/core/library`；服务端路由按功能拆分在 `server`。服务端运行路径集中在 `server/runtime.py`：源码服务默认把用户数据放在 `data/service`，开发模式默认用 `.cache/development`。不要把个人文档、模型配置或运行数据写入源码、测试夹具或构建提交中。
+开发数据默认在 `.cache/development/`。并行调试时同时指定不同的 `WEB_PORT`、`API_PORT` 和 `COG_SOURCE_DATA`。旧源码启动器的 `data/service/` 和独立浏览器配置不会自动迁移。需要旧进度时保留原版本、原数据和浏览器配置，不要直接以开发环境覆盖。不要提交个人文档、密钥或运行数据。
+
+桌面版使用 `dist/index.html` 和同一套本地 API，`server/app.py` 注册路由，`server/web.py` 提供页面。离线版单独构建到 `dist-offline/index.html`，只使用内置题库。浏览器侧题库和任务管理在 `src/core/library`，服务端路径在 `server/runtime.py`。
 
 ## 常用工作流
 
@@ -56,16 +61,24 @@ model → infra → cards → library → map → combat → journey
 | 改动 | 最小相关验证 | 扩大验证 |
 | --- | --- | --- |
 | README 本地链接 | `npm run docs` | — |
-| TypeScript 规则/架构 | `npm run check` | `npm test` |
-| 卡牌定义/卡牌数据 | `npm run cards` | `npm test` |
-| 战斗、学习或成长规则 | 对应 `stage` 组 / `npm run stage -- --list` | `npm test` |
-| Python API、文档或任务 | `npm run test:python` | `npm run jobcheck`；需要时再跑 `npm test` |
-| 用户交互或浏览器流程 | `npm run smoke -- <场景>` | `npm run smoke` 或 `npm run test:browser` |
-| 本地启动器 | `npm run start:check` | `npm run build` |
-| 源码版完整发布构建 | `npm run build` | CI 还会跑 `jobcheck` 和 Linux 用户流程 |
+| TypeScript 规则/架构 | `npm test -- check` | `npm test` |
+| 卡牌定义/卡牌数据 | `npm test -- cards` | `npm test` |
+| 战斗、学习或成长规则 | 对应 `stage` 组 / `npm test -- stage --list` | `npm test` |
+| Python API、文档或任务 | `npm test -- python` | `npm test -- jobs`；需要时再跑 `npm test` |
+| 用户交互或浏览器流程 | `npm run smoke -- <场景>` | `npm run smoke` 或 `npm run smoke -- --all` |
+| 开发服务与 Vite 代理 | `npm run dev:check` | `npm run build` |
+| 桌面包前端构建 | `npm run build` | CI 还会跑 `npm test -- jobs` 和 Linux 用户流程 |
 | 离线单文件构建 | `npm run build:offline` | 需要时手动打开构建产物验收；该命令不跑完整检查 |
 
-`npm test` 等价于项目的 `npm run verify`，覆盖类型/架构、Python、规则与生成器检查，但不等同于完整浏览器验收，也不请求真实模型。联网模型评测 `npm run reviewcheck` 可能产生费用，除非任务明确要求且配置已确认，不要运行。
+`npm test` 覆盖类型、架构、Python、规则与生成器检查，不启动浏览器或请求真实模型。`npm test -- --list` 列出测试组。完整说明见[测试与验收](../tests/README.md)。
+
+### 可选工具
+
+`npm run tool -- --list` 列出辅助工具。`npm run tool -- sim --runs=800` 运行平衡模拟。`plan`、`gen` 分别用于分章和出题。`words` 会重写内置词表，`sources` 会下载和提取语料。`reviewcheck` 会调用真实模型并可能产生费用，仅在明确需要且配置已确认时运行。以上工具均不随开发服务自动执行。
+
+### Windows 发行包
+
+执行 `npm run package:windows`，随后运行 `npm run packagecheck:windows` 和 `npm run windowcheck:windows`。后者需要交互式桌面和 WebView2 Runtime。首次打包从 NuGet 下载锁定版本的 Microsoft.Web.WebView2，校验 SHA-256 后缓存至 `.cache/windows-package/`。离线打包时可提前在该目录放入同名 nupkg。更新 SDK 时同步核对 `tools/package_windows.py` 中的版本、摘要、程序集路径及许可文件。
 
 ## Agent 安全边界
 

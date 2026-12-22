@@ -1,11 +1,11 @@
 /** 卡库检查：形状、精炼和卡牌文案都从可执行的定义派生。 */
-import { PACK, BASICS, EFFS, resolveCard, rulesStatic } from '../src/core';
-import type { CardAmount } from '../src/core';
-import { cardRuleOf, dynamicAmount } from '../src/core/cards/synergy';
-import { EMPTY_LINK } from '../src/core/combat/link';
-import { planCardStrike } from '../src/core/combat/strike';
-import { attackForCard, cardAttacks } from '../src/core/combat/hero-moves';
-import { heroStrikeTiming } from '../src/core/combat/hero-timing';
+import { PACK, BASICS, EFFS, resolveCard, rulesStatic } from '../../src/core';
+import type { CardAmount } from '../../src/core';
+import { cardRuleOf, dynamicAmount } from '../../src/core/cards/synergy';
+import { EMPTY_LINK } from '../../src/core/combat/link';
+import { planCardStrike } from '../../src/core/combat/strike';
+import { attackForCard, cardAttacks } from '../../src/core/combat/hero-moves';
+import { heroStrikeTiming } from '../../src/core/combat/hero-timing';
 
 let fails = 0;
 const ok = (cond: boolean, msg: string) => {

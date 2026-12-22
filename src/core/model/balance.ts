@@ -18,7 +18,7 @@ export const BAL = {
     stock: 4, relicStock: 3, cardPrice: 55, growthPrice: 70, relicPrice: 180,
   },
   /**
-   * 敌人血量 / 伤害的整体偏移，只给 `npm run sim -- --hp=6` 这类平衡实验用；
+   * 敌人血量 / 伤害的整体偏移，只给 `npm run tool -- sim --hp=6` 这类平衡实验用；
    * 正式数值写在 `FOES` 里，默认 0 表示不加不减。
    */
   foeHpAdd: 0, foeDmgAdd: 0,

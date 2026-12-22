@@ -1,6 +1,5 @@
 """Lifecycle tests use temporary storage and never open a real browser."""
 from io import StringIO
-import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -17,20 +16,21 @@ class DesktopTests(unittest.TestCase):
             with (data / 'instance.lock').open('a+b') as guard:
                 self.assertTrue(desktop.claim(guard))
                 with patch.object(desktop, 'serve') as serve, patch('sys.stdout', new_callable=StringIO) as output:
-                    self.assertEqual(desktop.run(data, 0, False), 0)
+                    self.assertEqual(desktop.run(data, 0), 0)
                     self.assertIn('已在运行', output.getvalue())
                     serve.assert_not_called()
             with (data / 'instance.lock').open('a+b') as guard:
                 self.assertTrue(desktop.claim(guard))
 
-    def test_missing_browser_releases_lock(self):
-        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {'COG_BROWSER': 'missing-test-browser'}):
+    def test_failed_start_releases_lock(self):
+        with tempfile.TemporaryDirectory() as folder:
             data = Path(folder)
-            with self.assertRaisesRegex(RuntimeError, 'no-browser'):
-                desktop.run(data, 0, False)
+            with patch.object(desktop, 'serve', side_effect=RuntimeError('startup failed')):
+                with self.assertRaisesRegex(RuntimeError, 'startup failed'):
+                    desktop.run(data, 0)
             with patch.object(desktop, 'serve') as serve:
-                self.assertEqual(desktop.run(data, 0, True), 0)
-                self.assertIsNone(serve.call_args.args[2])
+                self.assertEqual(desktop.run(data, 0), 0)
+                serve.assert_called_once()
 
     def test_shutdown_does_not_dispatch_next_job_or_leave_a_worker(self):
         process, thread = Mock(), Mock()

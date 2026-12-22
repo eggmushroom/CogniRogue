@@ -1,6 +1,6 @@
 # 语料来源
 
-这里记录题库上游文档及许可。来源清单在 `sources.json`；运行 `npm run sources` 下载、校验并提取 Markdown。PDF 解析依赖由 `uv sync` 安装，PDF 与提取出的中间文件不提交。
+这里记录题库上游文档及许可。来源清单在 `sources.json`；运行 `npm run tool -- sources` 下载、校验并提取 Markdown。PDF 解析默认使用项目锁定的 Python 依赖，PDF 与提取出的中间文件不提交。
 
 | 来源 | 许可 | 格式 |
 | --- | --- | --- |

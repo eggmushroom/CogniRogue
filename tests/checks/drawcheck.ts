@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   drawReviewQuestion, resolveStudyTurn, drawTestQuestion, hasMastered, lastResult,
-} from '../src/core/library/draw';
-import type { QuestionProgress } from '../src/core/library/draw';
-import { newChapterQuestions } from '../src/core/library/pool';
-import type { Question } from '../src/core/model/types';
+} from '../../src/core/library/draw';
+import type { QuestionProgress } from '../../src/core/library/draw';
+import { newChapterQuestions } from '../../src/core/library/pool';
+import type { Question } from '../../src/core/model/types';
 const drawStudyQuestion = (...args: Parameters<typeof resolveStudyTurn>) => resolveStudyTurn(...args).question;
 const q = (qid: string, topic = '1'): Question => ({ qid, topic, q: qid, options: ['A', 'B'], answer: 0, explain: '' });
 const wrong = { ok: 0, bad: 1, lastRight: false };

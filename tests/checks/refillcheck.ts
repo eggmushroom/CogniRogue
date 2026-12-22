@@ -1,20 +1,20 @@
 import assert from 'node:assert/strict';
 import { setImmediate as settle } from 'node:timers/promises';
-import { askCard, beginBattle, makeFoe } from '../src/core/combat';
-import { setScheduler } from '../src/core/infra/schedule';
-import { G } from '../src/core/infra/state';
-import { backToTitle, startStudy, syncStudyQuestions } from '../src/core/journey/run';
-import { endRun } from '../src/core/journey/report';
-import { resumeRun } from '../src/core/journey/save';
-import { activeBankId, bankSnapshot, initBank, listDocuments, refreshBank, refreshLibrary, sourceBank, useBank } from '../src/core/library/bank';
-import { setServiceBase, type JobState } from '../src/core/library/remote';
-import { recordAnswer } from '../src/core/library/stagemem';
-import { FOES } from '../src/core/model/data';
-import { bankReadStatus, jobsSnapshot, queueBankRefresh, refreshJobsSoon, registerJobs, retryJob, tickJobs } from '../src/core/library/jobs';
-import { saveBankQuestion, studyRefillState, topicJobState } from '../src/core/library/generation';
-import { downloadStudySnapshot } from '../src/scenes/studyio';
-import { closePlan, confirmDocumentAction, openSavedDocument, requestDocumentAction } from '../src/scenes/plangen';
-import { studyRefillNotice } from '../src/scenes/study-refill';
+import { askCard, beginBattle, makeFoe } from '../../src/core/combat';
+import { setScheduler } from '../../src/core/infra/schedule';
+import { G } from '../../src/core/infra/state';
+import { backToTitle, startStudy, syncStudyQuestions } from '../../src/core/journey/run';
+import { endRun } from '../../src/core/journey/report';
+import { resumeRun } from '../../src/core/journey/save';
+import { activeBankId, bankSnapshot, initBank, listDocuments, refreshBank, refreshLibrary, sourceBank, useBank } from '../../src/core/library/bank';
+import { setServiceBase, type JobState } from '../../src/core/library/remote';
+import { recordAnswer } from '../../src/core/library/stagemem';
+import { FOES } from '../../src/core/model/data';
+import { bankReadStatus, jobsSnapshot, queueBankRefresh, refreshJobsSoon, registerJobs, retryJob, tickJobs } from '../../src/core/library/jobs';
+import { saveBankQuestion, studyRefillState, topicJobState } from '../../src/core/library/generation';
+import { downloadStudySnapshot } from '../../src/scenes/studyio';
+import { closePlan, confirmDocumentAction, openSavedDocument, requestDocumentAction } from '../../src/scenes/plangen';
+import { studyRefillNotice } from '../../src/scenes/study-refill';
 
 const saved = new Map<string, string>();
 Object.defineProperty(globalThis, 'localStorage', { value: {

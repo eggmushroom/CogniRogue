@@ -217,7 +217,14 @@ import { syncBuiltinESMExports } from 'node:module';
 const rename = fs.renameSync;
 fs.renameSync = (src, dest) => {
   rename(src, dest);
-  if (dest.endsWith('.checkpoint.json')) process.exit(42);
+  if (!dest.endsWith('.checkpoint.json')) return;
+  // A synchronous process.exit during pending I/O can abort in libuv on Windows.
+  if (process.platform === 'win32') {
+    fs.writeFileSync('checkpoint-interrupted', dest);
+    process.kill(process.pid, 'SIGKILL');
+  } else {
+    process.exit(42);
+  }
 };
 syncBuiltinESMExports();
 """, encoding="utf-8")
@@ -234,7 +241,11 @@ syncBuiltinESMExports();
                                   capture_output=True, encoding="utf-8", timeout=30)
 
         stopped = run("--import", interrupt.as_uri())
-        assert stopped.returncode == 42 and checkpoint.exists() and not bank.exists(), (stopped.stdout, stopped.stderr)
+        if os.name == "nt":
+            marker = folder / "checkpoint-interrupted"
+            assert marker.is_file() and Path(marker.read_text(encoding="utf-8")).name == checkpoint.name
+        expected_exit = 1 if os.name == "nt" else 42
+        assert stopped.returncode == expected_exit and checkpoint.exists() and not bank.exists(), (stopped.stdout, stopped.stderr)
         if mode == "reject":  # Simulate an older checkpoint with only the full report on disk.
             state = json.loads(checkpoint.read_text(encoding="utf-8"))
             del state["results"][0]["review"]

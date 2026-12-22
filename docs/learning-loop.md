@@ -42,7 +42,7 @@
 
 文档题库的题目详情提供「管理题目」。停用后题目仍可在题库中查看和恢复。编辑会保存为新题号并停用旧版，旧版的答题记录仍可查看。已结束的出题任务可从「候选题复核」查看未入库题及其小节原文。待审题可以直接重审，被拒题修改后可提交重审。通过后自动入库，重审任务可以单独下载 Trace。
 
-无需配置模型即可跑自动化检查。`npm run drawcheck` 覆盖抽题规则，`npm run stage` 检查连招和补题信号，`npm run masterycheck` 验证题库进度隔离与旧档迁移，`npm run refillcheck` 验证切库续档和读库重试。`npm run gencheck` 检查作答增量、原文读取和审核，`npm run jobcheck` 通过本地模拟接口检查配置后恢复、入库和去重。
+无需配置模型即可跑自动化检查。`npm test -- drawcheck` 覆盖抽题规则，`npm test -- stage` 检查连招和补题信号，`npm test -- masterycheck` 验证题库进度隔离与旧档迁移，`npm test -- refillcheck` 验证切库续档和读库重试。`npm test -- gencheck` 检查作答增量、原文读取和审核，`npm test -- jobs` 通过本地模拟接口检查配置后恢复、入库和去重。
 
 ## 边界
 

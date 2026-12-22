@@ -54,7 +54,11 @@ class Launcher {
             if (!File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, dll)))
                 throw new IOException("缺少 " + dll + "，请完整解压 ZIP。");
         try {
-            if (String.IsNullOrEmpty(Microsoft.Web.WebView2.Core.CoreWebView2Environment.GetAvailableBrowserVersionString()))
+            // The SDK may ignore environment overrides on hosted runners. Probe the
+            // test folder explicitly, leaving normal runtime discovery unchanged.
+            string folder = Environment.GetEnvironmentVariable("COG_WINDOW_CHECK") == "1"
+                ? Environment.GetEnvironmentVariable("COG_CHECK_RUNTIME_FOLDER") : null;
+            if (String.IsNullOrEmpty(Microsoft.Web.WebView2.Core.CoreWebView2Environment.GetAvailableBrowserVersionString(folder)))
                 throw new InvalidOperationException();
         } catch (Exception ex) {
             throw new IOException("无法加载 WebView2 Runtime，请按 README.txt 安装或修复后重新启动。", ex);

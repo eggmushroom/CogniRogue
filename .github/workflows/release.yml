@@ -1,4 +1,4 @@
-name: Prepare offline release
+name: Prepare Windows and offline release
 
 on:
   push:
@@ -30,7 +30,6 @@ jobs:
       - run: npm run package:windows
       - run: npm run packagecheck:windows
       - name: Verify desktop launcher
-        if: runner.os == 'Windows'
         run: npm run windowcheck:windows
       - name: Create draft release with Windows package
         env:
@@ -61,7 +60,7 @@ jobs:
           python-version: '3.12'
           enable-cache: false
       - run: npm ci
-      - run: npm run verify
+      - run: npm test
       - run: npm run build:offline
       - name: Attach offline game to release draft
         env:

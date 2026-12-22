@@ -120,6 +120,9 @@ def main():
         for name in ('WebView2Loader.dll', 'Microsoft.Web.WebView2.Core.dll',
                      'Microsoft.Web.WebView2.WinForms.dll', 'CogniRogue.html'):
             assert (bundle.parent / name).stat().st_size > 0, name
+        for notice in ("WebView2-LICENSE.txt", "WebView2-NOTICE.txt"):
+            assert (bundle / notice).stat().st_size > 0, notice
+        assert not (bundle / "runtime/python/Lib/site-packages/webview").exists()
         address = f"http://127.0.0.1:{gateway.server_port}/v1"
         profile = scratch / "测试 用户数据"
         env = clean_env(profile)

@@ -1,7 +1,7 @@
 /**
  * 依赖方向守卫：把「左边不 import 右边」从注释变成一次检查。
  *
- *   node tools/deps.mjs          （包含在 npm run check / npm run build 里）
+ *   node tools/deps.mjs          （包含在 npm test -- check / npm run build 里）
  *
  * 它只做一件事：读 src 下每个 .ts 的 import 说明符，按包归类，然后拒绝
  * 「右边的包 import 了左边的包」。没有依赖、没有配置文件、没有缓存：

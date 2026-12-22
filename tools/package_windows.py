@@ -1,5 +1,6 @@
 """Build a self-contained Windows x64 ZIP from prebuilt game/worker assets."""
 
+import hashlib
 import os
 import platform
 import shutil
@@ -12,6 +13,31 @@ from urllib.request import urlopen
 ROOT = Path(__file__).resolve().parent.parent
 PYTHON_VERSION = "3.12.13"
 PRODUCT = "CogniRogue"
+WEBVIEW_VERSION = "1.0.4402.50"
+WEBVIEW_SHA256 = "ce932a5fc2e49a050839434eec3d31f8ff0b7cb8e2ffcc79cb541b256f4b1f2b"
+
+
+def stage_webview(bundle: Path, scratch: Path) -> None:
+    """Use the WinForms SDK directly. Only the packaging host needs NuGet assets."""
+    name = f"microsoft.web.webview2.{WEBVIEW_VERSION}.nupkg"
+    package = scratch.parent / name
+    if not package.exists():
+        url = f"https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/{WEBVIEW_VERSION}/{name}"
+        package = scratch / name
+        with urlopen(url, timeout=60) as response:
+            package.write_bytes(response.read())
+    if hashlib.sha256(package.read_bytes()).hexdigest() != WEBVIEW_SHA256:
+        raise RuntimeError(f"WebView2 SDK checksum mismatch: {package}")
+    if package.parent == scratch:
+        package = package.replace(scratch.parent / name)
+
+    with zipfile.ZipFile(package) as sdk:
+        for member in ("lib/net462/Microsoft.Web.WebView2.Core.dll",
+                       "lib/net462/Microsoft.Web.WebView2.WinForms.dll",
+                       "runtimes/win-x64/native/WebView2Loader.dll"):
+            (bundle / Path(member).name).write_bytes(sdk.read(member))
+        for notice in ("LICENSE.txt", "NOTICE.txt"):
+            (bundle / "resources" / f"WebView2-{notice}").write_bytes(sdk.read(notice))
 
 
 def command(*args: str, output: bool = False, **env: str) -> str:
@@ -21,7 +47,7 @@ def command(*args: str, output: bool = False, **env: str) -> str:
 
 
 def find_python() -> Path:
-    find = ("uv", "python", "find", "--managed-python", "--no-python-downloads", PYTHON_VERSION)
+    find = ("uv", "python", "find", "--system", "--managed-python", "--no-python-downloads", PYTHON_VERSION)
     try:
         return Path(command(*find, output=True))
     except subprocess.CalledProcessError:
@@ -54,7 +80,6 @@ def stage_runtime(bundle: Path, scratch: Path) -> None:
             "--output-file", str(requirements), "--quiet")
     wheelhouse = os.environ.get("COG_WINDOWS_WHEELHOUSE")
     index = ["--no-index", "--find-links", str(Path(wheelhouse).resolve())] if wheelhouse else []
-    # proxy-tools ships only an sdist. uv builds it from the hash-checked archive.
     command("uv", "pip", "install", "--python", str(interpreter),
             "--target", str(python / "Lib" / "site-packages"), "--link-mode", "copy",
             "--require-hashes", "--no-deps", *index, "-r", str(requirements),
@@ -114,16 +139,13 @@ def main() -> None:
         (resources / "README.txt").replace(bundle / "README.txt")
         compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
         stage_runtime(resources, scratch)
-        webview_site = resources / "runtime/python/Lib/site-packages"
+        stage_webview(bundle, scratch)
         command(str(compiler), "/nologo", "/codepage:65001", "/target:winexe", "/platform:x64",
-                f"/reference:{webview_site / 'webview/lib/Microsoft.Web.WebView2.Core.dll'}",
-                f"/reference:{webview_site / 'webview/lib/Microsoft.Web.WebView2.WinForms.dll'}",
+                f"/reference:{bundle / 'Microsoft.Web.WebView2.Core.dll'}",
+                f"/reference:{bundle / 'Microsoft.Web.WebView2.WinForms.dll'}",
                 f"/win32icon:{ROOT / 'packaging/windows/game.ico'}",
                 f"/out:{bundle / 'CogniRogue.exe'}", str(ROOT / "packaging/windows/Launcher.cs"),
                 TEMP=str(scratch), TMP=str(scratch))
-        shutil.copy2(webview_site / "webview/lib/runtimes/win-x64/native/WebView2Loader.dll", bundle)
-        for name in ("Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll"):
-            shutil.copy2(webview_site / "webview/lib" / name, bundle / name)
         pending = scratch / output.name
         with zipfile.ZipFile(pending, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
             for path in sorted(bundle.rglob("*")):

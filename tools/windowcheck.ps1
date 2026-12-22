@@ -1,4 +1,12 @@
 $ErrorActionPreference = 'Stop'
+trap {
+    if ($env:GITHUB_ACTIONS -eq 'true') {
+        $line = $_.InvocationInfo.ScriptLineNumber
+        $message = $_.Exception.Message -replace '[\r\n]+', ' '
+        Write-Host "::error file=tools/windowcheck.ps1,line=${line}::$message"
+    }
+    break
+}
 $root = Split-Path $PSScriptRoot
 $work = Join-Path $root ('.cache\window-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $work
@@ -25,7 +33,7 @@ if (Test-GamePort) { throw 'Port 17777 already in use' }
 # Point WebView2 at an empty runtime folder without changing the installed runtime.
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
-$start.EnvironmentVariables['WEBVIEW2_BROWSER_EXECUTABLE_FOLDER'] = $work
+$start.EnvironmentVariables['COG_CHECK_RUNTIME_FOLDER'] = $work
 function Test-LaunchWarning([string]$pattern) {
     $probe = [Diagnostics.Process]::Start($start)
     try {
@@ -37,7 +45,8 @@ function Test-LaunchWarning([string]$pattern) {
             $labels = $dialog.FindAll([Windows.Automation.TreeScope]::Children, [Windows.Automation.Condition]::TrueCondition)
             if (($labels | ForEach-Object { $_.Current.Name }) -match $pattern) { break }
         }
-        if ($i -eq 100 -or (Test-GamePort)) { throw "Warning missing or service still running: $pattern" }
+        if ($i -eq 100) { throw "Warning missing: $pattern (port open=$(Test-GamePort))" }
+        if (Test-GamePort) { throw "Service still running after warning: $pattern" }
         Write-Output "Warning OK: $pattern"
     } finally {
         if (!$probe.HasExited) { $probe.Kill(); $probe.WaitForExit() }
@@ -46,7 +55,7 @@ function Test-LaunchWarning([string]$pattern) {
 try {
     Test-LaunchWarning 'WebView2 Runtime'
 } finally {
-    $start.EnvironmentVariables.Remove('WEBVIEW2_BROWSER_EXECUTABLE_FOLDER')
+    $start.EnvironmentVariables.Remove('COG_CHECK_RUNTIME_FOLDER')
 }
 foreach ($pass in 1,2) {
     $start.EnvironmentVariables['COG_STORAGE_CHECK'] = 'write'

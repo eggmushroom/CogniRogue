@@ -1,6 +1,6 @@
 /**
  * 无头模拟：用同一套 core 跑几千局。
- *   npm run sim -- --mode=study --accuracy=0.5 --runs=2000
+ *   npm run tool -- sim --mode=study --accuracy=0.5 --runs=2000
  * 随机的是地图、奖励、抽牌和答题对错；出牌与走图使用固定启发式。
  */
 import { readFileSync } from 'node:fs';
@@ -12,7 +12,7 @@ import { creditRunXp, resetGrowthCache } from '../src/core/infra/progress';
 import { acquireRelic } from '../src/core/journey/relics';
 import {
   G, PACK, answer, ackCardGet, availableNodes, bankQuestionCount, canAsk, cardPickSlots, chooseEventOption, defOf,
-  copyPickedCard, eventOptionBlocker,
+  acknowledgeStageReward, copyPickedCard, eventOptionBlocker,
   endTurn, enterNode, forgetCard, initBank, openCardPick, restHeal,
   skipReward, startRun, startStudy, takeCard, ackPower, toggleCard, submitCombo, upgradeCard, cardKind,
   resetStageMemory,
@@ -27,8 +27,8 @@ Object.defineProperty(globalThis, 'localStorage', { value: undefined, configurab
 
 /**
  * 参数可覆盖，扫参不用改源码：
- *   npm run sim -- --hp=1.2 --dmg=1.3 --hand=6
- *   npm run sim -- --mode=study --boon=syllabus
+ *   npm run tool -- sim --hp=1.2 --dmg=1.3 --hand=6
+ *   npm run tool -- sim --mode=study --boon=syllabus
  */
 
 /**
@@ -47,7 +47,7 @@ function rng(seed: number) {
 }
 
 /**
- * 每档局数。800 局把单格标准误压到约 1.7 个点，够分辨四档水平；跑一遍约 50 秒。
+ * 每档局数。800 局把单格标准误压到约 1.7 个点，够分辨四档水平；可用 SIM_SEED 固定复测。
  */
 let RUNS = 800;
 /** 不指定则跑四档；每一局的成长经验从同一数值出发，仍允许在本局解锁。 */
@@ -136,7 +136,7 @@ if (!Number.isInteger(SEED) || SEED < 0 || SEED >= 4294967296) throw new Error('
 if (MODE && !Object.hasOwn(MODE_BY_ID, MODE)) throw new Error(`未知模式：${MODE}`);
 if (BOON && !Object.hasOwn(POWER_BY_ID, BOON)) throw new Error(`未知增益：${BOON}`);
 
-initBank('words', readFileSync(new URL('../packs/words.md', import.meta.url), 'utf8'));
+initBank('words', readFileSync('packs/words.md', 'utf8'));
 const pickSeed = rng(SEED);
 const runSeeds = Array.from({ length: RUNS }, () => Math.floor(pickSeed() * 4294967296));
 
@@ -278,7 +278,11 @@ function runOne(p: number, st: Stat, seed: number) {
       } else skipReward();
       continue;
     }
-    // 掉落面板：捡了就生效，唯一的选择是"知道了"
+    // 过幕宝物及其附赠卡牌确认后才会切换到下一幕地图。
+    if ((panel.k === 'powerdrop' || panel.k === 'cardget') && panel.nextStageGold !== undefined) {
+      acknowledgeStageReward();
+      continue;
+    }
     if (panel.k === 'powerdrop') { ackPower(); continue; }
     if (panel.k === 'shop') {
       const relic = !NOPOW && !OLD_PATH

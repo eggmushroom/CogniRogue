@@ -5,7 +5,7 @@ import { join } from 'node:path';
 /**
  * 生成工具里**确定性**的那一半：切分与取数。
  *
- * 跑 `npm run gencheck`；它不碰网络、不碰随机，所以是 `npm run verify` 的一道门。
+ * 跑 `npm test -- gencheck`；它不碰网络、不碰随机，所以是 `npm test` 的一道门。
  * 模型那一段验不了"生成得好不好"，但"切得对不对"必须验 —— 切错了，
  * 再好的模型也只是在错误的上下文里编题。
  */

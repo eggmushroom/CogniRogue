@@ -1,7 +1,7 @@
 /**
  * 语料 → markdown。清单在 `data/sources/sources.json`。
  *
- *   npm run sources
+ *   npm run tool -- sources
  *
  * 两种来源，两条路：
  *   · `format: "pdf"`    —— 下载 → 校验 sha256 → `tools/pdf2md.py` 抽文字
@@ -11,24 +11,19 @@
  * 而后者用一个哈希就能排除。mdbook 没有单份产物可哈希，所以改成钉 commit ——
  * 不钉的话同一份清单明天跑出不同的语料，题库就对不上号。
  *
- * 为什么抽文字用 Python：`pdf2md.py` 要 pymupdf，而仓库的约定是运行时零依赖、
- * devDependencies 只有 vite + typescript。这是**换语料时才跑一次**的开发期工具，
- * 不进产物、不进 package.json。装不上就明确告诉你装什么，不静默降级。
+ * 提取 PDF 使用项目锁定的 PyMuPDF。可通过 PYTHON 指定已安装依赖的解释器。
  */
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 
-const here = dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
+const here = import.meta.dirname;
 const root = resolve(here, '..');
 const manifestPath = join(root, 'data', 'sources', 'sources.json');
 const cacheDir = join(root, '.cache', 'sources');
 const outDir = join(root, 'data', 'sources');
-
-/** 有的机器上 `python` 是 Microsoft Store 的占位程序，所以允许显式指定。 */
-const PYTHON = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36';
 
@@ -89,13 +84,11 @@ async function pdfSource(src) {
 async function pdfToMarkdown(src) {
   const pdf = await pdfSource(src);
   const dst = join(outDir, `${src.id}.md`);
-  const r = await run(PYTHON, [join(here, 'pdf2md.py'), pdf, dst]);
-  if (r.code !== 0) {
-    if (/No module named 'pymupdf'/.test(r.err + r.out)) {
-      throw new Error(`缺少 pymupdf。先跑：${PYTHON} -m pip install pymupdf\n  也可以用 PYTHON=<解释器路径> npm run sources 指定解释器。`);
-    }
-    throw new Error(`抽文字失败（${PYTHON}）：\n${r.err || r.out}`);
-  }
+  const args = [join(here, 'pdf2md.py'), pdf, dst];
+  const r = process.env.PYTHON
+    ? await run(process.env.PYTHON, args)
+    : await run('uv', ['run', '--frozen', 'python', ...args]);
+  if (r.code !== 0) throw new Error(`抽文字失败：\n${r.err || r.out}`);
   process.stdout.write(r.out.replace(/^/gm, '  '));
   return dst;
 }

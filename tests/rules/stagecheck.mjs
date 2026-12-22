@@ -1,4 +1,4 @@
-/** npm run stage [-- <group> ...] · 每组单独加载 core，隔离题库、存档、调度器和整局状态。 */
+/** npm test -- stage [<group> ...] · 每组单独加载 core，隔离题库、存档、调度器和整局状态。 */
 import { execFile } from 'node:child_process';
 import { readdirSync } from 'node:fs';
 import { test } from 'node:test';
