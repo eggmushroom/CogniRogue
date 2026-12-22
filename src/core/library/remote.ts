@@ -12,14 +12,13 @@ import type { PdfDirectory, PdfEdits, PdfPageAnchor, PlanTopicView, QuestionBank
  * 服务地址由 `main.ts` 按页面来源设置：
  *
  *   · `file:` 禁用本地服务（离线构建或双击 HTML），只用英语内置题库；
- *   · 开发服务器（默认 5178）和 `npm start`（默认 7777）都走同源 `/api`。
+ *   · 开发模式和 Windows 完整版都走同源 `/api`。
  *
  * 这样浏览器里始终只有一个来源，既没有跨域，也不用记两个地址。
  * core 不碰 DOM，所以这件事由组合根算好再交进来。
  */
-const DEFAULT_SERVICE = 'http://127.0.0.1:7777';
-const SERVICE_UNAVAILABLE = '无法连接本机服务，请重新启动 CogniRogue（源码版运行 npm start）。';
-let base = DEFAULT_SERVICE;
+const SERVICE_UNAVAILABLE = '无法连接本机服务，请重新启动 CogniRogue。';
+let base = '';
 let compatibleUntil = 0;
 let compatibleValue = false;
 let healthCheck: Promise<ServiceInfo | null> | null = null;

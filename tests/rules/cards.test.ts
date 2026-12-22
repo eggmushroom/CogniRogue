@@ -279,7 +279,7 @@ import { ok, panelKind, playCorrectAt, battle, statOf } from './fixture';
 }
 
 // 卡 id
-// 记忆表（稳固度 / 到期）已经删掉：它只写不读，`npm run sim` 连跑都不受影响。
+// 记忆表（稳固度 / 到期）已经删掉：它只写不读，`npm run tool -- sim` 连跑都不受影响。
 // 留下的是 id 本身 —— 存档和牌组都按它认牌，所以它必须是稳定短键。
 {
   const ids = PACK.cards.map((c) => c.id);

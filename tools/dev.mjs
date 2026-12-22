@@ -3,7 +3,6 @@ import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { startService } from './service.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const env = {
@@ -13,6 +12,9 @@ const env = {
   COG_DESKTOP: '0',
   COG_SOURCE_DATA: process.env.COG_SOURCE_DATA || resolve(root, '.cache', 'development'),
   COG_DEV: '1',
+  PYTHONUTF8: '1',
+  PYTHONUNBUFFERED: '1',
+  UV_CACHE_DIR: process.env.UV_CACHE_DIR || resolve(root, '.cache', 'uv'),
 };
 const host = '127.0.0.1';
 const windows = process.platform === 'win32';
@@ -85,11 +87,10 @@ try {
   await Promise.all([checkPort('WEB_PORT'), checkPort('API_PORT')]);
   if (!stop.signal.aborted) {
     const stopping = new Promise((done) => stop.signal.addEventListener('abort', done, { once: true }));
-    track(startService(env.API_PORT, env, { isolated: true }));
-    track(spawn(process.execPath, [resolve(root, 'node_modules/vite/bin/vite.js'), '--host', host], {
-      cwd: root, env, stdio: 'inherit', detached: true, windowsHide: true,
-    }));
-    console.log('CogniRogue 开发模式');
+    const options = { cwd: root, env, stdio: 'inherit', detached: !windows, windowsHide: true };
+    track(spawn('uv', ['run', '--locked', 'python', '-m', 'server.desktop'], options));
+    track(spawn(process.execPath, [resolve(root, 'node_modules/vite/bin/vite.js'), '--host', host], options));
+    console.log('CogniRogue 开发模式（服务启动中）');
     console.log(`  游戏  http://${host}:${env.WEB_PORT}/`);
     console.log(`  API   http://${host}:${env.API_PORT}/`);
     await stopping;

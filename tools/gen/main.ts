@@ -1,6 +1,6 @@
 import { isDocumentTopic } from '../../src/core/model/study';
 /** 出题命令入口：解析参数、选择计划、断点恢复，最后统一提交题库和记忆。
- * npm run gen -- --src=book.md --out=packs/gen.md
+ * npm run tool -- gen --src=book.md --out=packs/gen.md
  * 模型密钥只从环境读取，不接受命令行参数。
  */
 import { existsSync, readFileSync, unlinkSync } from 'node:fs';
@@ -41,7 +41,7 @@ interface Opts {
   memory: string;
   sections: string;
   feedback?: string;
-  /** 划分计划 json（`npm run plan` 的产物）。给了就不再看标题层级。 */
+  /** 划分计划 json（`npm run tool -- plan` 的产物）。给了就不再看标题层级。 */
   plan?: string;
   /** 只生成划分计划中的一个主题（从 0 开始）。 */
   topic?: number;
@@ -59,7 +59,7 @@ function parseArgs(argv: string[]): Opts | null {
   const flags = new Set(['dry-run']);
   const { val, on, num } = parseOptions(argv, known, flags);
   if (!val.src) {
-    console.log('用法：npm run gen -- --src=<源文档.md> [--out=packs/gen.md] [--depth=2] [--per=6]\n' +
+    console.log('用法：npm run tool -- gen --src=<源文档.md> [--out=packs/gen.md] [--depth=2] [--per=6]\n' +
       '       [--budget=6000] [--memory=gen/memory] [--feedback=<导出的错题.json>] [--dry-run]');
     return null;
   }
@@ -130,7 +130,7 @@ function prepareInput(opts: Opts) {
   }
   if (!jobs.length) {
     console.error(opts.plan
-      ? '✗ 计划里一节都没有。先跑 `npm run plan` 看看切分结果。'
+      ? '✗ 计划里一节都没有。先跑 `npm run tool -- plan` 看看切分结果。'
       : `✗ 源文档里没有第 ${opts.depth} 级标题，切不出主题。先看看目录：\n${tocPreview(loadSource())}`);
     process.exitCode = 1;
     return;
@@ -324,7 +324,7 @@ function commitGeneration(opts: Opts, { jobs, plan }: GenerationInput, stage: St
     const orphanAll = results.reduce((n, t) => n + (t.feedback?.orphan ?? 0), 0);
     console.log(`  记忆并进 ${mergedAll} 个概念${orphanAll ? `，${orphanAll} 个 qid 没有对应概念` : ''}`);
   }
-  console.log('  下一步：看 diff（git diff ' + opts.out + '），跑 npm run verify，满意了再提交。');
+  console.log('  下一步：看 diff（git diff ' + opts.out + '），跑 npm test，满意了再提交。');
   console.log('@@progress ' + JSON.stringify({ phase: 'complete', completed: jobs.length, total: jobs.length,
     label: newCount ? '文件已完整写入' : '本轮未新增题目', written: newCount }));
 }

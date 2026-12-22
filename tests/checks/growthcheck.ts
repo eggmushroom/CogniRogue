@@ -19,7 +19,7 @@ Object.defineProperty(globalThis, 'localStorage', { value: {
   removeItem: (key: string) => { store.delete(key); },
 } });
 setScheduler((_, fn) => fn());
-loadQuestionBank(readFileSync(new URL('../packs/words.md', import.meta.url), 'utf8'));
+loadQuestionBank(readFileSync('packs/words.md', 'utf8'));
 const [first, second] = GROWTH_TIERS;
 const [firstId, ...firstOthers] = first.ids;
 const event = EVENTS.find(ev => ev.id === 'index-cards')!;

@@ -22,9 +22,10 @@ export default defineConfig({
   server: {
     port: Number(process.env.WEB_PORT ?? 5178),
     strictPort: true,
-    // 开发时把 /api 转给本机题库服务（uv run uvicorn server.app:app）。浏览器只认一个来源，
+    // 开发时把 /api 转给本机题库服务。浏览器只认一个来源，
     // 前端那边也就只剩一个地址要算 —— 见 core/library/remote.ts 的 setServiceBase。
-    proxy: { '/api': `http://127.0.0.1:${process.env.API_PORT ?? 7778}` },
+    // 保留浏览器发出的 Host，供本机 API 校验同源请求。
+    proxy: { '/api': { target: `http://127.0.0.1:${process.env.API_PORT ?? 7778}`, changeOrigin: false } },
     // 这个仓库的 .cache 里有十万级缓存文件（esbuild 临时件、uv 缓存、验收产物），
     // chokidar 在 Windows 上逐目录挂 fs.watch 会把事件循环占满，开发服务连
     // index.html 都不再响应。源码不依赖这些目录，直接从监听里排掉。

@@ -1,6 +1,6 @@
 /**
  * 用全局模型运行固定的 10 道正反例回归集。
- * 运行：npm run reviewcheck（与出题共用 GEN_* 配置）。
+ * 运行：npm run tool -- reviewcheck（与出题共用 GEN_* 配置）。
  * 这是联网评估，不纳入默认离线 verify。
  */
 import { configFromEnv, openAiLlm } from './llm';

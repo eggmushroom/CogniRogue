@@ -1,7 +1,7 @@
 /**
- * 文档 → 划分计划（JSON）。`npm run plan -- --src=doc.md --out=plan.json`
+ * 文档 → 划分计划（JSON）。`npm run tool -- plan --src=doc.md --out=plan.json`
  *
- * 这是「从文档建题库」的第一步，服务端起它、把结果给玩家确认，再起 `npm run gen --plan=…`。
+ * 这是「从文档建题库」的第一步，服务端起它、把结果给玩家确认，再起 `npm run tool -- gen --plan=…`。
  * 它自己不写题库：切错了只影响一份 json，不会污染 `packs/`。
  *
  *   --mode=auto     优先按可用标题层级切分，否则按段落装箱（默认，不调用模型）
@@ -48,7 +48,7 @@ interface Opts {
   document?: string;
 }
 
-const USAGE = `用法：npm run plan -- --src=<文档.md> [--out=plan.json] [--mode=auto|toc|fixed|agentic]
+const USAGE = `用法：npm run tool -- plan --src=<文档.md> [--out=plan.json] [--mode=auto|toc|fixed|agentic]
         [--depth=${PLAN_DEPTH}] [--size=${PLAN_SIZE}] [--window=${AGENTIC_WINDOW}] [--overlap=${AGENTIC_OVERLAP_CHARS}] [--name=显示名] [--no-merge] [--no-summaries]`;
 
 /** 白名单解析：认不出的参数直接退出，不许静默忽略。 */

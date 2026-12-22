@@ -12,7 +12,7 @@ dist/
 /.env
 /.env.*
 !/.env.example
-# 语料是中间物：清单进仓库，PDF 与抽出来的 markdown 由 `npm run sources` 重新生成
+# 语料是中间物：清单进仓库，PDF 与抽出来的 markdown 由 `npm run tool -- sources` 重新生成
 data/sources/*.pdf
 data/sources/*.md
 !data/sources/SOURCES.md

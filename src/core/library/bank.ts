@@ -165,7 +165,7 @@ export interface BankRow {
   on: boolean;
   /** 随程序走的英语题库不可删除。 */
   builtin: boolean;
-  /** 由本机服务提供（`npm start`）：切它要等一次网络往返。 */
+  /** 由本机服务提供：切它要等一次网络往返。 */
   remote?: boolean;
 }
 

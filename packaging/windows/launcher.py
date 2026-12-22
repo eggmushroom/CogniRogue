@@ -37,7 +37,7 @@ def main() -> int:
         raise RuntimeError('缺少 Microsoft Visual C++ v14 x64 运行库，请按 README.txt 的链接安装。') from exc
     import pymupdf  # noqa: F401 — verify the bundled PDF engine before opening the game.
     from server.desktop import run
-    return run(data, PORT, no_browser=True)
+    return run(data, PORT)
 
 
 if __name__ == '__main__':

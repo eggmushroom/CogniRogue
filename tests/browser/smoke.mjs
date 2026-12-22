@@ -1,4 +1,4 @@
-/** npm run smoke [-- <case> ...] · npm run test:browser · npm run smoke -- --list */
+/** npm run smoke [-- <case> ...] · npm run smoke -- --all · npm run smoke -- --list */
 import { readdirSync } from 'node:fs';
 import { after, before, test } from 'node:test';
 import { launch } from './fixture.mjs';

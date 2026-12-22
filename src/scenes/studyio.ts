@@ -3,7 +3,7 @@ import { studySnapshot } from '../core/library';
 /**
  * 把章节记忆导出成一份 JSON 文件。
  *
- * 离线生成器可通过 `npm run gen -- --feedback=...` 读取这份快照。
+ * 离线生成器可通过 `npm run tool -- gen --feedback=...` 读取这份快照。
  * 导出使用本地 data URL，不访问网络。
  *
  * 不用 `createObjectURL` + `setTimeout(revoke)`：那是第二套时钟
