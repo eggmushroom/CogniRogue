@@ -30,27 +30,54 @@ function Test-GamePort {
     finally { $client.Dispose() }
 }
 if (Test-GamePort) { throw 'Port 17777 already in use' }
-# Point WebView2 at an empty runtime folder without changing the installed runtime.
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
-$start.EnvironmentVariables['WEBVIEW2_BROWSER_EXECUTABLE_FOLDER'] = $work
+# Read the actual Win32 MessageBox even when the runner has no UI Automation tree.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class GameDialog {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string type, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr size,
+        StringBuilder text, uint flags, uint timeout, out IntPtr result);
+
+    public static string Message(IntPtr window) {
+        var child = IntPtr.Zero;
+        var text = new StringBuilder(2048);
+        while ((child = FindWindowEx(window, child, "Static", null)) != IntPtr.Zero) {
+            IntPtr length;
+            // WM_GETTEXT with SMTO_ABORTIFHUNG, bounded even if the launcher hangs.
+            if (SendMessageTimeout(child, 0x000D, (IntPtr)text.Capacity, text, 2, 500, out length)
+                    != IntPtr.Zero && length != IntPtr.Zero) return text.ToString();
+        }
+        return "";
+    }
+}
+'@
 function Test-LaunchWarning([string]$pattern) {
     $probe = [Diagnostics.Process]::Start($start)
+    $message = ''
     try {
         for ($i=0; $i -lt 100; $i++) {
             Start-Sleep -Milliseconds 200
             $probe.Refresh()
+            if ($probe.HasExited) { throw "Exit $($probe.ExitCode) before warning: $pattern" }
             if (!$probe.MainWindowHandle.ToInt64()) { continue }
-            $dialog = [Windows.Automation.AutomationElement]::FromHandle($probe.MainWindowHandle)
-            $labels = $dialog.FindAll([Windows.Automation.TreeScope]::Children, [Windows.Automation.Condition]::TrueCondition)
-            if (($labels | ForEach-Object { $_.Current.Name }) -match $pattern) { break }
+            $message = [GameDialog]::Message($probe.MainWindowHandle)
+            if ($message -match $pattern) { break }
         }
-        if ($i -eq 100 -or (Test-GamePort)) { throw "Warning missing or service still running: $pattern" }
+        if ($i -eq 100) {
+            throw "Missing warning '$pattern' (window=$($probe.MainWindowHandle), text=$message, port open=$(Test-GamePort))"
+        }
+        if (Test-GamePort) { throw "Service still running after warning: $pattern" }
         Write-Output "Warning OK: $pattern"
     } finally {
         if (!$probe.HasExited) { $probe.Kill(); $probe.WaitForExit() }
     }
 }
+# Point WebView2 at an empty runtime folder without changing the installed runtime.
+$start.EnvironmentVariables['WEBVIEW2_BROWSER_EXECUTABLE_FOLDER'] = $work
 try {
     Test-LaunchWarning 'WebView2 Runtime'
 } finally {
