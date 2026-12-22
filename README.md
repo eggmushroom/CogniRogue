@@ -36,7 +36,7 @@ cd CogniRogue
 | Windows x64 | 双击 `Start-CogniRogue.cmd`，或在 PowerShell 运行 `.\Start-CogniRogue.cmd`。启动脚本会按需下载工具。 |
 | macOS / Linux | 安装 Node.js 22+ 和 uv，然后运行 `npm start`。 |
 
-默认使用本机的 Chrome、Edge 或 Chromium 打开独立窗口，关闭窗口即停止本地服务。想沿用旧浏览器的存档，或未能打开窗口？请看[手动启动与存档](docs/player-guide.md#手动启动与存档)。
+Windows 完整版使用应用内 WebView2 窗口，不需要启动 Chrome/Edge；需安装 WebView2 Runtime。macOS/Linux 源码启动仍使用本机 Chrome、Edge 或 Chromium。关闭窗口会停止本地服务。旧浏览器进度不会自动迁移，详见[手动启动与存档](docs/player-guide.md#手动启动与存档)。
 
 ## 选择玩法
 
@@ -65,7 +65,7 @@ npm run dev
 
 开发页面默认位于 `http://127.0.0.1:5178/`，API 使用端口 `7778`，数据单独保存在 `.cache/development/`。按 `Ctrl+C` 停止开发服务。
 
-- [测试与构建](tests/README.md) · [战斗渲染](docs/battle-rendering.md) · [本地启动与就绪检查](AGENTS.md)
+- [开发者与 Agent 指南](docs/development-guide.md) · [测试与构建](tests/README.md) · [战斗渲染](docs/battle-rendering.md) · [本地启动与就绪检查](AGENTS.md)
 - 欢迎通过 [Issues](https://github.com/eggmushroom/CogniRogue/issues) 反馈问题。请附上版本、系统、运行方式和复现步骤，勿上传密钥、私人文档或未经检查的任务日志。
 - 提交改动前运行 `npm test`。涉及界面或交互时，再运行 `npm run smoke` 验证玩家流程。
 

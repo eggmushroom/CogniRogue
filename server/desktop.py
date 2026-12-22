@@ -64,7 +64,7 @@ def verify(url: str) -> None:
             raise RuntimeError('缺少内置英语题库。')
 
 
-def serve(data: Path, listener: socket.socket, executable: str | None) -> None:
+def serve(data: Path, listener: socket.socket, executable: str | None, embedded: bool = False) -> None:
     import uvicorn
     from starlette.middleware.trustedhost import TrustedHostMiddleware
     from starlette.responses import PlainTextResponse
@@ -121,6 +121,44 @@ def serve(data: Path, listener: socket.socket, executable: str | None) -> None:
     config = uvicorn.Config(app, host=HOST, port=port, workers=1, access_log=False, proxy_headers=False,
                             lifespan='on', ws='none', **({'log_config': None} if DESKTOP else {}))
     server = GameServer(config)
+    if embedded:
+        import threading
+        import time
+        import webview
+
+        failures = []
+
+        def run_server():
+            try:
+                server.run(sockets=[listener])
+            except BaseException as exc:
+                failures.append(exc)
+
+        worker = threading.Thread(target=run_server, name='CogniRogue API', daemon=True)
+        worker.start()
+        try:
+            deadline = time.monotonic() + 15
+            while not server.started and worker.is_alive() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            if not server.started:
+                raise RuntimeError('本地服务未能启动。')
+            verify(url)
+            webview.create_window('CogniRogue', url + '/', width=1280, height=800, min_size=(960, 600))
+            print(f'CogniRogue: {url}/  (关闭游戏窗口退出)', flush=True)
+            webview.start(private_mode=False, storage_path=str(data / 'webview'), debug=False)
+        finally:
+            server.should_exit = True
+            worker.join(timeout=10)
+            if worker.is_alive():
+                server.force_exit = True
+                worker.join(timeout=5)
+            if worker.is_alive():
+                raise RuntimeError('本地服务未能在关闭窗口后退出。')
+        if failures:
+            raise RuntimeError(f'本地服务异常退出：{failures[0]}') from failures[0]
+        if not server.started:
+            raise RuntimeError('本地服务未能启动。')
+        return
     try:
         server.run(sockets=[listener])
     finally:
@@ -137,7 +175,7 @@ def serve(data: Path, listener: socket.socket, executable: str | None) -> None:
         raise RuntimeError('本地服务未能启动。')
 
 
-def run(data: Path, port: int, no_browser: bool, check_only: bool = False) -> int:
+def run(data: Path, port: int, no_browser: bool, check_only: bool = False, embedded: bool = False) -> int:
     data.mkdir(parents=True, exist_ok=True)
     with (data / 'instance.lock').open('a+b') as guard:
         if not claim(guard):
@@ -154,7 +192,7 @@ def run(data: Path, port: int, no_browser: bool, check_only: bool = False) -> in
                 listener.bind((HOST, port))
             except OSError as exc:
                 raise RuntimeError(f'无法使用本机端口 {port}：{exc}') from exc
-            serve(data, listener, None if no_browser else browser())
+            serve(data, listener, None if no_browser or embedded else browser(), embedded)
     return 0
 
 

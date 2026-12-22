@@ -9,8 +9,38 @@ permissions:
   contents: read
 
 jobs:
+  windows-package:
+    if: github.event.created
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          python-version: '3.12'
+      - run: npm ci
+      - run: npm run package:windows
+      - run: npm run packagecheck:windows
+      - name: Create draft release with Windows package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$env:GITHUB_REF_NAME" release/CogniRogue-Windows-x64.zip `
+            --draft --verify-tag --title "CogniRogue $env:GITHUB_REF_NAME" `
+            --generate-notes `
+            --notes 'Windows 完整版无需系统 Python/Node.js，使用 WebView2 窗口。离线 HTML 稍后添加。'
+
   offline-release:
     if: github.event.created
+    needs: windows-package
     runs-on: ubuntu-latest
     timeout-minutes: 12
     permissions:
@@ -26,17 +56,13 @@ jobs:
       - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
           python-version: '3.12'
-          # Project scripts use their own uv cache directory.
           enable-cache: false
       - run: npm ci
       - run: npm run verify
       - run: npm run build:offline
-      - name: Attach offline game to a release draft
+      - name: Attach offline game to release draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp dist-offline/index.html dist-offline/CogniRogue.html
-          gh release create "$GITHUB_REF_NAME" dist-offline/CogniRogue.html \
-            --draft --verify-tag --title "CogniRogue $GITHUB_REF_NAME" \
-            --generate-notes \
-            --notes '下载 Assets 中的 CogniRogue.html，用浏览器打开即可离线玩内置英语题库。无需安装或配置模型。'
+          gh release upload "$GITHUB_REF_NAME" dist-offline/CogniRogue.html

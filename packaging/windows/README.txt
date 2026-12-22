@@ -1,7 +1,7 @@
 CogniRogue — Windows x64 完整版
 
 1. 完整解压 ZIP（不要直接在压缩包里运行）。
-2. 双击 Start-CogniRogue.cmd，会使用已安装的 Edge 或 Chrome 打开独立游戏窗口。
+2. 双击 Start-CogniRogue.cmd，在应用自己的 WebView2 窗口中运行（不启动 Edge/Chrome 浏览器）。需要 Microsoft Edge WebView2 Runtime。
 3. 从 PDF、Markdown 或纯文本文档建题库 无需另装 Python、Node.js 或 uv。
    使用模型分章或生成题目之前，在「设置 → 全局模型」填写自己的模型配置；
    只有模型相关操作需要访问你配置的模型接口。
@@ -13,7 +13,7 @@ CogniRogue — Windows x64 完整版
 本机地址：http://127.0.0.1:17777/
 数据和启动日志：%LOCALAPPDATA%\CogniRogue
 升级时先退出，再把新版解压到新目录运行；题库、文档和答题记录不在解压目录里。
-独立窗口数据保存在数据目录的 window 子目录，不自动复制原浏览器存档。
+应用窗口数据保存在数据目录的 webview 子目录；浏览器 localStorage/IndexedDB 旧存档尚不能自动迁移。
 要继续使用原浏览器，请运行 Start-CogniRogue.cmd --no-browser，手动访问本机地址，按 Ctrl+C 退出。
 源码运行产生的数据不会被自动迁移到这个目录。
 
