@@ -1,3 +1,4 @@
+import { pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -18,4 +19,9 @@ export function startService(port = '7777', env = process.env, { isolated = fals
     detached: isolated,
     windowsHide: true,
   });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const child = startService(process.env.PORT ?? '7777');
+  child.on('exit', (code, signal) => process.exit(code ?? (signal ? 1 : 0)));
 }

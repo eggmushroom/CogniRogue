@@ -1,7 +1,7 @@
 /** 只清点行为测试中的机制引用，不把文案检查或浏览器脚本当成运行时覆盖率。 */
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { POWERS, PACK, BASICS } from '../src/core';
+import { POWERS, PACK, BASICS } from '../../src/core';
 
 const dir = 'tests/rules';
 const suites = readdirSync(dir).filter(f => f.endsWith('.test.ts') && f !== 'copy.test.ts').map(file => {

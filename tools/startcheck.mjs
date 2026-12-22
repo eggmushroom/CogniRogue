@@ -94,5 +94,6 @@ try {
     }
     await exited;
   }
-  rmSync(store, { recursive: true, force: true, maxRetries: 3 });
+  // Windows can hold the child's files briefly after taskkill returns.
+  rmSync(store, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
 }

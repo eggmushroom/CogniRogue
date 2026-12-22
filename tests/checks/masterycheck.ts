@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
-import { G } from '../src/core/infra/state';
-import { backToTitle, startStudy } from '../src/core/journey/run';
-import { resumeRun } from '../src/core/journey/save';
-import { initBank, sourceBank, useBank } from '../src/core/library/bank';
-import { questionId } from '../src/core/library/parse';
-import { setServiceBase } from '../src/core/library/remote';
-import { bankProgress, isRetired, neverAnswered, practiceRows, studyTopicLabel, studyTurn } from '../src/core/library/stage';
-import { clearQuestionMemory, initStudyMemory, pendingAnswerEvents, questionProgress, recordAnswer, rightCount, studySnapshot, wrongCount } from '../src/core/library/stagemem';
-import { hasMastered } from '../src/core/library/draw';
-import cycles from '../tests/fixtures/study-cycles.json';
+import { G } from '../../src/core/infra/state';
+import { backToTitle, startStudy } from '../../src/core/journey/run';
+import { resumeRun } from '../../src/core/journey/save';
+import { initBank, sourceBank, useBank } from '../../src/core/library/bank';
+import { questionId } from '../../src/core/library/parse';
+import { setServiceBase } from '../../src/core/library/remote';
+import { bankProgress, isRetired, neverAnswered, practiceRows, studyTopicLabel, studyTurn } from '../../src/core/library/stage';
+import { clearQuestionMemory, initStudyMemory, pendingAnswerEvents, questionProgress, recordAnswer, rightCount, studySnapshot, wrongCount } from '../../src/core/library/stagemem';
+import { hasMastered } from '../../src/core/library/draw';
+import cycles from '../fixtures/study-cycles.json';
 
 const saved = new Map<string, string>();
 Object.defineProperty(globalThis, 'localStorage', { value: {

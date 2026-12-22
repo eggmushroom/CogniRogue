@@ -6,11 +6,11 @@ import {
   initStudyMemory, isGrowthCard, loadQuestionBank, openReward, openShop, panelOf, questionProgress,
   recordAnswer, requestReturnHome, resetStageMemory, resumeRun, resolveCard, rulesStatic, saveRun, setScheduler,
   startEndlessTest, startRun, startStudy, takeCard,
-} from '../src/core';
-import { EMPTY_LINK } from '../src/core/combat/link';
-import { planCardStrike } from '../src/core/combat/strike';
-import { growthXp, PROGRESS_KEY, resetGrowthCache } from '../src/core/infra/progress';
-import { settleBattleGrowth } from '../src/core/journey/growth';
+} from '../../src/core';
+import { EMPTY_LINK } from '../../src/core/combat/link';
+import { planCardStrike } from '../../src/core/combat/strike';
+import { growthXp, PROGRESS_KEY, resetGrowthCache } from '../../src/core/infra/progress';
+import { settleBattleGrowth } from '../../src/core/journey/growth';
 
 const store = new Map<string, string>([[PROGRESS_KEY, '{invalid']]);
 Object.defineProperty(globalThis, 'localStorage', { value: {

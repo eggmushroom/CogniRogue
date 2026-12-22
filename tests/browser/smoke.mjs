@@ -1,11 +1,11 @@
 /** npm run smoke [-- <case> ...] · npm run test:browser · npm run smoke -- --list */
 import { readdirSync } from 'node:fs';
 import { after, before, test } from 'node:test';
-import { launch } from '../tests/browser/fixture.mjs';
-import { journeys } from '../tests/browser/journeys.mjs';
-import { regression } from '../tests/browser/regression.mjs';
+import { launch } from './fixture.mjs';
+import { journeys } from './journeys.mjs';
+import { regression } from './regression.mjs';
 
-const folder = new URL('../tests/browser/regression/', import.meta.url);
+const folder = new URL('./regression/', import.meta.url);
 const cases = new Map(Object.entries(journeys));
 for (const file of readdirSync(folder).filter(f => f.endsWith('.mjs')).sort()) {
   const name = file.slice(0, -4);
