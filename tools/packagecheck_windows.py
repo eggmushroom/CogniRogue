@@ -115,12 +115,11 @@ def main():
         scratch = Path(directory)
         unpack = scratch / "解压 目录"
         package.extractall(unpack)
-        bundle = unpack / "CogniRogue"
-        embedded_probe = subprocess.run([
-            str(bundle / "runtime" / "python" / "python.exe"), "-I", "-c",
-            "import inspect, webview; assert {'private_mode', 'storage_path'} <= set(inspect.signature(webview.start).parameters)",
-        ], cwd=scratch, env=clean_env(scratch / "probe-profile"), capture_output=True, text=True)
-        assert embedded_probe.returncode == 0, embedded_probe.stderr
+        assert (unpack / "CogniRogue/CogniRogue.exe").is_file()
+        bundle = unpack / "CogniRogue/resources"
+        for name in ('WebView2Loader.dll', 'Microsoft.Web.WebView2.Core.dll',
+                     'Microsoft.Web.WebView2.WinForms.dll', 'CogniRogue.html'):
+            assert (bundle.parent / name).stat().st_size > 0, name
         address = f"http://127.0.0.1:{gateway.server_port}/v1"
         profile = scratch / "测试 用户数据"
         env = clean_env(profile)

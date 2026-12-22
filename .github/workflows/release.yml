@@ -29,6 +29,9 @@ jobs:
       - run: npm ci
       - run: npm run package:windows
       - run: npm run packagecheck:windows
+      - name: Verify desktop launcher
+        if: runner.os == 'Windows'
+        run: npm run windowcheck:windows
       - name: Create draft release with Windows package
         env:
           GH_TOKEN: ${{ github.token }}

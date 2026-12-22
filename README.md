@@ -16,6 +16,8 @@
 
 ## 快速启动
 
+**Windows x64 免安装完整版**：如果发布页提供 `CogniRogue-Windows-x64.zip`，请完整解压，双击 `CogniRogue.exe`，保留同级 DLL 和 `resources` 文件夹。需要 WebView2 Runtime 和 Visual C++ v14 x64 运行库。关闭游戏窗口即可退出。
+
 **想先玩一局？** 下载上方的 `CogniRogue.html`，直接用浏览器打开，选择「开始游戏 → 学习」。内置英语题库有 5 个主题、400 道题。下载后可离线游玩，无需安装或配置模型。若直链无法下载，可在[正式发布页](https://github.com/eggmushroom/CogniRogue/releases/latest)的 **Assets** 中找到同名文件。
 
 **想用自己的教材？** 运行源码版。它包含离线版的玩法，还能管理题库、导入 PDF、Markdown 或纯文本，按章节生成练习。只有模型分章、出题和审核等功能需要配置模型。

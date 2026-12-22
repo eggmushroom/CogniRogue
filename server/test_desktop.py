@@ -3,9 +3,6 @@ from io import StringIO
 import os
 from pathlib import Path
 import tempfile
-import threading
-import time
-import types
 import unittest
 from unittest.mock import Mock, patch
 
@@ -34,37 +31,6 @@ class DesktopTests(unittest.TestCase):
             with patch.object(desktop, 'serve') as serve:
                 self.assertEqual(desktop.run(data, 0, True), 0)
                 self.assertIsNone(serve.call_args.args[2])
-
-    def test_embedded_window_uses_persistent_data_and_stops_server_when_closed(self):
-        calls = {}
-
-        class FakeServer:
-            def __init__(self, config):
-                self.started = False
-                self.should_exit = False
-                self.force_exit = False
-
-            def run(self, sockets):
-                self.started = True
-                while not self.should_exit and not self.force_exit:
-                    time.sleep(0.001)
-
-        class FakeWindow:
-            pass
-
-        fake_webview = types.SimpleNamespace(
-            create_window=lambda *args, **kwargs: calls.update(window=(args, kwargs)) or FakeWindow(),
-            start=lambda **kwargs: calls.update(start=kwargs),
-        )
-        fake_uvicorn = types.SimpleNamespace(Config=lambda *args, **kwargs: object(), Server=FakeServer)
-        data = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        listener = types.SimpleNamespace(getsockname=lambda: ('127.0.0.1', 17777))
-        with patch.dict('sys.modules', {'webview': fake_webview, 'uvicorn': fake_uvicorn}), \
-             patch.object(desktop, 'verify'):
-            desktop.serve(data, listener, None, embedded=True)
-        self.assertEqual(calls['window'][0][0], 'CogniRogue')
-        self.assertEqual(calls['start']['storage_path'], str(data / 'webview'))
-        self.assertFalse(calls['start']['private_mode'])
 
     def test_shutdown_does_not_dispatch_next_job_or_leave_a_worker(self):
         process, thread = Mock(), Mock()

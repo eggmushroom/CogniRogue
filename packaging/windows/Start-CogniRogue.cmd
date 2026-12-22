@@ -6,8 +6,8 @@ if not exist "%~dp0runtime\python\python.exe" (
     pause
     exit /b 1
 )
-if "%~1"=="" if exist "%~dp0runtime\python\pythonw.exe" (
-    start "" "%~dp0runtime\python\pythonw.exe" -I -B -X utf8 "%~dp0launcher.py"
+if "%~1"=="" (
+    start "" "%~dp0..\CogniRogue.exe"
     exit /b 0
 )
 "%~dp0runtime\python\python.exe" -I -B -X utf8 "%~dp0launcher.py" %*
