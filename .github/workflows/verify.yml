@@ -34,6 +34,11 @@ jobs:
         if: runner.os == 'Linux'
         run: npm run smoke
       - if: runner.os == 'Windows'
+        run: npm run build:offline
+      - if: runner.os == 'Windows'
         run: uv run --cache-dir .cache/uv --frozen python -m tools.package_windows
       - if: runner.os == 'Windows'
         run: npm run packagecheck:windows
+      - name: Verify desktop launcher
+        if: runner.os == 'Windows'
+        run: npm run windowcheck:windows

@@ -92,7 +92,7 @@ def running(bundle, scratch, env):
                 return {}
 
         eventually(probe, lambda health: health.get("desktop") is True)
-        yield
+        yield process
     finally:
         if process.poll() is None:
             process.terminate()
@@ -115,7 +115,11 @@ def main():
         scratch = Path(directory)
         unpack = scratch / "解压 目录"
         package.extractall(unpack)
-        bundle = unpack / "CogniRogue"
+        assert (unpack / "CogniRogue/CogniRogue.exe").is_file()
+        bundle = unpack / "CogniRogue/resources"
+        for name in ('WebView2Loader.dll', 'Microsoft.Web.WebView2.Core.dll',
+                     'Microsoft.Web.WebView2.WinForms.dll', 'CogniRogue.html'):
+            assert (bundle.parent / name).stat().st_size > 0, name
         address = f"http://127.0.0.1:{gateway.server_port}/v1"
         profile = scratch / "测试 用户数据"
         env = clean_env(profile)
@@ -127,7 +131,7 @@ def main():
                                     capture_output=True, encoding="utf-8")
             assert result.returncode == 1 and "17777" in result.stderr, result
 
-        with running(bundle, scratch, env):
+        with running(bundle, scratch, env) as process:
             assert b"CogniRogue" in request("/")
             assert any(row["id"] == "words" for row in request("/api/banks"))
             second = subprocess.run([env["COMSPEC"], "/d", "/c", "Start-CogniRogue.cmd", "--no-browser"],
@@ -162,6 +166,9 @@ def main():
                 {"id": "packagecheck-1", "type": "answer", "topic": topic_id, "qid": qid,
                  "runId": "run-packagecheck", "right": True, "choice": 1},
             ]})["written"] == 1
+            # Simulate an OS-level app termination after durable writes, not a clean shutdown.
+            process.terminate()
+            process.wait(timeout=8)
 
         with running(bundle, scratch, env):
             assert request(f"/api/banks/{doc_id}").decode("utf-8") == bank
@@ -170,7 +177,7 @@ def main():
             rows = request(f"/api/answers/runs/{doc_id}/run-packagecheck")
             assert len(rows) == 1 and rows[0]["right"] is True, rows
         assert not (bundle / "data").exists()
-    print("Windows ZIP verified: no tools on PATH, PDF -> plan -> generated bank, persisted data after restart.")
+    print("Windows ZIP verified: no tools on PATH, PDF -> plan -> generated bank, persisted data after forced process termination.")
 
 
 class GatewayServer:

@@ -109,6 +109,15 @@ def serve(data: Path, listener: socket.socket, executable: str | None) -> None:
             except Exception as exc:
                 self.failure = exc
                 return
+            if DESKTOP and os.environ.get("COG_WINDOW_PIPE") == "1":
+                # The launcher owns the pipe. EOF also covers a crashed GUI.
+                import threading
+
+                def watch_window():
+                    sys.stdin.buffer.read(1)
+                    self.should_exit = True
+
+                threading.Thread(target=watch_window, daemon=True).start()
             await super().main_loop()
 
         async def on_tick(self, counter):
@@ -153,7 +162,7 @@ def run(data: Path, port: int, no_browser: bool, check_only: bool = False) -> in
             try:
                 listener.bind((HOST, port))
             except OSError as exc:
-                raise RuntimeError(f'无法使用本机端口 {port}：{exc}') from exc
+                raise RuntimeError(f'本机端口 {port} 不可用，请先关闭已启动的游戏服务或检查端口占用。{exc}') from exc
             serve(data, listener, None if no_browser else browser())
     return 0
 

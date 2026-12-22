@@ -82,7 +82,7 @@ try {
   busy.stderr.setEncoding('utf8').on('data', (chunk) => { error += chunk; });
   const [code] = await once(busy, 'close');
   assert.equal(code, 1);
-  assert.match(error, /already in use/);
+  assert.match(error, /already in use|Only one usage|无法使用本机端口|本机端口.*不可用/i);
   console.log('Source launch verified: built game + local API, duplicate launch and occupied port.');
 } finally {
   if (app.pid && app.exitCode === null && app.signalCode === null) {

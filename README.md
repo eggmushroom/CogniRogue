@@ -16,6 +16,8 @@
 
 ## 快速启动
 
+**Windows x64 免安装完整版**：如果发布页提供 `CogniRogue-Windows-x64.zip`，请完整解压，双击 `CogniRogue.exe`，保留同级 DLL 和 `resources` 文件夹。需要 WebView2 Runtime 和 Visual C++ v14 x64 运行库。关闭游戏窗口即可退出。
+
 **想先玩一局？** 下载上方的 `CogniRogue.html`，直接用浏览器打开，选择「开始游戏 → 学习」。内置英语题库有 5 个主题、400 道题。下载后可离线游玩，无需安装或配置模型。若直链无法下载，可在[正式发布页](https://github.com/eggmushroom/CogniRogue/releases/latest)的 **Assets** 中找到同名文件。
 
 **想用自己的教材？** 运行源码版。它包含离线版的玩法，还能管理题库、导入 PDF、Markdown 或纯文本，按章节生成练习。只有模型分章、出题和审核等功能需要配置模型。
@@ -36,7 +38,7 @@ cd CogniRogue
 | Windows x64 | 双击 `Start-CogniRogue.cmd`，或在 PowerShell 运行 `.\Start-CogniRogue.cmd`。启动脚本会按需下载工具。 |
 | macOS / Linux | 安装 Node.js 22+ 和 uv，然后运行 `npm start`。 |
 
-默认使用本机的 Chrome、Edge 或 Chromium 打开独立窗口，关闭窗口即停止本地服务。想沿用旧浏览器的存档，或未能打开窗口？请看[手动启动与存档](docs/player-guide.md#手动启动与存档)。
+Windows 完整版使用应用内 WebView2 窗口，不需要启动 Chrome/Edge；需安装 WebView2 Runtime。macOS/Linux 源码启动仍使用本机 Chrome、Edge 或 Chromium。关闭窗口会停止本地服务。旧浏览器进度不会自动迁移，详见[手动启动与存档](docs/player-guide.md#手动启动与存档)。
 
 ## 选择玩法
 
@@ -65,7 +67,7 @@ npm run dev
 
 开发页面默认位于 `http://127.0.0.1:5178/`，API 使用端口 `7778`，数据单独保存在 `.cache/development/`。按 `Ctrl+C` 停止开发服务。
 
-- [测试与构建](tests/README.md) · [战斗渲染](docs/battle-rendering.md) · [本地启动与就绪检查](AGENTS.md)
+- [开发者与 Agent 指南](docs/development-guide.md) · [测试与构建](tests/README.md) · [战斗渲染](docs/battle-rendering.md) · [本地启动与就绪检查](AGENTS.md)
 - 欢迎通过 [Issues](https://github.com/eggmushroom/CogniRogue/issues) 反馈问题。请附上版本、系统、运行方式和复现步骤，勿上传密钥、私人文档或未经检查的任务日志。
 - 提交改动前运行 `npm test`。涉及界面或交互时，再运行 `npm run smoke` 验证玩家流程。
 

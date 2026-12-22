@@ -86,8 +86,8 @@ async function preparePython() {
   }
 
   // Do not depend on renaming a shared wheel-cache directory on Windows.
-  // uv validates the project lock and chooses Python; pip verifies the
-  // exported hashes and installs those exact wheels into this checkout.
+  // uv validates the project lock and installs the exact hashed wheels or
+  // source archives. Some Windows-only dependencies publish only an sdist.
   const marker = resolve(projectEnv, '.cognirogue-python-lock');
   const fingerprint = createHash('sha256')
     .update(readFileSync(resolve(root, 'pyproject.toml')))
@@ -103,9 +103,8 @@ async function preparePython() {
   await run('uv export (install uv first if it is missing)', 'uv',
     ['export', '--locked', '--no-dev', '--no-emit-project', '--quiet', '--output-file', requirements], installEnv);
   if (!existsSync(python)) await run('uv venv', 'uv', ['venv', '--allow-existing', ...pythonArgs, projectEnv], installEnv);
-  await run('ensurepip', python, ['-m', 'ensurepip', '--upgrade'], installEnv);
-  await run('pip install', python, [
-    '-m', 'pip', 'install', '--disable-pip-version-check', '--require-hashes', '--only-binary=:all:',
+  await run('uv pip install', 'uv', [
+    'pip', 'install', '--python', python, '--require-hashes', '--no-deps', '--link-mode', 'copy',
     '-r', requirements,
   ], installEnv);
   writeFileSync(marker, fingerprint);

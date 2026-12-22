@@ -1,5 +1,11 @@
 # 更新日志
 
+## 0.6.0（未发布）
+
+- Windows x64 完整解压后双击 CogniRogue.exe 启动，内置 Python 和 Node.js，使用系统 WebView2 和 Visual C++ v14 x64 运行库。
+- 关闭窗口时停止服务，重复启动时返回已有窗口。服务意外退出时提供提示。
+- 附带离线 HTML，仅使用内置题库。网页版与桌面版分别保存进度。
+
 ## [v0.5.0](https://github.com/eggmushroom/CogniRogue/releases/tag/v0.5.0) — 2026-12-19
 
 **离线试玩**：下载 [CogniRogue.html](https://github.com/eggmushroom/CogniRogue/releases/download/v0.5.0/CogniRogue.html)，用浏览器打开，选择「开始游戏」即可使用内置英语题库，无需安装依赖或配置模型。文档导入、题库管理和模型出题需要运行源码版。

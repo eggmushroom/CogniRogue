@@ -16,6 +16,9 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument('--no-browser', action='store_true', help='only start the local service')
     args = parser.parse_args()
+    if not args.no_browser:
+        os.startfile(str(ROOT.parent / 'CogniRogue.exe'))
+        return 0
     profile = os.environ.get('LOCALAPPDATA')
     if not profile:
         raise RuntimeError('找不到 Windows 的 LOCALAPPDATA，无法保存游戏数据。')
@@ -26,6 +29,7 @@ def main() -> int:
                                                      backupCount=2, encoding='utf-8')])
     os.environ['COG_DESKTOP'] = '1'
     os.environ['COG_DESKTOP_DATA'] = str(data)
+    (data / 'webview').mkdir(exist_ok=True)
     sys.path.insert(0, str(ROOT))  # -I keeps the host's site and PYTHONPATH out.
     try:
         ctypes.WinDLL('msvcp140.dll')
@@ -33,7 +37,7 @@ def main() -> int:
         raise RuntimeError('缺少 Microsoft Visual C++ v14 x64 运行库，请按 README.txt 的链接安装。') from exc
     import pymupdf  # noqa: F401 — verify the bundled PDF engine before opening the game.
     from server.desktop import run
-    return run(data, PORT, args.no_browser)
+    return run(data, PORT, no_browser=True)
 
 
 if __name__ == '__main__':

@@ -54,12 +54,11 @@ def stage_runtime(bundle: Path, scratch: Path) -> None:
             "--output-file", str(requirements), "--quiet")
     wheelhouse = os.environ.get("COG_WINDOWS_WHEELHOUSE")
     index = ["--no-index", "--find-links", str(Path(wheelhouse).resolve())] if wheelhouse else []
-    pip_tmp = scratch / "pip-temp"
-    pip_tmp.mkdir()
-    command(str(interpreter), "-I", "-m", "pip", "--isolated", "install", "--disable-pip-version-check",
-            "--target", str(python / "Lib" / "site-packages"), "--only-binary", ":all:",
-            "--require-hashes", "--no-deps", "--no-compile", "--no-cache-dir", *index, "-r", str(requirements),
-            TEMP=str(pip_tmp), TMP=str(pip_tmp))
+    # proxy-tools ships only an sdist. uv builds it from the hash-checked archive.
+    command("uv", "pip", "install", "--python", str(interpreter),
+            "--target", str(python / "Lib" / "site-packages"), "--link-mode", "copy",
+            "--require-hashes", "--no-deps", *index, "-r", str(requirements),
+            TEMP=str(scratch), TMP=str(scratch), TMPDIR=str(scratch))
 
     node_exe, version, platform_name, arch = command(
         "node", "-p", "[process.execPath,process.version,process.platform,process.arch].join('\\n')", output=True
@@ -109,8 +108,22 @@ def main() -> None:
     with tempfile.TemporaryDirectory(dir=scratch_base) as directory:
         scratch = Path(directory)
         bundle = scratch / PRODUCT
-        stage_game(bundle)
-        stage_runtime(bundle, scratch)
+        resources = bundle / "resources"
+        stage_game(resources)
+        shutil.copy2(ROOT / "dist-offline/index.html", bundle / "CogniRogue.html")
+        (resources / "README.txt").replace(bundle / "README.txt")
+        compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+        stage_runtime(resources, scratch)
+        webview_site = resources / "runtime/python/Lib/site-packages"
+        command(str(compiler), "/nologo", "/codepage:65001", "/target:winexe", "/platform:x64",
+                f"/reference:{webview_site / 'webview/lib/Microsoft.Web.WebView2.Core.dll'}",
+                f"/reference:{webview_site / 'webview/lib/Microsoft.Web.WebView2.WinForms.dll'}",
+                f"/win32icon:{ROOT / 'packaging/windows/game.ico'}",
+                f"/out:{bundle / 'CogniRogue.exe'}", str(ROOT / "packaging/windows/Launcher.cs"),
+                TEMP=str(scratch), TMP=str(scratch))
+        shutil.copy2(webview_site / "webview/lib/runtimes/win-x64/native/WebView2Loader.dll", bundle)
+        for name in ("Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll"):
+            shutil.copy2(webview_site / "webview/lib" / name, bundle / name)
         pending = scratch / output.name
         with zipfile.ZipFile(pending, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
             for path in sorted(bundle.rglob("*")):
