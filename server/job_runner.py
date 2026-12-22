@@ -94,7 +94,7 @@ class JobRunner:
             with self.lock:
                 if job.get("_cancel_requested"):
                     raise InterruptedError("文档任务已取消。")
-            with job_process.open_worker(command, self.cwd, env) as process:
+            with job_process.open_worker(command, self.cwd, env, lambda line: self._log(job, line)) as process:
                 with self.lock:
                     job["_process"] = process
                     job["pid"] = process.pid
@@ -117,6 +117,11 @@ class JobRunner:
                 self.wakeup.set()
                 self._trim()
 
+    def _log(self, job: Job, line: str) -> None:
+        with self.lock:
+            job["lines"].append(line)
+            del job["lines"][:-200]
+
     def _handle_line(self, job: Job, line: str) -> None:
         event, _, payload = line.partition(" ")
         if event == "@@trace":
@@ -130,11 +135,11 @@ class JobRunner:
                 return
             if not isinstance(data, dict):
                 return
+        if data is None:
+            self._log(job, line)
+            return
         with self.lock:
-            if data is None:
-                job["lines"].append(line)
-                del job["lines"][:-200]
-            elif event == "@@progress":
+            if event == "@@progress":
                 job["progress"] = data
             elif event == "@@activity":
                 activity = job.setdefault("activity", [])

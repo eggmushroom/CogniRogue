@@ -1,5 +1,7 @@
 import hashlib
 import json
+import os
+import sys
 import threading
 from pathlib import Path
 from unittest.mock import patch
@@ -58,6 +60,20 @@ class JobProgressTests(RuntimeTestCase):
 
 
 class JobRunnerTests(RuntimeTestCase):
+    def test_worker_diagnostic_does_not_split_a_protocol_line(self) -> None:
+        script = """
+import sys
+print('@@progress {"phase":', end='', flush=True)
+print('diagnostic', file=sys.stderr, flush=True)
+print('"review"}', flush=True)
+"""
+        errors = []
+        with job_process.open_worker([sys.executable, "-I", "-c", script], self.ctx.paths.store,
+                                     os.environ.copy(), errors.append) as worker:
+            self.assertEqual(worker.wait(timeout=10), 0)
+            self.assertEqual(worker.stdout.read().splitlines(), ['@@progress {"phase":"review"}'])
+        self.assertEqual(errors, ["diagnostic"])
+
     def test_dispatch_serializes_only_jobs_for_the_same_document(self) -> None:
         root, runner = self.ctx.paths.store, self.runner
         with patch.object(threading, "Thread"), runner.lock:

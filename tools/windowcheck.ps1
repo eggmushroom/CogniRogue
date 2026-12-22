@@ -1,4 +1,12 @@
 $ErrorActionPreference = 'Stop'
+trap {
+    if ($env:GITHUB_ACTIONS -eq 'true') {
+        $line = $_.InvocationInfo.ScriptLineNumber
+        $message = $_.Exception.Message -replace '[\r\n]+', ' '
+        Write-Host "::error file=tools/windowcheck.ps1,line=${line}::$message"
+    }
+    break
+}
 $root = Split-Path $PSScriptRoot
 $work = Join-Path $root ('.cache\window-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $work
