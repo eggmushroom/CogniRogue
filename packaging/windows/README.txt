@@ -25,6 +25,7 @@ https://developer.microsoft.com/microsoft-edge/webview2/
 https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist
 
 组件说明：
+- WebView2 SDK 的许可和声明见 resources/WebView2-LICENSE.txt 和 resources/WebView2-NOTICE.txt。
 - 项目许可证见 resources/LICENSE，内置语料来源见 resources/SOURCES.md。
 - Node.js 与 Python 的许可证分别放在 resources/runtime/node 与 resources/runtime/python 中。
 - Python 包的许可证保留在各自的 site-packages 元数据中；PDF 引擎为 PyMuPDF。

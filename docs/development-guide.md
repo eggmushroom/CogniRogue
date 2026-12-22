@@ -17,7 +17,10 @@
 | `src/scenes`, `src/gfx`, `src/input.ts` | 场景交互、Canvas 绘制、输入和音效 | UI、动画、交互改动 |
 | `server/app.py` | FastAPI 应用组合根和路由装配 | API 路由注册、应用创建 |
 | `server/*.py` | API、存储、文档/PDF、模型设置、生成任务与生命周期 | 本地服务行为 |
-| `tools/` | 开发/启动、构建、测试、内容生成与打包工具 | 验收脚本或开发辅助 |
+| `tools/gen/`, `tools/runpool.ts` | 随完整发行包运行的出题、分章与审核程序 | `npm run service:build` |
+| `tools/pdf*.py` | 发行包内的 PDF 解析与页码处理 | `tests/pdf_toc/` |
+| `packaging/windows/` | EXE 窗口、服务引导和兼容入口 | `Launcher.cs`、`launcher.py` |
+| `tools/` 其余文件 | 启动、构建、测试、素材生成与打包 | 验收脚本或开发辅助 |
 | `tests/`, `server/test_*.py` | 规则、浏览器旅程、服务与 PDF 目录测试 | 回归测试 |
 
 ## 架构与依赖边界
@@ -66,6 +69,10 @@ model → infra → cards → library → map → combat → journey
 | 离线单文件构建 | `npm run build:offline` | 需要时手动打开构建产物验收；该命令不跑完整检查 |
 
 `npm test` 等价于项目的 `npm run verify`，覆盖类型/架构、Python、规则与生成器检查，但不等同于完整浏览器验收，也不请求真实模型。联网模型评测 `npm run reviewcheck` 可能产生费用，除非任务明确要求且配置已确认，不要运行。
+
+### Windows 发行包
+
+执行 `npm run package:windows`，随后运行 `npm run packagecheck:windows` 和 `npm run windowcheck:windows`。后者需要交互式桌面和 WebView2 Runtime。首次打包从 NuGet 下载锁定版本的 Microsoft.Web.WebView2，校验 SHA-256 后缓存至 `.cache/windows-package/`。离线打包时可提前在该目录放入同名 nupkg。更新 SDK 时同步核对 `tools/package_windows.py` 中的版本、摘要、程序集路径及许可文件。
 
 ## Agent 安全边界
 

@@ -86,8 +86,7 @@ async function preparePython() {
   }
 
   // Do not depend on renaming a shared wheel-cache directory on Windows.
-  // uv validates the project lock and installs the exact hashed wheels or
-  // source archives. Some Windows-only dependencies publish only an sdist.
+  // Verify all exported hashes and copy dependencies into the project environment.
   const marker = resolve(projectEnv, '.cognirogue-python-lock');
   const fingerprint = createHash('sha256')
     .update(readFileSync(resolve(root, 'pyproject.toml')))
