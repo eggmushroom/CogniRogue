@@ -1,10 +1,22 @@
 # 更新日志
 
-## 0.6.0（未发布）
+## [v0.6.0](https://github.com/eggmushroom/CogniRogue/releases/tag/v0.6.0) — 2026-12-23
 
-- Windows x64 完整解压后双击 CogniRogue.exe 启动，内置 Python 和 Node.js，使用系统 WebView2 和 Visual C++ v14 x64 运行库。
-- 关闭窗口时停止服务，重复启动时返回已有窗口。服务意外退出时提供提示。
-- 附带离线 HTML，仅使用内置题库。网页版与桌面版分别保存进度。
+本版新增 Windows x64 免安装完整版，可以在独立窗口中导入教材、生成题库和查看答题记录。
+
+### 选择下载文件
+
+- **`CogniRogue-Windows-x64.zip`** 适合使用自己的教材。完整解压到新目录，保留同级 DLL 和 `resources` 文件夹，双击 `CogniRogue.exe`。包内已包含 Python 和 Node.js，系统需有 WebView2 Runtime 和 Visual C++ v14 x64 运行库。
+- **`CogniRogue.html`** 可直接用浏览器打开，选择「开始游戏 → 学习」即可练习内置的 400 道英语题，无需配置模型。Windows 压缩包内也附有此文件。
+
+### 使用自己的教材
+
+在「设置 → 全局模型」配置接口，再从「题库 → 从文档建题库」导入 PDF、Markdown 或纯文本。文档题库在学习模式下可自动补题。生成和审核会将所需原文及相关作答反馈发送到配置的接口，服务商可能收费。
+
+### 退出与升级
+
+- 重复启动会返回已有窗口。关窗会停止本地服务，建议先等出题任务完成。服务意外退出时，窗口会提示如何查看日志。
+- Windows 完整版将数据保存在 `%LOCALAPPDATA%\CogniRogue`。旧源码版数据和浏览器存档不会自动迁移到桌面窗口。请保留旧版和原有数据，离线版继续使用原浏览器和原文件路径。
 
 ## [v0.5.0](https://github.com/eggmushroom/CogniRogue/releases/tag/v0.5.0) — 2026-12-19
 

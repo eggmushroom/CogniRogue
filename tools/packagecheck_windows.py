@@ -91,7 +91,10 @@ def running(bundle, scratch, env):
             except OSError:
                 return {}
 
-        eventually(probe, lambda health: health.get("desktop") is True)
+        # Match the service startup deadline in packaging/windows/Launcher.cs.
+        started = time.monotonic()
+        eventually(probe, lambda health: health.get("desktop") is True, timeout=30)
+        print(f"Desktop API ready in {time.monotonic() - started:.1f}s", flush=True)
         yield process
     finally:
         if process.poll() is None:
