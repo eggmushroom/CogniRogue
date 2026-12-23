@@ -35,7 +35,7 @@ def main() -> int:
         ctypes.WinDLL('msvcp140.dll')
     except OSError as exc:
         raise RuntimeError('缺少 Microsoft Visual C++ v14 x64 运行库，请按 README.txt 的链接安装。') from exc
-    import pymupdf  # noqa: F401 — verify the bundled PDF engine before opening the game.
+    # server.app loads the PDF engine after the instance lock and port checks.
     from server.desktop import run
     return run(data, PORT)
 
