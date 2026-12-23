@@ -288,7 +288,7 @@ export const EVENTS: EventDef[] = [
           // 有牌可精炼才开面板，血在挑完之后扣
           if (!openCardPick('up')) return null;
           G.pendingCost = FX.notebookCost;
-          return `你翻开一页错题；选一张要精炼的牌（选完才付 ${FX.notebookCost} 点生命）。`;
+          return `你画好了路线。选一张要精炼的牌（选完才付 ${FX.notebookCost} 点生命）。`;
         },
       },
       {

@@ -13,7 +13,7 @@ export const POWERS: PowerDef[] = [
     desc: '打空之后，下一回合补回来。',
   },
   {
-    id: 'mirrorcard', name: '双面镜', color: '#9378e3',
+    id: 'mirrorcard', quizOnly: true, name: '双面镜', color: '#9378e3',
     scope: 'always',
     get card() { return `每回合答对抽 ${BAL.answerDraw} 张，每回合最多抽 ${BAL.answerDrawCap} 张`; },
     desc: '抽到的牌当回合就能打。',
@@ -35,12 +35,12 @@ export const POWERS: PowerDef[] = [
     get card() { return `每场战斗第一回合多抽 ${BAL.dogearDraw} 张`; },
   },
   {
-    id: 'bookmark', name: '书签', color: '#89baa6',
+    id: 'bookmark', quizOnly: true, name: '书签', color: '#89baa6',
     scope: 'fight',
     get card() { return `每场战斗第一次答对，获得 ${BAL.bookmarkBlock} 点格挡`; },
   },
   {
-    id: 'eraser', name: '橡皮', color: '#cb9090',
+    id: 'eraser', quizOnly: true, name: '橡皮', color: '#cb9090',
     scope: 'fight',
     get card() { return `每场战斗第一次答错，补 ${BAL.eraserBlock} 点格挡`; },
     // 「补的格挡挡不了这一下」会被读成"挡不了敌人这一下"—— 正好相反，
@@ -51,7 +51,7 @@ export const POWERS: PowerDef[] = [
     id: 'syllabus', name: '课表', color: '#939ec7',
     scope: 'always',
     get card() { return `卡牌自身效果每抽到 1 张牌，获得 ${LINK_POWER.drawBlock} 点格挡`; },
-    desc: '不计回合起手、双面镜等宝物额外抽到的牌。',
+    desc: '不计回合起手和宝物额外抽到的牌。',
   },
   {
     id: 'sticky', name: '便签', color: '#d2c36e',
@@ -61,18 +61,18 @@ export const POWERS: PowerDef[] = [
   },
   /* ── 第二批：拆答错线（书套 / 草稿纸 / 放大镜），另补答对与硬仗 ── */
   {
-    id: 'slipcase', name: '书套', color: '#b095b2',
+    id: 'slipcase', quizOnly: true, name: '书套', color: '#b095b2',
     scope: 'fight',
     card: '每场首次答错时，「遗忘」忽略这次错答',
     desc: '答题结果仍会写入学习记录。',
   },
   {
-    id: 'scratch', name: '草稿纸', color: '#c0af97',
+    id: 'scratch', quizOnly: true, name: '草稿纸', color: '#c0af97',
     scope: 'fight',
     get card() { return `每场战斗第一次答错，补抽 ${BAL.scratchDraw} 张`; },
   },
   {
-    id: 'loupe', name: '放大镜', color: '#7ebbc9',
+    id: 'loupe', quizOnly: true, name: '放大镜', color: '#7ebbc9',
     scope: 'fight',
     get card() { return `每场战斗首次遇到至少 ${BAL.loupeMinOptions} 个选项的题，去掉一个错误选项`; },
     // 内置题库全是四选一，但导入的题库可以只有两个选项 —— 那种题不动它，
@@ -80,7 +80,7 @@ export const POWERS: PowerDef[] = [
     desc: '划掉的是错误选项。两个选项的题跳过，名额留给下一道。',
   },
   {
-    id: 'margin', name: '批注', color: '#ce906e',
+    id: 'margin', quizOnly: true, name: '批注', color: '#ce906e',
     scope: 'fight',
     get card() { return `每场战斗第一次答对，额外抽 ${BAL.marginDraw} 张牌`; },
     desc: '与卡牌本身的抽牌效果叠加。',
@@ -157,7 +157,7 @@ export const POWERS: PowerDef[] = [
 
   /* ── 每场一次：答对 / 答错之外的时机 ── */
   {
-    id: 'gluepot', name: '胶水壶', color: '#a6ac94',
+    id: 'gluepot', quizOnly: true, name: '胶水壶', color: '#a6ac94',
     scope: 'fight',
     card: '每场战斗第一次答错，那张牌留在手里',
     desc: '这一回合还能再打；回合结束进弃牌堆。',
@@ -181,7 +181,7 @@ export const POWERS: PowerDef[] = [
     desc: '弃牌堆里没有杂念就不算用过。',
   },
   {
-    id: 'brush', name: '毛笔', color: '#ae917a',
+    id: 'brush', quizOnly: true, name: '毛笔', color: '#ae917a',
     scope: 'fight',
     get card() { return `每场战斗第一次答对，这张牌额外结算${count(BAL.brushRepeat)}次`; },
     desc: '锋芒和蓄势也会重复，自伤只扣一次。',

@@ -24,17 +24,22 @@ export function primeLegacyGrowth() {
 }
 
 export function settleNodeGrowth() {
+  if (G.cardPlay === 'direct') return;
   creditRunXp(G.runId, targetXp());
 }
 
 /** Settle newly earned XP in one write, before showing battle rewards. */
 export function settleBattleGrowth(result: 'clear' | 'win' | 'dead'): number {
+  if (G.cardPlay === 'direct') return 0;
   const earned = creditRunXp(G.runId, targetXp(result !== 'dead'), { transient: !!G.endless });
   G.lastBattleXp = earned;
   return earned;
 }
 
 export function settleRunGrowth(win: boolean, preview: boolean): RunGrowth {
+  if (G.cardPlay === 'direct') {
+    return { before: 0, total: 0, attempts: 0, accuracy: 0, exploration: 0, victory: 0 };
+  }
   const target = targetXp(win, win);
   if (preview) {
     const before = growthXp();

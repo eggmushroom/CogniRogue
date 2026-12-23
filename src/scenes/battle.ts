@@ -11,8 +11,7 @@ import { battleArrival, reduceMotion } from '../gfx/motion';
 import { BAL } from '../core/model';
 import { BASICS } from '../core/cards';
 import { G } from '../core/infra';
-import { studyTurn, studyTurnBlocked } from '../core/library';
-import { canSubmitCombo, planStrike } from '../core/combat';
+import { canSubmitCombo, hasPlayStamina, planStrike, playRequirement } from '../core/combat';
 import { retryJob } from '../core/library/jobs';
 import { studyRefillNotice } from './study-refill';
 import { arena, drawArena, HAND, QUEUE, setBattleTooltip } from './battle/arena';
@@ -79,7 +78,7 @@ export function prepareBattleFrame(dt: number) {
   const arrival = battleArrival();
   const hand = arrival >= 0.56 ? prepareHand(dt, questionCard()?.panel.idx ?? -1) : undefined;
   const ready = !!hand && battleControlsReady();
-  const blocked = ready && G.stamina > 0 && G.hand.length > 0 && studyTurnBlocked();
+  const blocked = ready && hasPlayStamina() && G.hand.length > 0 && playRequirement() === 'blocked';
   return { arrival, hand, ready, blocked };
 }
 
@@ -149,7 +148,7 @@ function drawStamina() {
 }
 
 function drawBattleDock(ready: boolean, incoming: number, discardPulse: number) {
-  drawStamina();
+  if (G.cardPlay === 'quiz') drawStamina();
   // 等卡牌飞抵时再更新计数，返还给手牌的卡不计入弃牌堆。
   drawPileControl(arena.draw, '抽牌堆', 'draw-pile', '点击查看还没抽到的牌。', { marker: 'draw', count: G.draw.length }, ready,
     () => { G.panel = { k: 'pile', kind: 'draw' }; });
@@ -159,7 +158,7 @@ function drawBattleDock(ready: boolean, incoming: number, discardPulse: number) 
   }, ready, () => { G.panel = { k: 'pile', kind: 'discard' }; });
 
   const canSubmit = canSubmitCombo();
-  const direct = canSubmit && G.practice?.study && studyTurn().kind === 'direct';
+  const direct = canSubmit && playRequirement() === 'direct';
   const { x, y, w, h } = arena.endTurn;
   const lit = ready && hover(x, y, w, h);
   const label = canSubmit ? (direct ? '确认出牌' : '答题出牌') : '结束回合';

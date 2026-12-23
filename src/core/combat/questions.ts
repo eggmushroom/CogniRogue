@@ -13,6 +13,12 @@ import { drawReviewQuestion, drawTestQuestion } from '../library/draw';
  */
 export const MAX_PICK_PER_RUN = 3;
 
+/** 学习局由抽题规则决定何时免答。其他答题局缺题时禁止出牌。 */
+export function quizRequirement(): 'question' | 'direct' | 'blocked' | 'unavailable' {
+  if (G.practice?.study) return studyTurn().kind;
+  return runPool().length ? 'question' : 'unavailable';
+}
+
 /** 按牌组中的可出手牌数量预抽题，另留余量给答错或重复出牌。 */
 export function battleQuestionCount(deck: CardId[]): number {
   const playable = deck.filter((id) => cardKind(defOf(id)) !== 'junk').length;
@@ -29,6 +35,7 @@ export function battleQuestionCount(deck: CardId[]): number {
  *     把别的题全挤掉。
  */
 export function drawBattleQuestions() {
+  if (G.cardPlay === 'direct') return;
   if (G.endless) return; // 无尽按实际提问消费快照，换敌不烧掉没问过的题。
   if (G.practice) {
     G.practice.battle += 1;
@@ -52,6 +59,7 @@ export function drawBattleQuestions() {
  * 旧挑战先取本场新题；池空后优先复用没答对的题。
  */
 export function takeQuestion(): Question | null {
+  if (G.cardPlay === 'direct') return null;
   if (G.endless) return takeTestQuestion();
   if (G.practice) return takePracticeQuestion(G.practice);
   while (G.qLeft.length) {

@@ -138,7 +138,7 @@ export function appendPack(existing: string, delta: string): string {
   return [base.title, ...base.preamble, ...sections].join('\n\n').trimEnd() + '\n';
 }
 
-export interface PackCheck {
+interface PackCheck {
   ok: boolean;
   /** 解析器报的格式问题，带行号。 */
   issues: string[];

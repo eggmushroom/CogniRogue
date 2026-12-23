@@ -23,7 +23,7 @@ interface QueueMove {
 }
 
 /** 每个槽位有独立的动画记录，同名副本不共享姿态。 */
-export interface DrawFx {
+interface DrawFx {
   readonly id: string;
   age: number;
   cue: boolean;

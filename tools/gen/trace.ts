@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
 
-export type TraceAttrs = Record<string, string | number | boolean | string[] | undefined>;
+type TraceAttrs = Record<string, string | number | boolean | string[] | undefined>;
 type Span = (outcome: string, attrs?: TraceAttrs) => void;
 type DataKind = 'request' | 'response' | 'tool-result';
 interface TraceSpan {

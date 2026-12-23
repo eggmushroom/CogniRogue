@@ -58,6 +58,8 @@ function usedTable(ids: string[]): Partial<Record<PowerId, boolean>> {
 
 /** 每走完一个节点存一次 */
 export function saveRun() {
+  // 内部纯游戏局只在内存里运行，保留玩家的学习存档。
+  if (G.cardPlay === 'direct') return false;
   if (G.screen !== 'map' || !G.map.length || G.panel.k !== 'none' || G.pending || reviewNeedsQuestions()) return false;
   const snap: Snapshot = {
     v: SNAP_V,

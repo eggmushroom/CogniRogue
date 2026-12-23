@@ -18,7 +18,8 @@ import { TEST_CATALOG_SCROLL } from './test';
 export function drawRunHome(p: Extract<Panel, { k: 'run-home' }>) {
   const w = PANEL_W.dialog, h = 244;
   const x = (VW - w) / 2, y = (VH - h) / 2;
-  const note = G.endless ? '本次测试将结束，已提交的答案会保留。'
+  const note = G.cardPlay === 'direct' ? '本局不会保存，返回首页后将结束本局。'
+    : G.endless ? '本次测试将结束，已提交的答案会保留。'
     : runSavePending() ? '正在保存题库，请稍候再关闭页面。'
     : runSaveFailed() || !runSaveInfo() ? '最新进度尚未存档，已提交的答案会保留。'
       : G.screen === 'battle' ? '续玩时从上一处断点开始，本场需要重打。'

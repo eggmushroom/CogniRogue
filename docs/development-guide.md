@@ -39,6 +39,17 @@ model → infra → cards → library → map → combat → journey
 
 状态和时间相关约束由 `tools/invariants.mjs` 守护。改状态前先找现有所有者/写入入口，不要在场景里绕开 `src/core/infra/write.ts` 直接改玩家资源；新增延迟动作要考虑场景、回合或连招切换后是否仍应执行。战斗结算由 core 生成计划并提交状态，表现层消费事件绘制反馈；避免另建一套 UI 侧规则或事后补播结算。详细战斗时序见[战斗渲染与回归测试](battle-rendering.md)。
 
+### 出牌与答题
+
+每局用 `G.cardPlay` 选择出牌方式。新局和旧断点默认走 `quiz`。内部入口 `startGameOnlyRun()` 用 `direct` 启动无题库的五幕地图，暂不接入首页、断点和跨局经验。学习局在常规题全部通过后也能直接结算剩余牌，但该局仍为 `quiz`，之后有新题或复习到期时可继续提问。
+
+- `combat/play.ts` 处理选牌和提交，战斗界面通过 `playRequirement()` 读取当前出牌条件。不要用题库为空推断纯游戏模式。
+- `combat/questions.ts` 和 `combat/answer.ts` 负责取题、题面、判定和学习记账。只有提交真实答案才产生学习记录。
+- `combat/combo.ts` 执行有序连招。直接发动的牌与答对的牌共用牌效和弃牌流程，直接发动不会触发答题宝物。卡牌数值和战斗动画仍由同一份结算计划驱动。
+- 纯游戏局忽略答题体力，开放完整奖励卡池，保留同名牌上限。新增依赖答题的宝物时在 `model/power-data.ts` 标记 `quizOnly: true`，商店和掉落都会排除它。敌人的错答反应和答题加伤分别挂在 `onMiss` 和 `quizAttackBonus`，纯游戏开战时会移除相应机制，保留原始行动表。
+
+运行 `npm test -- stage direct questions study combo` 检查无题库开战、学习续档和连招中途免答。运行 `npm run smoke -- direct` 检查浏览器内的免答出牌。
+
 ### 前端与本地服务
 
 安装 Node.js 22+ 和 uv，在仓库根目录运行 `npm ci`，再运行 `npm run dev`。首次运行由 uv 按 `uv.lock` 准备 Python 环境。`tools/dev.mjs` 启动 Vite（默认 `127.0.0.1:5178`）和 FastAPI（默认 `127.0.0.1:7778`），浏览器只打开 Vite 地址。`/api` 代理保留 Host，`server/desktop.py` 负责来源检查和单实例锁。按 `Ctrl+C` 同时关闭两个进程。

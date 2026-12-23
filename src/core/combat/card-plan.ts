@@ -10,10 +10,11 @@ import { answerRepeat, planCorrect, planMiss } from './answer-rules';
 import { foeRules } from './foe-rules';
 
 type CardState = LinkState & FightPowers & Readonly<Pick<GameState,
-  'hp' | 'maxHp' | 'upGrade' | 'stamina' | 'answerDrawsThisTurn'>> & { readonly enemy: Readonly<Foe> | null };
+  'hp' | 'maxHp' | 'upGrade' | 'cardPlay' | 'stamina' | 'answerDrawsThisTurn'>> & { readonly enemy: Readonly<Foe> | null };
 
 /** 每张牌发动前读取一次。缺少答题结果表示免答，不触发答题宝物。 */
-export function buildSettlement(id: CardId, state: CardState, answer?: { right: boolean; topic: string }): Settlement {
+export function buildSettlement(id: CardId, state: CardState, response?: { right: boolean; topic: string }): Settlement {
+  const answer = state.cardPlay === 'quiz' ? response : undefined;
   const card = resolveCard(id, state.upGrade);
   const s = newSettlement(id, card.eff);
   const e = state.enemy;

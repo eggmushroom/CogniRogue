@@ -4,7 +4,7 @@ import type { CardId, PowerId } from '../model/types';
 import { G } from '../infra/state';
 import { healHp, raiseMaxHp } from '../infra/write';
 import { shuffle } from '../infra/util';
-import { availableRewardCards } from './pack';
+import { availableRewardCards, PACK } from './pack';
 import { baseIdOf, deckCopies, defOf, hasPower, isUpgraded, upgradedId } from './registry';
 
 /**
@@ -148,10 +148,11 @@ export function applyInstant(id: PowerId): InstantOut {
   }
 }
 
-/** 全部随机发牌入口共用解锁与副本上限；组建测试牌组时只看解锁。 */
+/** 纯游戏开放完整卡池，不读取学习经验。所有对局仍遵守同名牌上限。 */
 export function obtainableCards(copies = deckCopies()) {
   const cap = rulesStatic().maxCopies;
-  return availableRewardCards().filter(({ id }) => (copies[id] ?? 0) < cap);
+  const cards = G.cardPlay === 'direct' ? PACK.cards : availableRewardCards();
+  return cards.filter(({ id }) => (copies[id] ?? 0) < cap);
 }
 
 function grantKnowledge(n: number): CardId[] {

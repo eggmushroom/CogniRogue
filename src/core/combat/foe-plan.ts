@@ -19,7 +19,8 @@ export function attackOf(e: Readonly<Foe>, state: AttackState) {
   const m = moveOf(e);
   const per = modified(e.dmg, { add: m.add });
   const times = m.times ?? 1;
-  const total = modified(per * times, { add: foeRules(e).attackBonus?.(e, state) });
+  const bonus = state.cardPlay === 'quiz' ? foeRules(e).quizAttackBonus?.(e, state) : 0;
+  const total = modified(per * times, { add: bonus });
   return { per, times, total };
 }
 

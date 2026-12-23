@@ -11,7 +11,7 @@ import * as FX from '../../gfx/fx';
 import type { EffOut } from '../../core/model';
 import { G } from '../../core/infra';
 import { cardKind, defOf, isUpgraded } from '../../core/cards';
-import { COMBO_STAMP_MS, toggleCard } from '../../core/combat';
+import { COMBO_STAMP_MS, hasPlayStamina, toggleCard } from '../../core/combat';
 import type { CardDef, Combo } from '../../core/model';
 import { sendAnswerToHud } from '../run-hud';
 import { arena, HAND, QUEUE, setBattleTooltip } from './arena';
@@ -219,7 +219,7 @@ export function prepareHand(dt: number, hidden: number) {
 }
 
 export function drawHand(dt: number, hand: ReturnType<typeof prepareHand>, ready: boolean, blocked: boolean) {
-  drawFanCards(hand.fan, ready && G.stamina > 0 && !blocked, dt);
+  drawFanCards(hand.fan, ready && hasPlayStamina() && !blocked, dt);
   drawQueuedCards(hand.staged, ready, hand.queue, dt);
 }
 

@@ -35,7 +35,8 @@ const countBox = (n: number) => 52 + Math.max(3, String(n).length) * 13;
 export const runDeck = () => before(homeButton(), countBox(G.deck.length), GROUP_GAP);
 
 export function runHudProgress() {
-  return { floor: G.endless ? G.endless.kills + 1 : curFloor(), ...runQuestionProgress() };
+  const floor = G.endless ? G.endless.kills + 1 : curFloor();
+  return G.cardPlay === 'quiz' ? { floor, ...runQuestionProgress() } : { floor };
 }
 
 type HudBox = ReturnType<typeof button>;
@@ -174,19 +175,17 @@ function reviewAnswers(filter: Verdict, resume?: StopPanel) {
   resetAnswerReviewScroll();
 }
 
-/** 地图、战斗和局内面板共用同一个坐标系。 */
-export function drawRunHud(interactive: boolean, mapVisible: boolean, showMap: () => void, showMapButton = true,
-  showRelics = true, dt = 1 / 60,
-) {
-  const resume = stopPanel();
-  const ready = interactive && (G.panel.k === 'none' || !!resume) && !G.busy && !G.pending;
-  const { floor, answered, unanswered } = runHudProgress();
-  const { x: left, y: top, w, h } = runTopbar();
-  const start = left + RUN_EDGE_INSET;
-  const cy = top + h / 2;
-  const home = homeButton();
-  const deck = runDeck();
-  const map = G.map.length && showMapButton ? before(deck, 52) : undefined;
+function divider(x: number, cy: number) {
+  g.save();
+  g.fillStyle = '#171919';
+  g.fillRect(x - GROUP_GAP / 2, cy - 11, 2, 22);
+  g.fillStyle = '#837055';
+  g.fillRect(x - GROUP_GAP / 2 + 2, cy - 11, 1, 22);
+  g.restore();
+}
+
+function drawQuizProgress(left: number, w: number, cy: number, answered: number, unanswered: number,
+  ready: boolean, resume: StopPanel | undefined, dt: number) {
   const { wrong, right } = runReview();
   // 三栏预留三位数字，首次答题和跨十位时图标、命中区和光轨终点保持不动。
   const wrongW = countBox(wrong.length), rightW = countBox(right.length);
@@ -196,22 +195,8 @@ export function drawRunHud(interactive: boolean, mapVisible: boolean, showMap: (
   const rightBox = button(wrongBox.x + wrongW + GROUP_GAP, rightW);
   const pending = button(rightBox.x + rightW + GROUP_GAP, pendingW);
 
-  hudRail(left, top, w, h);
-  g.save();
-  g.fillStyle = '#171919';
-  for (const x of [rightBox.x, pending.x, home.x]) {
-    g.fillRect(x - GROUP_GAP / 2, cy - 11, 2, 22);
-    g.fillStyle = '#837055';
-    g.fillRect(x - GROUP_GAP / 2 + 2, cy - 11, 1, 22);
-    g.fillStyle = '#171919';
-  }
-  g.restore();
-
-  const openRelics = ready ? (id: PowerId) => { G.panel = { k: 'relics', resume, focus: { id } }; } : undefined;
-  relicDetail = showRelics
-    ? drawRelicStrip(G.powers, start, relicTop(), w - RUN_EDGE_INSET * 2, openRelics, dt)
-    : undefined;
-  resources(start, cy, floor, ready, interactive);
+  divider(rightBox.x, cy);
+  divider(pending.x, cy);
   control(wrongBox, 'wrong', '本局错题', ready && wrong.length > 0, () => reviewAnswers('wrong', resume), wrong.length);
   control(rightBox, 'right', '本局答对', ready && right.length > 0, () => reviewAnswers('right', resume), right.length);
   drawAnswerTrails(wrongBox, rightBox, dt);
@@ -221,6 +206,32 @@ export function drawRunHud(interactive: boolean, mapVisible: boolean, showMap: (
   if (ready && hover(pending.x, pending.y, pending.w, pending.h)) {
     hoverLabel('已答 ' + answered + '  ·  尚未作答 ' + unanswered, pending.x + pending.w / 2, hudBottom() + 5);
   }
+}
+
+/** 地图、战斗和局内面板共用同一个坐标系。 */
+export function drawRunHud(interactive: boolean, mapVisible: boolean, showMap: () => void, showMapButton = true,
+  showRelics = true, dt = 1 / 60,
+) {
+  const resume = stopPanel();
+  const ready = interactive && (G.panel.k === 'none' || !!resume) && !G.busy && !G.pending;
+  const progress = runHudProgress();
+  const { x: left, y: top, w, h } = runTopbar();
+  const start = left + RUN_EDGE_INSET;
+  const cy = top + h / 2;
+  const home = homeButton();
+  const deck = runDeck();
+  const map = G.map.length && showMapButton ? before(deck, 52) : undefined;
+  hudRail(left, top, w, h);
+  divider(home.x, cy);
+
+  const openRelics = ready ? (id: PowerId) => { G.panel = { k: 'relics', resume, focus: { id } }; } : undefined;
+  relicDetail = showRelics
+    ? drawRelicStrip(G.powers, start, relicTop(), w - RUN_EDGE_INSET * 2, openRelics, dt)
+    : undefined;
+  resources(start, cy, progress.floor, ready, interactive);
+  if ('answered' in progress) {
+    drawQuizProgress(left, w, cy, progress.answered, progress.unanswered, ready, resume, dt);
+  } else resetAnswerTrails();
   if (map) {
     const preview = mapVisible && G.screen !== 'map';
     const canView = ready || (interactive && G.screen === 'battle' && G.panel.k === 'reward' && !G.busy);

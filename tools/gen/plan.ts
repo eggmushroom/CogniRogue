@@ -16,9 +16,9 @@ import { parseJsonReply } from './llm';
 import type { SourceSection } from './memory';
 import { traced } from './trace';
 
-export type PlanTier = 'toc' | 'agentic' | 'fixed';
+type PlanTier = 'toc' | 'agentic' | 'fixed';
 
-export interface PlanSubtopic {
+interface PlanSubtopic {
   title: string;
   from: number;
   to: number;

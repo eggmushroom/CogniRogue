@@ -156,6 +156,8 @@ export type PowerId =
 type PowerScope = 'always' | 'fight' | 'stage' | 'run' | 'instant';
 
 export interface PowerDef {
+  /** 仅在有答题环节的对局中投放。 */
+  quizOnly?: true;
   id: PowerId;
   name: string;
   /**
@@ -384,6 +386,7 @@ interface EndlessTest {
 }
 
 export interface ReportData {
+  gameOnly?: { deckSize: number };
   win: boolean;
   bankId: string;
   test?: EndlessTest & { reason: 'quit' | 'dead'; answered: number; total: number };
@@ -395,8 +398,6 @@ export interface ReportData {
   stage: number;
   /** 这一局最后一章的题目主题 */
   stageTopic: string;
-  /** 这一局的开局模式名 */
-  mode: string;
   runOk: number;
   runBad: number;
   mastery: number;
@@ -404,7 +405,6 @@ export interface ReportData {
   growth: RunGrowth;
   /** 本局收集的宝物 id。 */
   powers: PowerId[];
-  verdict: string;
 }
 
 /** 选牌面板取消后回到哪里；不写表示直接关闭（调试入口 / 没有来源）。 */
@@ -623,6 +623,8 @@ export interface GameState {
   screen: 'title' | 'map' | 'battle' | 'rest' | 'shop' | 'event' | 'report' | 'atlas';
   /** 开局模式，决定初始宝物。 */
   mode: ModeId | null;
+  /** 整局出牌方式，独立于开局宝物和题库是否为空。 */
+  cardPlay: 'quiz' | 'direct';
   /** 当前幕（1..5），地图只装这一幕。 */
   stage: number;
   /** 旧局开头按原长度生成的幕数，包含尚未走完的旧地图。 */

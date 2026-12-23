@@ -7,7 +7,7 @@ import { spendGold } from '../infra/write';
 import { BAL, POWER_BY_ID } from '../model/data';
 import type { Panel, ShopOffer } from '../model/types';
 import { finishNode } from './nodes';
-import { acquireRelic, availableRelics } from './relics';
+import { acquireRelic, availableRelics, canAcquireRelic } from './relics';
 
 export function openShop() {
   const { stock, relicStock, cardPrice, growthPrice, relicPrice } = BAL.economy;
@@ -29,7 +29,7 @@ export function browseShop(browsing: boolean) {
 export function shopOfferBlocker(offer: ShopOffer, copies?: Record<string, number>): 'sold' | 'copies' | 'owned' | 'gold' | null {
   if (offer.sold) return 'sold';
   if (offer.k === 'relic') {
-    if (G.powers.includes(offer.id) || !Object.hasOwn(POWER_BY_ID, offer.id)) return 'owned';
+    if (!canAcquireRelic(offer.id)) return 'owned';
   } else if (((copies ?? deckCopies())[offer.id] ?? 0) >= rulesStatic().maxCopies) return 'copies';
   return G.gold < offer.price ? 'gold' : null;
 }

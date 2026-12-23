@@ -136,7 +136,7 @@ const RULES = [
   {
     id: 'settlement/single-plan',
     why: '出牌与答题只构造 Settlement；可见状态（hp/block/抽牌）与事件只能由 combat/settlement.ts 的执行器写，否则一手牌又会分成两个时相、两份读数',
-    applies: (rel) => /^src\/core\/combat\/(?:play|answer|foe)\.ts$/.test(rel),
+    applies: (rel) => /^src\/core\/combat\/(?:play|answer|combo|foe)\.ts$/.test(rel),
     owners: [],
     ban: /\b(?:emit|drawCards|grantBlock|healHp|loseHp|applyHit)\s*\(/g,
   },

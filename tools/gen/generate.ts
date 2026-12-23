@@ -18,7 +18,7 @@ import type { InitialGenerationContext, KnowledgeTarget, PlannedTarget } from '.
 
 type CandidateQuestion = GenQuestion & { knowledgeLabel: string; target: KnowledgeTarget; sectionIds: string[]; previousStem?: string };
 
-export interface TopicJob {
+interface TopicJob {
   topic: string;
   topicId?: string;
   context: InitialGenerationContext;

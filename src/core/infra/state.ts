@@ -25,7 +25,7 @@ function battleFields() {
 export function newRunState(): GameState {
   return {
     ...battleFields(),
-    screen: 'title', mode: null, stage: 1, legacyStages: 0, stageTopic: '', practice: null, endless: null,
+    screen: 'title', mode: null, cardPlay: 'quiz', stage: 1, legacyStages: 0, stageTopic: '', practice: null, endless: null,
     deck: [], powers: [], hp: BAL.baseHp, maxHp: BAL.baseHp, gold: BAL.economy.start, block: 0,
     map: [], pos: null, node: null, seen: {}, eventsSeen: [],
     qPicked: {}, topics: [], runQuestions: [], runBankId: '', runId: '', runCursor: 0, qAnswered: {}, qSolved: {},

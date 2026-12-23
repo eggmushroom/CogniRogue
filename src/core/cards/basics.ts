@@ -2,7 +2,7 @@ import type { CardDef, CardId } from '../model/types';
 
 /**
  * 初始基础牌提供固定的基础攻防，不绑定任何联动。
- * 和知识卡一样要答题，可精炼、遗忘，但不进随机奖励池。
+ * 和知识卡共用出牌规则，可精炼、遗忘，但不进随机奖励池。
  */
 const STRIKE: CardDef = {
   id: 'base:strike', name: '活塞冲拳',

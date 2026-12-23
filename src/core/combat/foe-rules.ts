@@ -3,7 +3,7 @@ import type { Foe, GameState, Mech } from '../model/types';
 import { topTopic } from './plan';
 import type { Settlement } from './plan';
 
-export type AttackState = Readonly<Pick<GameState, 'okThisTurn' | 'topOkTopic'>> & {
+export type AttackState = Readonly<Pick<GameState, 'cardPlay' | 'okThisTurn' | 'topOkTopic'>> & {
   readonly topicWrong: Readonly<Record<string, number>>;
 };
 
@@ -13,7 +13,7 @@ interface FoeRule {
   attackGrowth?: Amount;
   pierce?: Amount;
   retaliate?: Amount;
-  attackBonus?: (e: Readonly<Foe>, state: AttackState) => number;
+  quizAttackBonus?: (e: Readonly<Foe>, state: AttackState) => number;
   onMiss?: (e: Readonly<Foe>, s: Settlement) => string;
 }
 
@@ -23,8 +23,8 @@ const rules: Record<Mech, FoeRule> = {
   haste: { attackGrowth: mechAmt },
   pierce: { pierce: mechAmt },
   thorns: { retaliate: e => Math.max(0, mechAmt(e)) },
-  reviewer: { attackBonus: (e, state) => state.okThisTurn === 0 ? mechAmt(e) : 0 },
-  oblivion: { attackBonus(e, state) {
+  reviewer: { quizAttackBonus: (e, state) => state.okThisTurn === 0 ? mechAmt(e) : 0 },
+  oblivion: { quizAttackBonus(e, state) {
     const topic = topTopic(state.topicWrong);
     if (!topic) return 0;
     return mechAmt(e) - (state.topOkTopic === topic ? BAL.mech.oblivionReduce : 0);
@@ -46,6 +46,12 @@ const rules: Record<Mech, FoeRule> = {
     return `它趁机加固：获得 ${n} 点格挡。`;
   } },
 };
+
+/** 只剥离依赖答题的机制，保留敌人的基础数值、行动表和原始模板。 */
+export function withoutQuizMechanic(e: Foe): Foe {
+  const rule = foeRules(e);
+  return rule.onMiss || rule.quizAttackBonus ? { ...e, mech: undefined, mechV: undefined } : e;
+}
 
 export function foeRules(e: Readonly<Foe>): Readonly<FoeRule> {
   return e.mech ? rules[e.mech] : {};

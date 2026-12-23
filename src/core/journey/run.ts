@@ -28,13 +28,23 @@ function newRunId() {
   return `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function initializeRun(mode: ModeId | null, startPowers: PowerId[], topics: string[], bankId: string,
-  { rows, testDeck, stageTopic = runLabel(topics) }: { rows?: number; testDeck?: readonly CardId[]; stageTopic?: string } = {}) {
+function initializeGame(rows?: number, testDeck?: readonly CardId[]) {
   Object.assign(G, newRunState(), {
-    screen: 'map', mode, deck: testDeck ? [...testDeck] : basicDeck(),
-    map: testDeck ? [] : genStage(1, rows), powers: startPowers,
-    topics, stageTopic, runBankId: bankId, runId: newRunId(),
+    screen: 'map', deck: testDeck ? [...testDeck] : basicDeck(),
+    map: testDeck ? [] : genStage(1, rows), runId: newRunId(),
   });
+}
+
+/** 内部纯游戏入口。独立于题库，不覆盖正在学习的断点。 */
+export function startGameOnlyRun() {
+  initializeGame();
+  G.cardPlay = 'direct';
+}
+
+function initializeQuizRun(mode: ModeId | null, startPowers: PowerId[], topics: string[], bankId: string,
+  { rows, testDeck, stageTopic = runLabel(topics) }: { rows?: number; testDeck?: readonly CardId[]; stageTopic?: string } = {}) {
+  initializeGame(rows, testDeck);
+  Object.assign(G, { mode, powers: startPowers, topics, stageTopic, runBankId: bankId });
   for (const id of startPowers) applyInstant(id);
 }
 
@@ -45,7 +55,7 @@ export function startRun(mode: ModeId | null = null, extraPowers: PowerId[] = []
   const powers = [...new Set([...(mode ? MODE_BY_ID[mode].powers : []), ...extraPowers])];
   const picked = (topics?.length ? topics : randomChapters(sourceBank())).slice(0, BAL.topicsMax);
   clearRun();
-  initializeRun(mode, powers, picked, bankId);
+  initializeQuizRun(mode, powers, picked, bankId);
   if (pool) {
     G.runQuestions = pool;
   } else buildRunPool(picked);
@@ -58,7 +68,7 @@ export function startStudy(bankId = activeBankId()): boolean {
   const topics = orderedStudyTopics(bank);
   const pool = topics.flatMap(topic => shuffle(chapterQuestions(bank, topic)));
   if (!pool.length) return false;
-  initializeRun('study', MODE_BY_ID.study.powers.slice(), topics, bankId);
+  initializeQuizRun('study', MODE_BY_ID.study.powers.slice(), topics, bankId);
   G.runQuestions = pool;
   G.practice = { study: true, battle: 0, lastAsked: {} };
   scannedStudyBank = { bank, pool };
@@ -115,7 +125,7 @@ export function startReview(topics: readonly string[]): boolean {
   const priority = (q: Question) => isRetired(q, bankId) ? 3
     : wrongCount(q.topic, q.qid, bankId) ? 0 : neverAnswered(q, bankId) ? 2 : 1;
   const pool = shuffle(picked.flatMap(topic => chapterQuestions(bank, topic))).sort((a, b) => priority(a) - priority(b));
-  initializeRun('review', MODE_BY_ID.review.powers.slice(), picked, bankId,
+  initializeQuizRun('review', MODE_BY_ID.review.powers.slice(), picked, bankId,
     { stageTopic: label, rows: Math.min(7, Math.max(4, Math.ceil(pool.length / 9) + 3)) });
   G.runQuestions = pool;
   G.practice = { battle: 0, lastAsked: {} };
@@ -133,7 +143,7 @@ export function startEndlessTest(topics: readonly string[], deck: readonly CardI
   if (!picked.length) return false;
   const questions = new Map<string, Question>();
   for (const topic of picked) for (const q of shuffle(chapterQuestions(bank, topic))) questions.set(q.qid, q);
-  initializeRun('test', [], picked, activeBankId(), { stageTopic: label, testDeck: deck });
+  initializeQuizRun('test', [], picked, activeBankId(), { stageTopic: label, testDeck: deck });
   G.endless = { kills: 0, firstCorrect: 0 };
   G.runQuestions = [...questions.values()];
   nextTestEnemy(0);

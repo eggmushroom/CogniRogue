@@ -23,7 +23,7 @@ export interface SourceSection {
   hasBody?: boolean;
 }
 
-export interface SectionDocument {
+interface SectionDocument {
   id: string;
   content: string;
 }
@@ -32,7 +32,7 @@ export function sourceSectionId(source: string, path: string[], occurrence = 1):
   return `sec_${createHash('sha256').update(`${source}\0${path.join('\0')}\0${occurrence}`).digest('hex').slice(0, 16)}`;
 }
 
-export interface KnowledgeMem {
+interface KnowledgeMem {
   target?: KnowledgeTarget;
   /** 用于核对及复用知识点 ID 的规范名称。 */
   label: string;

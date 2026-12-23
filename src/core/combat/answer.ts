@@ -1,31 +1,16 @@
-import type { Combo, ComboCard, Feedback } from '../model/types';
+import { BAL } from '../model/data';
 import { G } from '../infra/state';
-import { requestSettle } from './pending';
 import { loseStamina } from '../infra/write';
+import { usePower } from '../cards/charges';
+import { shuffleOptions } from '../library/question';
 import { recordAnswer, recordRetry } from '../library/stagemem';
-import { isRetired, neverAnswered, studyRefillTrigger, studyTopicLabel } from '../library/stage';
-import { afterInTurn, appliedCardFace, settle } from './settlement';
-import { buildSettlement } from './card-plan';
-import type { Settlement } from './plan';
-
-function feedbackOf(card: ComboCard, idx: number, s: Settlement): Feedback | null {
-  if (!card.response) return null;
-  const { q, choice, view } = card.response;
-  const { hits, budget } = s;
-  return {
-    idx, qid: q.qid, choice, right: card.result === 'right', eff: s.eff,
-    dmg: hits.reduce((n, h) => n + h.dealt, 0),
-    absorbed: hits.reduce((n, h) => n + h.absorbed, 0),
-    hits: hits.map(h => h.raw), parts: hits.map(h => ({ d: h.dealt, a: h.absorbed })),
-    blk: budget.blk + budget.blkEarly, heal: budget.heal, draw: budget.draw,
-    note: s.notes.join(' '), explain: q.explain, question: q.q,
-    options: view.options, answer: view.answer, topic: q.topic,
-  };
-}
+import { isRetired, neverAnswered, studyRefillTrigger, studyTopicLabel, studyTurnBlocked } from '../library/stage';
+import { replayCombo, resolveDirect } from './combo';
+import { takeQuestion } from './questions';
 
 /** 每题立即判定并扣除失误体力；整组结束才按原顺序发动牌效。 */
 export function judgeAnswer(choice: number) {
-  if (G.panel.k !== 'question' || G.busy || G.combo?.phase !== 'answer') return;
+  if (G.cardPlay !== 'quiz' || G.panel.k !== 'question' || G.busy || G.combo?.phase !== 'answer') return;
   const { idx, qid, q, view } = G.panel;
   const line = G.combo;
   const card = line.cards[line.at];
@@ -58,97 +43,48 @@ export function judgeAnswer(choice: number) {
   return card.result;
 }
 
-/** 最近一张实际结算牌的结果，供模拟和调试读取，不作为战斗面板。 */
-let lastFb: Feedback | null = null;
-export function lastFeedback() { return lastFb; }
-
-export const COMBO_STAMP_MS = 185;
-export const COMBO_SWEEP_MS = 320;
-export const CARD_DRAW_MS = 350;
-export const comboSweepGap = (count: number) => Math.min(48, 190 / Math.max(1, count - 1));
-export const cardDrawGap = (count: number) => Math.min(54, 180 / Math.max(1, count - 1));
-const CARD_LEAD_MS = 115;
-const sweepWait = (count: number) => 40 + (count ? COMBO_SWEEP_MS + comboSweepGap(count) * (count - 1) : 0);
-
-function cardRecovery(s: Settlement) {
-  // 制胜一击不用为下一张牌留起手间隔；有抽牌时仍等牌落手。
-  if ((G.pending === 'clear' || G.pending === 'win') && s.hits.length && !s.budget.draw) return 150;
-  const recover = s.budget.blk + s.budget.blkEarly > 0 ? 390 : s.hits.length ? 305 : 230;
-  const draw = s.budget.draw;
-  return draw ? Math.max(recover, CARD_DRAW_MS + cardDrawGap(draw) * (draw - 1)) : recover;
+/** 错题允许停在原题面复核；推进只消费一次已判定的答题记录。 */
+export function advanceAnswer() {
+  const line = G.combo;
+  if (G.panel.k !== 'question' || G.busy || line?.phase !== 'answer') return;
+  if (line.slots[line.at] !== G.panel.idx || !line.cards[line.at]?.response) return;
+  line.at += 1;
+  G.panel = { k: 'none' };
+  nextComboQuestion();
 }
 
-export const keepsComboCard = (card: ComboCard) => card.result === 'right' || card.result === 'direct';
-
-/** 结算和动画按同一批原始槽位收牌，不靠牌名猜测被打出的是哪一张。 */
-export function remainingHand<T>(hand: readonly T[], line: Combo) {
-  const removed = new Set(line.slots);
-  return hand.filter((_, i) => !removed.has(i));
+/** 无交互的模拟和规则检查直接推进。 */
+export function answer(choice: number) {
+  if (judgeAnswer(choice)) advanceAnswer();
 }
 
-/** 上一张落地后才计划下一张，不能在提交连招时冻结整组资源。 */
-function commitCard(card: ComboCard, slot: number, advance: () => void) {
-  const { result, response } = card;
-  const answer = response && (result === 'right' || result === 'wrong')
-    ? { right: result === 'right', topic: response.q.topic } : undefined;
-  if (result !== 'direct' && !answer) return advance();
-  const s = buildSettlement(card.id, G, answer);
-  settle(s, {
-    onCommit: () => {
-      if (s.recover) card.recover = true;
-      if (!s.wrong) card.applied = appliedCardFace(s, true);
-    },
-    onDone: () => {
-      if (!s.wrong) card.applied = appliedCardFace(s);
-      lastFb = feedbackOf(card, slot, s);
-      if (s.wrong) advance();
-      else afterInTurn(cardRecovery(s), advance);
-    },
-  });
-}
+export function nextComboQuestion() {
+  if (G.screen !== 'battle' || G.busy || G.panel.k !== 'none' || G.combo?.phase !== 'answer') return;
+  const line = G.combo;
+  if (line.at >= line.cards.length || G.stamina <= 0) return replayCombo(line);
 
-export function replayCombo(line: Combo) {
-  if (line !== G.combo || line.phase !== 'answer') return;
-  for (const card of line.cards) if (card.result === 'pending') card.result = 'skipped';
-  G.busy = true;
-  const kept = line.cards.filter(keepsComboCard).length;
-
-  const sweep = () => {
-    line.phase = 'discard';
-    line.at = -1;
-    G.hand = remainingHand(G.hand, line);
-    for (const card of line.cards) if (!card.recover) G.spentCards.push(card.id);
-    afterInTurn(sweepWait(kept), () => {
-      for (const card of line.cards) if (card.recover) G.hand.push(card.id);
-      G.combo = null;
-      G.busy = false;
-      // 没牌或没体力都只限制继续出牌，敌人行动必须由玩家主动结束回合触发。
-      if (G.pending) requestSettle();
-    });
-  };
-  const act = (order: number): void => {
-    const card = line.cards[order];
-    // 体力耗尽后未出题的牌只会出现在队尾；胜负已定也直接收牌。
-    if (!card || G.pending || card.result === 'skipped') return sweep();
-    const playable = keepsComboCard(card);
-    line.phase = 'effect';
-    line.at = playable ? order : -1;
-    const commit = () => commitCard(card, line.slots[order], () => act(order + 1));
-    if (playable) afterInTurn(CARD_LEAD_MS, commit);
-    else commit();
-  };
-  const stamp = (order: number) => {
-    const card = line.cards[order];
-    if (!card?.response) {
-      const dropped = line.cards.length - kept;
-      if (!dropped) return act(0);
-      line.phase = 'filter';
-      line.at = -1;
-      return afterInTurn(sweepWait(dropped), () => act(0));
+  const idx = line.slots[line.at];
+  const q = takeQuestion();
+  if (!q) {
+    if (G.practice?.study) {
+      if (!studyTurnBlocked()) return resolveDirect(line);
+      // 本回合题量不足，没配到题的牌留在手里。
+      line.slots.length = line.at;
+      line.cards.length = line.at;
     }
-    line.phase = 'stamp';
-    line.at = order;
-    afterInTurn(COMBO_STAMP_MS, () => stamp(order + 1));
-  };
-  stamp(0);
+    return replayCombo(line);
+  }
+  let view = shuffleOptions(q);
+  // 放大镜只在这一场第一次有足够选项时生效。
+  if (view.options.length >= BAL.loupeMinOptions && usePower('loupe')) {
+    const source = view;
+    const wrongs = source.options.map((_, i) => i).filter((i) => i !== source.answer);
+    const drop = wrongs[Math.floor(Math.random() * wrongs.length)];
+    view = {
+      options: source.options.filter((_, i) => i !== drop),
+      originalIndices: source.originalIndices.filter((_, i) => i !== drop),
+      answer: source.answer - Number(drop < source.answer),
+    };
+  }
+  G.panel = { k: 'question', idx, qid: q.qid, topic: q.topic, q, view };
 }
